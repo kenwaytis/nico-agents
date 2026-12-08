@@ -1,3 +1,5 @@
+// The lifecycle tests send SIGTERM/SIGINT and wait for exit; that is Unix-only.
+#![cfg(unix)]
 // Every spawned child is either waited on with try_wait or killed and waited.
 #![allow(clippy::zombie_processes)]
 
@@ -121,22 +123,24 @@ async fn second_receiver_is_rejected() {
     wait_for_poll(&mock).await;
     let mut second = spawn(&data, &config);
     let started = Instant::now();
-    let mut failed = false;
-    let mut exited = false;
+    let mut code = None;
     while started.elapsed() < Duration::from_secs(5) {
         if let Some(status) = second.try_wait().unwrap() {
-            failed = !status.success();
-            exited = true;
+            code = status.code();
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    if !exited {
+    if code.is_none() {
         let _ = second.kill();
         let _ = second.wait();
     }
     terminate(first.id(), "-TERM");
     let status = wait_exit(first).await.expect("first receiver did not stop");
     assert!(status.success());
-    assert!(failed, "second receiver must be rejected");
+    assert_eq!(
+        code,
+        Some(17),
+        "a duplicate start uses the dedicated exit code systemd never restarts"
+    );
 }

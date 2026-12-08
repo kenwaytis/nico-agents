@@ -370,6 +370,21 @@ fn acquire_run_lock(home: &Path) -> Result<Option<std::fs::File>> {
     Ok(file.try_lock_exclusive().ok().map(|_| file))
 }
 
+/// True when a Dreaming run currently holds the run lock.
+///
+/// This is the cross-process truth used by `nico status`: the lock is held for
+/// the whole run and released by the operating system if the process dies, so a
+/// stale lock can never be reported as a running dream.
+pub fn running(home: &Path) -> Result<bool> {
+    let path = home.join(LOCK_FILE);
+    let file = match OpenOptions::new().write(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(file.try_lock_exclusive().is_err())
+}
+
 fn write_run_record(
     settings: &Settings,
     report: &Report,

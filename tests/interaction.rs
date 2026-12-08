@@ -78,7 +78,7 @@ async fn receiver_mock(batch: Value) -> (MockServer, Arc<AtomicUsize>, Arc<Atomi
                         Response {
                             status: 200,
                             content_type: "text/event-stream".into(),
-                            chunks,
+                            chunks: chunks.into_iter().map(String::into_bytes).collect(),
                             delay_before: Duration::from_secs(5),
                             delay_between: Duration::ZERO,
                         }
@@ -138,7 +138,15 @@ async fn user_messages_are_answered_while_dreaming_runs() {
     };
     let loop_task = tokio::spawn(async move {
         let started = Instant::now();
-        let result = run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(50)).await;
+        let result = run_loop(
+            &ep,
+            &mut state,
+            &turn,
+            shutdown,
+            Duration::from_millis(50),
+            &mut (),
+        )
+        .await;
         (started.elapsed(), result)
     });
 
@@ -236,7 +244,15 @@ async fn a_batch_of_messages_is_never_dropped_by_dreaming() {
         let _ = shutdown_rx.await;
     };
     let loop_task = tokio::spawn(async move {
-        run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(50)).await
+        run_loop(
+            &ep,
+            &mut state,
+            &turn,
+            shutdown,
+            Duration::from_millis(50),
+            &mut (),
+        )
+        .await
     });
     let mut waited = Duration::ZERO;
     while mock.count("/ilink/bot/sendmessage") < 2 && waited < Duration::from_secs(5) {
@@ -314,7 +330,15 @@ async fn dreaming_never_messages_the_user() {
         let _ = shutdown_rx.await;
     };
     let loop_task = tokio::spawn(async move {
-        run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(50)).await
+        run_loop(
+            &ep,
+            &mut state,
+            &turn,
+            shutdown,
+            Duration::from_millis(50),
+            &mut (),
+        )
+        .await
     });
     let mut waited = Duration::ZERO;
     while dream_calls.load(Ordering::SeqCst) == 0 && waited < Duration::from_secs(3) {

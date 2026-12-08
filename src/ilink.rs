@@ -165,14 +165,24 @@ impl Endpoint {
     }
 
     /// Builds the receiver from private credentials, acquiring the single-instance lock.
+    ///
+    /// A second receiver is an error here; `nico serve` uses
+    /// [`Self::from_private_store_with`] so it can report the conflict with its
+    /// own exit code instead of a generic failure.
     pub fn from_private_store() -> Result<(Self, std::fs::File)> {
         let secret = crate::auth::prepare()?;
         let lock = acquire_receiver_lock(&secret)?;
+        let endpoint = Self::from_private_store_with(secret, &lock)?;
+        Ok((endpoint, lock))
+    }
+
+    /// Builds the receiver while the caller keeps holding the lock.
+    pub fn from_private_store_with(secret: PathBuf, _lock: &std::fs::File) -> Result<Self> {
         let credential: Value = serde_json::from_slice(
             &std::fs::read(secret.join("ilink.json"))
                 .context("run nico-agents auth ilink first")?,
         )?;
-        let endpoint = Self::new(
+        Self::new(
             credential["baseurl"]
                 .as_str()
                 .context("invalid iLink base URL")?,
@@ -183,8 +193,7 @@ impl Endpoint {
                 .as_str()
                 .context("missing owner id; reauthenticate")?,
             secret,
-        )?;
-        Ok((endpoint, lock))
+        )
     }
 
     fn post(&self, url: String) -> reqwest::RequestBuilder {
@@ -267,6 +276,15 @@ impl Endpoint {
 }
 
 pub fn acquire_receiver_lock(secret: &Path) -> Result<std::fs::File> {
+    try_acquire_receiver_lock(secret)?.context("another WeChat receiver is already running")
+}
+
+/// Takes the single-instance lock, or reports that someone else holds it.
+///
+/// `None` means another receiver is running; an error means the lock file itself
+/// could not be opened. The distinction matters because a duplicate start must
+/// not look like a crash to systemd.
+pub fn try_acquire_receiver_lock(secret: &Path) -> Result<Option<std::fs::File>> {
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
@@ -274,9 +292,7 @@ pub fn acquire_receiver_lock(secret: &Path) -> Result<std::fs::File> {
     #[cfg(unix)]
     options.mode(0o600);
     let file = options.open(secret.join("ilink.lock"))?;
-    file.try_lock_exclusive()
-        .context("another WeChat receiver is already running")?;
-    Ok(file)
+    Ok(file.try_lock_exclusive().ok().map(|()| file))
 }
 
 fn empty_state() -> Value {
@@ -486,6 +502,19 @@ where
     Ok(())
 }
 
+/// Something the receive loop reports about its own progress.
+///
+/// The receiver uses it to keep the runtime status document current; tests use
+/// it to observe phases. `()` is the no-op implementation. The `Send` bound keeps
+/// `run_loop` usable from a spawned task.
+pub trait Observer: Send {
+    fn phase(&mut self, _phase: &str, _detail: &str) {}
+    fn polled(&mut self) {}
+    fn message(&mut self) {}
+}
+
+impl Observer for () {}
+
 /// Runs the receiver until `shutdown` completes.
 pub async fn run_loop<F, Fut, S>(
     ep: &Endpoint,
@@ -493,6 +522,7 @@ pub async fn run_loop<F, Fut, S>(
     turn: &F,
     shutdown: S,
     backoff: Duration,
+    observer: &mut dyn Observer,
 ) -> Result<()>
 where
     F: Fn(String, String) -> Fut,
@@ -506,19 +536,32 @@ where
     }
     let mut failures = 0u32;
     loop {
+        let seen_before = state["seen"].as_array().map_or(0, Vec::len);
         let result = tokio::select! {
             _ = &mut shutdown => return Ok(()),
             result = poll_once(ep, state, turn) => result,
         };
         match result {
-            Ok(()) => failures = 0,
-            Err(PollError::Auth(message)) => {
-                bail!("{message}; run nico-agents auth ilink");
+            Ok(()) => {
+                failures = 0;
+                observer.phase("receiving", "long polling WeChat");
+                observer.polled();
+                if state["seen"].as_array().map_or(0, Vec::len) != seen_before {
+                    observer.message();
+                }
             }
-            Err(PollError::Fatal(message)) => bail!("{message}"),
+            Err(PollError::Auth(message)) => {
+                observer.phase("stopped", &message);
+                bail!("{message}; run nico auth ilink");
+            }
+            Err(PollError::Fatal(message)) => {
+                observer.phase("stopped", &message);
+                bail!("{message}");
+            }
             Err(PollError::Transient(message)) => {
                 failures = failures.saturating_add(1);
                 eprintln!("WeChat polling failed ({message}); reconnecting with backoff.");
+                observer.phase("backoff", &message);
                 let delay = backoff.saturating_mul(1u32 << failures.min(5));
                 tokio::select! {
                     _ = &mut shutdown => return Ok(()),
@@ -546,6 +589,8 @@ async fn shutdown_signal() {
 
 pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
     let mut state = load_state(&ep.secret)?;
+    let mut recorder = crate::state::Recorder::start(&settings.home, "bound")?;
+    recorder.phase("starting", "connecting to WeChat");
     let activity = Activity::new();
     let (stop_tx, stop_rx) = watch::channel(false);
     let dreaming = tokio::spawn(crate::dream::scheduler(
@@ -553,6 +598,7 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
         activity.clone(),
         stop_rx,
     ));
+    // Journald gets plain lines: no art, no ANSI, no interactive spinner.
     eprintln!("Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).");
     // Any inbound message cancels a running Dreaming run and takes priority.
     let turn = |session: String, text: String| {
@@ -568,9 +614,31 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
         shutdown_signal().await;
         let _ = stop_tx.send(true);
     };
-    let result = run_loop(&ep, &mut state, &turn, shutdown, Duration::from_secs(1)).await;
+    let result = run_loop(
+        &ep,
+        &mut state,
+        &turn,
+        shutdown,
+        Duration::from_secs(1),
+        &mut recorder,
+    )
+    .await;
     dreaming.abort();
+    recorder.finish();
     result
+}
+
+impl Observer for crate::state::Recorder {
+    fn phase(&mut self, phase: &str, detail: &str) {
+        crate::state::Recorder::phase(self, phase, detail);
+        crate::state::Recorder::flush(self);
+    }
+    fn polled(&mut self) {
+        crate::state::Recorder::polled(self);
+    }
+    fn message(&mut self) {
+        crate::state::Recorder::message(self);
+    }
 }
 
 fn quarantine_dir(secret: &Path) -> PathBuf {

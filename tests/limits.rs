@@ -262,7 +262,7 @@ async fn a_turn_that_grows_past_the_budget_fails_cleanly() {
             support::Response {
                 status: 200,
                 content_type: "text/event-stream".into(),
-                chunks: vec![payload],
+                chunks: vec![payload.into_bytes()],
                 delay_before: std::time::Duration::ZERO,
                 delay_between: std::time::Duration::ZERO,
             }

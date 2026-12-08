@@ -54,7 +54,15 @@ async fn shutdown_during_long_poll_is_prompt() {
     let turn = |_: String, _: String| async { Ok::<String, anyhow::Error>("x".into()) };
     let handle = tokio::spawn(async move {
         let started = Instant::now();
-        let result = run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(10)).await;
+        let result = run_loop(
+            &ep,
+            &mut state,
+            &turn,
+            shutdown,
+            Duration::from_millis(10),
+            &mut (),
+        )
+        .await;
         (started.elapsed(), result)
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -80,7 +88,15 @@ async fn shutdown_during_backoff_is_prompt() {
     let turn = |_: String, _: String| async { Ok::<String, anyhow::Error>("x".into()) };
     let handle = tokio::spawn(async move {
         let started = Instant::now();
-        let result = run_loop(&ep, &mut state, &turn, shutdown, Duration::from_secs(30)).await;
+        let result = run_loop(
+            &ep,
+            &mut state,
+            &turn,
+            shutdown,
+            Duration::from_secs(30),
+            &mut (),
+        )
+        .await;
         (started.elapsed(), result)
     });
     wait_for(&mock, "/ilink/bot/getupdates", 1).await;
@@ -131,7 +147,15 @@ async fn shutdown_during_model_call_keeps_processing_state() {
     };
     let handle = tokio::spawn(async move {
         let started = Instant::now();
-        let result = run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(10)).await;
+        let result = run_loop(
+            &ep,
+            &mut state,
+            &turn,
+            shutdown,
+            Duration::from_millis(10),
+            &mut (),
+        )
+        .await;
         (started.elapsed(), result)
     });
     started_rx.await.unwrap();
@@ -170,7 +194,15 @@ async fn shutdown_during_send_keeps_unknown_state() {
     let turn = |_: String, _: String| async { Ok::<String, anyhow::Error>("reply".into()) };
     let handle = tokio::spawn(async move {
         let started = Instant::now();
-        let result = run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(10)).await;
+        let result = run_loop(
+            &ep,
+            &mut state,
+            &turn,
+            shutdown,
+            Duration::from_millis(10),
+            &mut (),
+        )
+        .await;
         (started.elapsed(), result)
     });
     wait_for(&mock, "/ilink/bot/sendmessage", 1).await;
@@ -239,9 +271,16 @@ async fn transient_poll_failure_recovers() {
             async { Ok::<String, anyhow::Error>("reply".into()) }
         }
     };
-    run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(10))
-        .await
-        .unwrap();
+    run_loop(
+        &ep,
+        &mut state,
+        &turn,
+        shutdown,
+        Duration::from_millis(10),
+        &mut (),
+    )
+    .await
+    .unwrap();
     assert!(polls.load(Ordering::SeqCst) >= 2);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(mock.count("/ilink/bot/sendmessage"), 1);
@@ -295,9 +334,16 @@ async fn model_failure_does_not_stop_service() {
             }
         }
     };
-    run_loop(&ep, &mut state, &turn, shutdown, Duration::from_millis(10))
-        .await
-        .unwrap();
+    run_loop(
+        &ep,
+        &mut state,
+        &turn,
+        shutdown,
+        Duration::from_millis(10),
+        &mut (),
+    )
+    .await
+    .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(mock.count("/ilink/bot/sendmessage"), 1);
     let saved = load_state(dir.path()).unwrap();

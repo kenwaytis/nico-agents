@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only: CI never publishes anything.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --all-targets
+
+      - name: Release build
+        run: cargo build --release
+
+      - name: Version consistency
+        run: bash scripts/check-version.sh "" "$(pwd)/target/release/nico-agents"
+
+  installer:
+    name: Installer
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Build
+        run: cargo build --release
+      - name: Test install.sh against a local release
+        run: sh scripts/test-install.sh
+
+  musl:
+    name: Static Linux build
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - name: Build (musl, static)
+        run: cargo build --release --target x86_64-unknown-linux-musl
+      - name: The static binary starts on this host
+        run: ./target/x86_64-unknown-linux-musl/release/nico --version
+      - name: It has no dynamic dependencies
+        run: |
+          set -eu
+          if command -v file >/dev/null 2>&1; then file target/x86_64-unknown-linux-musl/release/nico; fi
+          if command -v readelf >/dev/null 2>&1; then
+            readelf -d target/x86_64-unknown-linux-musl/release/nico | head -20
+            if readelf -d target/x86_64-unknown-linux-musl/release/nico | grep -q NEEDED; then
+              echo "the musl binary must not have shared library dependencies" >&2
+              exit 1
+            fi
+          fi
+      - name: Report the artifact size
+        run: ls -l target/x86_64-unknown-linux-musl/release/nico

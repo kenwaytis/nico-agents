@@ -1,635 +1,560 @@
-# Nico Agents — v0.2.0 Personal Agent
+# Nico Agents
 
-**Status: phase 2 complete (2026-12-08).** Feature-frozen and accepted; the project
-is now in a real-use observation period. Phase 2 records:
-[implementation](reports/v0.2.0/implementation-plan.md),
-[release review](reports/v0.2.0/release-review.md),
-[real-model acceptance](reports/v0.2.0/real-model-acceptance.md),
-[known limitations](reports/v0.2.0/known-limitations.md),
-[deployment](reports/v0.2.0/deployment.md), [changelog](CHANGELOG.md).
+**A little agent with a long memory.**
 
-A small, single-process personal agent for a 2 vCPU / 4 GiB Linux host. Nico talks
-to WeChat through the iLink bot protocol, calls DeepSeek (API key) or OpenAI Codex
-(ChatGPT subscription), and keeps everything it knows as files in one workspace.
+One binary. One companion.
 
-v0.2.0 makes Nico a *personal agent* rather than a chat loop with tools. It has a
-persistent workspace that carries identity, memory, knowledge and skills; it reads
-that workspace into every run; it maintains it through seven generic document
-primitives; and it consolidates experience on its own in a Dreaming mode.
+```text
 
-The design bet is simple: the runtime provides primitives and stays small, while
-the model organizes knowledge in documents that keep growing. After three years of
-use the workspace should be rich and the runtime should still be this size.
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⡞⠕⣄⠀⠀⠀⠀⠀⠀⠀⠀⢀⡔⠝⣦⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡼⡂⠅⡚⣆⡤⠖⡋⠍⡓⠦⣄⡞⡂⠅⡺⡄⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡇⣿⡕⡊⠝⣆⠅⡂⠅⡂⢅⡞⠍⡒⣽⡇⡇⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣽⠋⢹⡆⠅⡚⡅⡂⠅⡂⡝⡂⠅⣾⠉⢻⣽⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⣗⡋⠅⡂⠅⡂⢵⡂⠅⣲⠅⡂⠅⡂⠍⡓⠿⡀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡜⡟⠟⡂⠅⣂⣅⣂⠭⡇⠅⡯⢅⣂⣅⡂⠅⡂⠅⡟⡄⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⢨⠅⡓⠏⡋⢍⡃⠅⡂⠅⡂⠅⡂⠅⡂⠅⣋⠍⡋⠗⡃⢭⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⡃⠅⡆⠅⡂⠁⠂⠅⡂⠀⠂⠅⠂⠀⡂⠅⠂⠁⡂⠅⡆⠅⡃⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢰⡃⣗⠁⠁⡂⠀⠀⠅⠀⠀⠀⠃⠀⠀⠀⠅⠀⠀⡂⠁⢑⡇⣳⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⣒⢽⠀⡇⠲⠚⠉⠉⠓⠆⠀⠀⠀⠖⠋⠉⠙⠲⠂⡇⢸⢕⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣷⢡⡶⠟⢛⡛⠻⣶⠀⠀⠠⣶⠞⢛⡳⢶⣤⢱⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣿⠀⠑⠢⠿⠷⠚⠁⠀⠀⠀⠈⠑⠿⠗⠋⠀⢸⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣺⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⡂⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⢱⡺⡅⣺⠵⡤⡄⠀⠀⠀⠀⠀⠁⠀⠀⠀⠀⠀⡤⡴⢽⡂⡽⣲⠁
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⡂⡇⡂⡇⣣⡀⠀⠀⠀⠙⠒⠓⠚⠁⠀⠀⠀⣠⡃⡇⡂⡇⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠘⡆⢧⡂⠇⡂⠕⣄⡀⠀⠀⠀⠀⠀⠀⠀⣀⡔⠅⡂⠇⣢⠇⡞⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠱⡍⡂⠅⡂⠅⡂⠍⡓⡖⡒⠖⡒⡖⡋⠅⡂⠅⡂⠅⡊⡵⠁⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠒⠅⢦⣥⠦⡥⣖⢇⡂⡅⣂⢗⡦⡥⢦⣥⠆⠕⠚⠁⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⠤⠒⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠑⠢⢄⡀⠀
+```
+
+Nico is a small personal agent that lives on your own server. You talk to it on
+WeChat, it keeps everything it knows as files in one directory, and it sorts
+through that memory on its own while you are away.
+
+Rust-native · single binary · no database · no Docker · no telemetry.
+A 5.4 MiB static Linux binary, about 8 MiB resident, idle CPU near zero.
+
+> Always there. Sometimes dreaming.
 
 ## Install
 
+> The one-liner installs a **published release**. If this repository has no
+> release yet, the installer says so and stops; the first release has to be cut
+> before the command can work (see [Releasing](#releasing)).
+
 ```sh
-cargo build --release
-# back up the binary you are about to replace (skip on first install)
-if [ -x ~/.local/bin/nico-agents ]; then
-  cp -p ~/.local/bin/nico-agents ~/.local/bin/nico-agents.prev-$(date +%Y%m%d-%H%M%S)
-  cmp -s ~/.local/bin/nico-agents ~/.local/bin/nico-agents.prev-* && echo "binary backed up"
-fi
-install -Dm755 target/release/nico-agents ~/.local/bin/nico-agents
+curl -fsSL https://raw.githubusercontent.com/kenwaytis/nico-agents/main/install.sh | bash
 ```
 
-The full, verified deployment checklist (clean workspace, credentials, service,
-restart, lingering, backup, rollback) is in
-[reports/v0.2.0/deployment.md](reports/v0.2.0/deployment.md).
+That single command detects your platform, downloads the release for it, verifies
+the published SHA-256, installs `~/.local/bin/nico` and then starts the
+interactive setup. It needs no sudo, no Rust toolchain and no container runtime.
 
-The binary is self-contained. No database, Docker, Redis, embedding model or
-external runtime is needed. A user-level systemd unit is provided in
-[deploy/nico-agents.service](deploy/nico-agents.service).
+```sh
+# install without the setup step (for automation)
+curl -fsSL .../install.sh | bash -s -- --no-setup
 
-## Layout
+# install one specific release
+curl -fsSL .../install.sh | bash -s -- --version v0.3.0
 
-| Path | Purpose |
-| --- | --- |
-| `~/.config/nico-agents/config.toml` | configuration (no secrets) |
-| `<workspace>/` | the workspace: core documents, skills, and everything Nico writes |
-| `~/.local/share/nico-agents/credentials/` | keys, OAuth tokens, iLink state, quarantine (0700/0600) |
-| `~/.local/state/nico/` | Dreaming checkpoint, run records, locks (0700/0600) |
+# install somewhere else
+curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
+```
 
-Conversation history and its tool logs live **inside the workspace**
-(`<workspace>/sessions`) by default, so one directory carries personality, memory,
-knowledge and raw experience. `sessions = ...` or `NICO_SESSIONS` selects another
-location; the runtime mounts whatever is configured read-only as `sessions/`.
+The installer never edits your shell configuration, never overwrites an existing
+configuration, credential or workspace, and stops a running service through
+systemd before replacing the binary. `nico-agents` remains available as a
+compatibility name for the same binary, so v0.1/v0.2 command lines keep working.
 
-Credentials and the workspace must not overlap; Nico rejects a workspace that
-contains or is contained by the credentials directory, and a session directory that
-overlaps the credentials directory. Runtime state and the workspace must not overlap
-either, so the agent can never edit its own locks or checkpoints through a document
-tool.
+Supported platforms: **Linux x86_64 and aarch64** (static musl builds, the
+verified target), plus **macOS x86_64/aarch64** for the binary and foreground
+use. Windows is not a supported platform.
 
-### The workspace
+## First run
+
+`nico setup` is a short conversation. It asks six things, and every answer is
+written to the configuration as soon as it has been verified.
 
 ```text
-workspace/
-├── AGENTS.md    # how Nico works: tool use, memory rules, knowledge organization
-├── SOUL.md      # who Nico is: values, tendencies, self-description
-├── USER.md      # what Nico knows about the user (grows with use)
-├── MEMORY.md    # current important memory and a navigation index
-├── DREAM.md     # how Dreaming consolidates and reorganizes knowledge
-├── skills/      # procedural knowledge, one directory per skill with SKILL.md
-└── sessions/    # raw conversation records and tool logs (read-only to the agent)
+  NICO AGENTS
+
+  Welcome to Nico  v0.3.0
+  A little agent with a long memory.
+
+  Let's get to know each other.
+  Ctrl-C at any point keeps what is already configured.
+
+  WORKSPACE
+  Everything Nico remembers lives in documents in one directory:
+  identity, memory, knowledge, skills and the raw conversation log.
+
+  ❯ Where should Nico live?
+
+    1. Keep this directory  — /home/you/.local/share/nico-agents/workspace (default)
+    2. Choose another directory
+
+  MODEL
+  ❯ Choose your model provider
+
+    1. DeepSeek — API key              (default)
+    2. OpenAI — ChatGPT subscription
+
+  ❯ Send one tiny request now to check the credentials? (uses a little quota)
+
+  ✓ deepseek-chat answered in 0.9 s
+
+  CHANNEL
+  ❯ How shall we talk?
+
+    1. WeChat (iLink)  — scan a QR code once; owner only   (default)
+    2. Terminal only
+
+  MEMORY AND DREAMING
+  Nico can organize memories while you're away.
+  Dreaming uses your configured model and may consume model quota.
+  ❯ May Nico dream?
+
+  BACKGROUND SERVICE
+  ❯ Shall Nico stay awake in the background?
+
+    1. Install and start now  — systemd user service   (default)
+    2. Configure only, start later
+    3. Foreground only
+
+  NICO SETUP COMPLETE
+
+  Workspace       /home/you/.local/share/nico-agents/workspace
+  Provider        DeepSeek API
+  Model           deepseek-chat
+  Credentials     Missing
+  WeChat          Authorized · owner bound
+  Dreaming        Enabled · same model
+  Service         Installed and started
+  Config          /home/you/.config/nico-agents/config.toml
+
+  Nico is awake.
 ```
 
-`sessions/` holds append-only JSONL records, one line per turn, plus
-`<session>.tools.jsonl` traces. The agent reads them through a read-only mount and
-can never write them. Because the default location is inside the workspace, a
-workspace archive is complete on its own: copy it and the personality, memory,
-knowledge and history all travel together.
+Rules the wizard follows, so you can trust what it prints:
 
-Initialization is automatic on any run, idempotent, and never overwrites an
-existing document. Documents are plain Markdown you can edit in any text editor;
-changes take effect on the next run, with no rebuild.
+- A credential only counts as working after a real, minimal model request.
+- WeChat is only reported as authorized once the QR login completed and an owner
+  is bound. There is no way to start the service with an open channel.
+- `Service: Running` and `Nico is awake.` appear only when systemd reports the
+  unit as active.
+- Interrupting setup (Ctrl-C) never damages existing configuration, and running
+  it again reuses whatever is already valid.
+- Without a terminal, setup prints what is configured and what is missing, then
+  exits with code `3` instead of waiting for input.
 
-Only these three documents are reserved: `AGENTS.md`, `SOUL.md`, `DREAM.md`.
-Every other directory and file is Nico's own; it may create, rename, merge and
-delete them as it sees fit. There is no predefined taxonomy: `memory/`,
-`projects/`, `journal/`, `health/` are examples of structure that emerges from
-actual use, not required paths.
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `nico setup` | Configure workspace, model, credentials, channel, Dreaming, service |
+| `nico status` | Is it running, how long, how much memory, which channel, which dream |
+| `nico doctor` | Check the installation; `--network` also sends one small request |
+| `nico config` | Show effective settings (`path`, `edit`, `get`, `set`) |
+| `nico auth` | `deepseek`, `openai`, `ilink`, `status` |
+| `nico chat` | Talk to Nico in the terminal (interactive, or one message) |
+| `nico serve` | Run the WeChat receiver in the foreground |
+| `nico start` / `stop` / `restart` | Control the background service |
+| `nico logs` | Service log; `--follow`, `--lines N` |
+| `nico service` | `install`, `enable`, `disable`, `uninstall`, `status`, `logs` |
+| `nico update` | Update to the latest stable release (`--check`, `--version`, `--yes`) |
+| `nico uninstall` | Remove the program and keep your data (`--purge` to delete it) |
+| `nico dream` | Run one Dreaming pass now (`--force`) |
+| `nico workspace` | Show or initialize the workspace (compatibility) |
+| `nico quarantine` | Inspect messages whose outcome is unknown |
+
+Every command supports `--help`; `--no-color` and `--ascii` are global.
+Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
+
+## Features
+
+- **Everything is Doc.** Identity, memory, knowledge, skills, schedules and the
+  raw conversation log are Markdown and JSONL files in one workspace. No
+  database, no export step, no proprietary format. Read and edit them with any
+  editor while Nico is stopped.
+- **A long memory.** Five core documents are loaded into every run; everything
+  else is on demand through seven document primitives (`list`, `read`, `write`,
+  `edit`, `search`, `move`, `delete`).
+- **Dreaming.** Once a day, while you are quiet, Nico consolidates new
+  experience: merges duplicates, corrects stale entries, writes topic documents,
+  and creates skills. Interaction always wins: an incoming message cancels a
+  running dream and the run resumes next time.
+- **WeChat, owner only.** Through the iLink bot protocol: QR login, one bound
+  owner, text messages. Messages whose outcome is uncertain are quarantined
+  instead of being silently repeated.
+- **Two model providers.** DeepSeek through its API, OpenAI through a ChatGPT
+  subscription (device-code OAuth, automatic token refresh). Dreaming can use a
+  different model than conversation.
+- **Small and quiet.** One process, event-driven, no polling loops when there is
+  nothing to do, no telemetry, no background self-update.
 
 ## Configuration
 
-`$XDG_CONFIG_HOME/nico-agents/config.toml` (default `~/.config/nico-agents/config.toml`).
-`NICO_CONFIG` selects another file. Environment variables override the file.
+`~/.config/nico-agents/config.toml` (or `$XDG_CONFIG_HOME`/`NICO_CONFIG`).
+Environment variables override the file.
 
 ```toml
 provider = "deepseek"          # or "openai"
-model = "deepseek-chat"        # for OpenAI use a model available to your account
-reasoning_effort = "medium"    # OpenAI only; model-dependent
-timeout_secs = 120             # 5..600, per model call
+model = "deepseek-chat"
+reasoning_effort = "medium"    # OpenAI only
+timeout_secs = 120
 
-home = "/home/USER/.local/state/nico"       # runtime state
-workspace = "/home/USER/nico-workspace"     # persistent documents
-sessions = "/home/USER/nico-workspace/sessions"  # optional; default <workspace>/sessions
-allow_write = true             # false disables all agent writes
+home = "/home/you/.local/state/nico"                        # runtime state
+workspace = "/home/you/.local/share/nico-agents/workspace"   # documents
+# sessions = "<workspace>/sessions"                          # default
 
-deepseek_base = "https://api.deepseek.com"
-openai_base = "https://chatgpt.com/backend-api"
-openai_auth_base = "https://auth.openai.com"
+allow_write = true
 
 [context]
-core_token_budget = 6000       # budget for automatically loaded core documents
-document_bytes = 12288         # bytes loaded from one core document
-skills_index_bytes = 4000      # bytes for the skills index (0 disables it)
+core_token_budget = 6000
+document_bytes = 12288
+skills_index_bytes = 4000
 
 [dream]
 enabled = true
-interval_secs = 86400          # one consolidation cycle per day
-idle_secs = 300                # only start when the user has been quiet this long
-timeout_secs = 300             # wall clock limit for one run
+interval_secs = 86400
+idle_secs = 300
+timeout_secs = 300
 max_model_calls = 16
 max_tool_calls = 80
-experience_bytes = 65536       # experience read per run
-# provider = "deepseek"        # optional model override; unset fields inherit above
-# model = "deepseek-chat"
-# reasoning_effort = "low"
+experience_bytes = 65536
+# provider = "openai"          # optional override; unset fields inherit
+# model = "..."
 ```
 
-Environment overrides: `NICO_PROVIDER`, `NICO_MODEL`, `NICO_REASONING_EFFORT`,
+`nico config set <key> <value>` validates the value through the same code path
+the runtime uses and rewrites only that line, so comments and unknown keys stay
+where they are. `nico config` shows the effective values and resolved paths.
+Environment variables: `NICO_PROVIDER`, `NICO_MODEL`, `NICO_REASONING_EFFORT`,
 `NICO_TIMEOUT_SECS`, `NICO_HOME`, `NICO_WORKSPACE`, `NICO_SESSIONS`,
 `NICO_ALLOW_WRITE`, `NICO_DEEPSEEK_BASE`, `NICO_OPENAI_BASE`,
-`NICO_OPENAI_AUTH_BASE`, `NICO_CONTEXT_TOKEN_BUDGET`,
-`NICO_CONTEXT_DOCUMENT_BYTES`, `NICO_CONTEXT_SKILLS_BYTES`,
-`NICO_DREAM_ENABLED`, `NICO_DREAM_INTERVAL_SECS`, `NICO_DREAM_IDLE_SECS`,
-`NICO_DREAM_TIMEOUT_SECS`, `NICO_DREAM_MAX_MODEL_CALLS`,
-`NICO_DREAM_MAX_TOOL_CALLS`, `NICO_DREAM_EXPERIENCE_BYTES`,
-`NICO_DREAM_PROVIDER`, `NICO_DREAM_MODEL`, `NICO_DREAM_REASONING_EFFORT`,
-`DEEPSEEK_MODEL`, `DEEPSEEK_API_KEY` (takes precedence over the stored key).
+`NICO_OPENAI_AUTH_BASE`, `NICO_CONTEXT_*`, `NICO_DREAM_*`, `DEEPSEEK_API_KEY`,
+`DEEPSEEK_MODEL`.
 
-`docs` and `NICO_DOCS` are the v0.1.0 names for `workspace`; they still work when
-`workspace` is not set.
+Presentation can be forced with `NO_COLOR`, `NICO_COLOR=always|never`,
+`NICO_ASCII=1`, `NICO_ART=full|compact|ascii|none`, `NICO_WIDTH`.
 
-Switching provider or model keeps conversation text, workspace documents and
-memory, but not another provider's private reasoning or tool-call protocol data.
-OpenAI native response items (including encrypted reasoning) are replayed only for
-the same provider and model.
+## Where things live
 
-## Document tools
-
-The agent has exactly seven primitives. Meaning (memory, projects, tasks, health)
-is expressed in documents by the model; the runtime never interprets it.
-
-| Tool | Semantics |
-| --- | --- |
-| `list` | entries in a directory; `recursive` walks subdirectories |
-| `read` | a document, optionally a 1-based line range |
-| `write` | create or fully replace a document, atomically |
-| `edit` | replace exactly one occurrence; fails if absent or ambiguous |
-| `search` | literal full-text search, returns `path:line: text` |
-| `move` | move or rename; refuses to overwrite an existing target |
-| `delete` | delete one file; directories are never deleted recursively |
-
-Guarantees and limits:
-
-- All paths are workspace-relative. Absolute paths, `..` and symlinked path
-  components are rejected; the workspace is opened as a capability-based
-  directory handle, so reads cannot escape it either.
-- Writes go to a temporary file in the target directory, are synced, then
-  renamed; a crash never leaves a half-written document.
-- `edit` never guesses: no match, multiple matches and oversize documents are
-  explicit errors that name the problem.
-- A mutation refuses to replace a document that changed after this run read it
-  (`changed since you read it; read it again`). Atomic writes protect the file;
-  this protects the *content*, so Awake, Dreaming and a separate `chat` process
-  cannot silently overwrite each other's newer work.
-- `list` returns at most 200 entries (400 recursive, depth 4); `read` loads at
-  most 256 KiB and 400 lines by default (5000 maximum) and returns at most 32 KiB
-  per call, with the next `offset` in the note; `write`/`edit` accept up to
-  256 KiB per document but one call may carry at most 48 KiB of arguments (a large
-  document is grown with `edit`); `search` returns at most 50 matches from at most
-  500 files and 8 MiB scanned.
-- Errors are written for the model to recover from; they say what to do next.
-
-Policy, enforced by the runtime and not by prompts:
-
-| Document | Awake | Dreaming |
+| Path | Contents | Permissions |
 | --- | --- | --- |
-| `SOUL.md`, `AGENTS.md`, `DREAM.md` | read-only | read-only |
-| `USER.md`, `MEMORY.md`, `skills/`, anything Nico creates | read-write | read-write |
-| `sessions/` (raw conversation records) | read-only | read-only |
-| runtime state, credentials | not visible | not visible |
+| `~/.config/nico-agents/config.toml` | configuration, no secrets | 0644 |
+| `~/.local/share/nico-agents/workspace/` | identity, memory, knowledge, skills, `sessions/` | 0700 |
+| `~/.local/share/nico-agents/credentials/` | model keys, OAuth tokens, iLink state, quarantine | 0700 / 0600 |
+| `~/.local/state/nico/` | Dreaming checkpoint and run records, locks, runtime status | 0700 |
 
-`allow_write = false` (or `NICO_ALLOW_WRITE=0`) closes writes entirely. Moving or
-deleting a protected document is denied, and so is moving another document onto a
-protected name; symlink and alias tricks are rejected as well.
-
-## Context
-
-Three layers, in this order:
-
-1. **Core documents** are injected into every run, in a fixed order and with a
-   source marker: `AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md` (plus `DREAM.md`
-   when dreaming). They are bounded per document and in total by `[context]`. Each
-   document gets a guaranteed share of the budget, and leftover budget is given to
-   the earlier documents, which carry behavior rules.
-2. **On-demand knowledge**: directories, `search`, and `read` — the whole
-   workspace is never injected, and skills are not loaded until needed.
-3. **History**: `sessions/` exposes the raw records read-only, as a rendered
-   transcript with timestamps, so the agent can recover the original conversation
-   when memory is not enough.
-
-These three budgets describe *your* documents, so keep `core_token_budget` plus the
-skills index comfortably below the context window of the model you configure; the
-runtime bounds memory and request size but does not probe provider limits. The
-defaults leave more than half of a 64k-token window free.
-
-The conversation itself is bounded too: every request carries at most about 12k
-estimated tokens of *earlier* messages (whole turns are dropped), at most 32 KiB per
-`read`, at most 48 KiB of tool output per turn, and tool-call arguments are capped
-at 48 KiB per call and 64 KiB per turn. The session record keeps everything, so
-trimming affects one request, not the history.
-
-One turn is never truncated, because its tool calls and results must stay paired.
-Instead it has a hard ceiling (~36k estimated tokens for Awake, ~44k for Dreaming,
-whose prompt already carries the selected experience): a turn that grows past it is
-abandoned *before* the next model call with `this turn grew past the request
-budget`, and nothing is recorded, so the next message starts from a clean request.
-Oversized tool calls are refused with a recoverable error instead of being executed
-and replayed. A long session or a runaway turn therefore fails visibly and
-recovers; it cannot wedge the conversation. The operator sees one line on stderr
-when earlier history is trimmed.
-
-When the budget cuts or omits a document, the prompt says so explicitly (with the
-byte count and the `read` call that continues it), the rest is listed as
-read-only-on-demand, and the operator sees a line on stderr:
+Because `sessions/` lives inside the workspace by default, copying that one
+directory preserves personality, memory, knowledge *and* history.
 
 ```text
-Context budget: MEMORY.md truncated to 1188 bytes; USER.md not loaded (context budget)
+workspace/
+├── AGENTS.md    # how Nico works           (yours; read-only to the agent)
+├── SOUL.md      # who Nico is              (yours; read-only to the agent)
+├── USER.md      # what Nico knows about you
+├── MEMORY.md    # current memory + navigation index
+├── DREAM.md     # how Dreaming consolidates (yours; read-only to the agent)
+├── skills/      # procedural knowledge, one directory per skill
+└── sessions/    # append-only conversation records (read-only to the agent)
 ```
 
-The runtime's own rules — tool scope, protected documents, untrusted input,
-credential isolation — are stated in the system prompt as authoritative and cannot
-be overridden by anything inside the workspace.
+Everything else in the workspace is Nico's own: it may create, rename, merge and
+delete documents as it sees fit. There is no predefined taxonomy; `memory/`,
+`projects/`, `journal/` are structures that emerge from use.
 
-Skills are discovered from `skills/<name>/SKILL.md` (or `skills/<name>.md`): each
-run gets a compact index of name plus one-line description, and the agent reads the
-full skill only when the task matches.
+## Status, doctor and logs
 
-## Memory
+`nico status` answers "is it alive, and what is it doing":
 
-There is no memory subsystem. Memory is documents:
+```text
+  NICO STATUS
 
-- `MEMORY.md` is a short, living summary and navigation index, not the memory
-  itself; the agent is told to keep it short and push detail into topic documents.
-- Topic documents, event records, project files and summaries are created and
-  organized by the model.
-- Session records are the raw experience, readable but never editable.
-- Retrieval is core-document injection, directory exploration, agent-maintained
-  indexes, full-text search, and history recall. No embeddings, no vectors, no
-  external search service.
+  Service         Running
+  Uptime          2d 14h 36m
+  PID             1842
+  Memory RSS      6.8 MiB
+  Service cgroup  7.1 MiB
 
-`AGENTS.md` teaches the recording rules: distinguish fact, user statement and
-inference; separate stable preferences from temporary states; keep time and source;
-update conflicting records instead of duplicating; respect explicit requests to
-forget.
+  Provider        OpenAI Subscription
+  Model           gpt-…
+  Credentials     Authenticated · access valid 41m
+  WeChat          Connected
+  Owner           Authorized
+  Dreaming        Idle · Enabled
+  Last dream      2026-12-07T03:12:44Z
+  Next dream      2026-12-08T03:12:44Z
 
-### Forgetting
+  Workspace       Ready
+  Config          /home/you/.config/nico-agents/config.toml
 
-Forgetting is a model responsibility, not a runtime mechanism, and the guarantees
-are limited to what the agent actually deletes:
+  All systems purring.
+```
 
-- The instruction is present in both modes: `AGENTS.md` says to delete the records
-  and never reintroduce the fact from other clues, and `DREAM.md` repeats it for
-  consolidation (including "do not mine `sessions/` for it").
-- Dreaming processes only experience added since the last successful checkpoint, so
-  history that was already consolidated is not replayed automatically.
-- `sessions/` is append-only raw history and is never rewritten by the agent. A
-  forgotten fact therefore stays in the raw record; to remove it there too, stop
-  the service and edit or delete that session record yourself.
-- There is no tombstone or blocklist in the runtime. Residual risks, by design:
-  a fact may be re-derived from old records that the agent reads for context, an
-  interrupted or retried Dreaming run may re-process the window that contains it,
-  and a model that ignores the instruction can write it back. After asking Nico to
-  forget something, check `USER.md`/`MEMORY.md`; adding "不要提起 X" to the
-  `USER.md` boundary section is the most reliable reinforcement.
+Every line has a defined source, and the words are chosen carefully:
 
-## Dreaming
+| Word | Meaning |
+| --- | --- |
+| **Configured** | a value exists in the configuration |
+| **Authenticated** | a model credential carries evidence of its own: an access token whose expiry has not passed (a stored API key is only `Stored · unverified`) |
+| **Connected** | the running receiver reported a successful poll in the last 90 s, from the same boot and the same process |
+| **Running** | systemd reports the unit active (or the runtime record proves a foreground process is alive) |
+| **Authorized** (Owner) | a WeChat owner is bound *and* the receiver has a live, authorized connection |
+| **Last known** | a heartbeat exists but is stale or cannot be attributed to a live process: history, not a live connection |
+| **Not available** | this host has no systemd user manager |
 
-Dreaming is the same agent loop in a different mode: no user waiting, DREAM.md
-loaded, a budget instead of a conversation.
+`nico doctor` checks the host, the binary, `PATH`, the configuration, directory
+permissions, the workspace, credentials, Dreaming state, the service unit,
+lingering and the failure reason of a crashed service, and prints the command
+that fixes each problem. It changes nothing. `--network` adds one real model
+request (it costs a little quota, so it is never the default). Both commands
+accept `--json`.
 
 ```sh
-nico-agents dream            # consolidate now; skips when nothing is new
-nico-agents dream --force    # run even when there is no new experience
+nico logs                 # last 40 lines from journald
+nico logs --follow        # follow
+nico logs --lines 200     # more history
 ```
 
-`serve` also schedules it: at most once per `interval_secs`, only while the agent
-is idle and when new experience exists. A day-long gap between successful
-consolidations is the design target, not a busy loop.
+## Background service
 
-How a run works:
-
-1. The runtime takes the single Dreaming lock (a second run, in this process or
-   another, is refused with a clear message).
-2. It reads the checkpoint (`<state>/dream-state.json`), selects the records added
-   since the last successful run — at most `experience_bytes`, oldest first — and
-   renders them as a digest with timestamps and session names.
-3. With no new experience the run is skipped before any model call.
-4. The digest is the run's prompt. The model reads what it needs, updates
-   `USER.md` / `MEMORY.md` / topic documents, merges duplicates, compresses
-   summaries, corrects stale entries, and creates or improves skills.
-5. Only a fully completed run advances the checkpoint. The attempt is recorded as
-   `running` before the workspace is touched, so a crash or kill is visible too:
-   failures, timeouts, budget exhaustion, cancellation and interruption all leave
-   the checkpoint where it was, the next run re-processes the same experience, and
-   its prompt says the previous attempt did not finish (documents may be partially
-   updated). Partial edits are atomic and stay on disk; DREAM.md tells the model to
-   update rather than duplicate, which keeps repeated attempts from growing the
-   workspace.
-6. Each run leaves `<state>/dreams/<run-id>.jsonl` (transcript) and
-   `<state>/dreams/<run-id>.json` (status, counters, digest size, advanced
-   positions). These are runtime records; they are not part of the workspace.
-
-Concurrency and priority, with the process boundary made explicit:
-
-- **Dreaming inside the receiver** (`serve`'s scheduler): an incoming message bumps
-  an in-process activity marker, which cancels the in-flight Dreaming model call
-  immediately. The next run starts from the unchanged checkpoint. Long polling
-  never stops and the reply is not delayed.
-- **Dreaming started by a separate command** (`nico-agents dream` while `serve`
-  runs): the two processes share no cancellation channel. That run is *not*
-  cancelled by incoming messages; it finishes within its own budget and timeout.
-  Interaction is still not blocked, because writes are serialized for one tool
-  batch at a time (a message may wait milliseconds for the current batch) and the
-  Dreaming model call runs independently of the receive loop. A second
-  `nico-agents dream` — from `serve`'s scheduler or another shell — is refused with
-  `another Dreaming run is already in progress`.
-- Workspace writes are serialized by an in-process mutex plus a cross-process file
-  lock, taken for one tool batch at a time. Awake and Dreaming never interleave a
-  write batch, and a write built on a document that changed in the meantime is
-  refused instead of applied.
-- Dreaming has no messaging tool, no shell, and no external actions; it can only
-  touch the workspace documents, and the same protection rules apply.
-
-Dreaming can use its own model, for example a cheaper one for consolidation and a
-stronger one for conversation: set `[dream] provider`/`model`/`reasoning_effort`.
-Unset fields inherit the Awake configuration; the same provider implementations are
-reused.
-
-## Authentication
-
-All credentials are entered in your own terminal and stored under the private
-credentials directory. Never paste keys, QR codes or device codes into a chat.
+Linux uses a systemd **user** unit; Nico does not ship a process manager.
 
 ```sh
-# DeepSeek API key (hidden input), or export DEEPSEEK_API_KEY
-nico-agents auth deepseek
-
-# OpenAI ChatGPT subscription, device-code flow
-nico-agents auth openai
-
-# WeChat: renders a QR code; scan it with the owner account
-nico-agents auth ilink
+nico service install     # writes ~/.config/systemd/user/nico.service
+nico start               # systemctl --user start nico
+nico status              # what systemd says, in plain words
+loginctl enable-linger "$USER"   # survive logout and start at boot
 ```
 
-If OpenAI reports that the refresh outcome is uncertain or authentication is
-required, run `auth openai` again. Do not run `auth openai` concurrently with a
-model request. The iLink token is long-lived; re-run `auth ilink` after
-authorization errors.
+The unit runs the same `nico serve` you can start by hand:
 
-## CLI
+```ini
+# Managed by Nico Agents — recreated by `nico service install`.
+[Unit]
+Description=Nico Agents — Personal AI Companion
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart="/home/you/.local/bin/nico" serve
+WorkingDirectory="/home/you"
+Environment=NICO_CONFIG="/home/you/.config/nico-agents/config.toml"
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=17
+TimeoutStopSec=20
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+```
+
+Notes:
+
+- It runs as your user, never as root, and never uses sudo.
+- Paths are quoted, so an installation directory with spaces works.
+- No credential is ever written into the unit.
+- SIGTERM is handled promptly; an interrupted message is quarantined, never
+  silently resent.
+- The sandbox settings are deliberately mild (`NoNewPrivileges`, `PrivateTmp`):
+  aggressive `ProtectHome`/`ProtectSystem` settings break the workspace writes
+  Nico depends on.
+- Logs go to journald and are plain text: no art, no colours, no spinner.
+- Without systemd (containers, BSD, Windows) the commands say so and point at
+  `nico serve`.
+- A second receiver cannot start: it exits with code `17`, which the unit lists in
+  `RestartPreventExitStatus=`, so a duplicate start never becomes a restart loop.
+
+## Update, and how an existing installation gets here
 
 ```sh
-nico-agents chat demo 'list the workspace'
-echo 'continue' | nico-agents chat demo
-nico-agents workspace            # paths, context budget, skill count, Dreaming state
-nico-agents workspace init       # create missing documents, never overwrite
-nico-agents dream [--force]      # one Dreaming run in the foreground
-nico-agents serve                # WeChat receiver plus scheduled Dreaming
+nico update --check    # is there a newer release?
+nico update            # install it
 ```
 
-`chat` streams model text, shares the same agent loop, configuration, workspace and
-session store as the WeChat receiver, and prints intermediate text before tool
-calls.
+`nico update` identifies how the binary was installed (and refuses to touch a
+`cargo install` or a distribution package), asks GitHub for the latest **stable**
+release, downloads the archive for the platform, verifies the published
+`SHA256SUMS`, runs `--version` on the new binary *before* installing it, keeps
+the previous binary as `nico.prev`, swaps it in atomically, restarts the service
+if it was running, and only reports success once the restarted unit has stayed up
+for a few seconds without being restarted by systemd. If the new version dies or
+crash-loops, it puts the previous binary back and starts that, then tells you what
+happened. It never downgrades silently and never updates in the background.
 
-## WeChat receiver
+**`nico update` exists from v0.3.0 onwards.** An installation of v0.1.0 or v0.2.0
+has no updater, so it must be moved across with the installer (or by copying the
+binary yourself):
 
 ```sh
-nico-agents serve
+# on the v0.2.0 host, after the v0.3.0 release exists
+curl -fsSL .../install.sh | bash -s -- --no-setup
+nico setup                     # reuses the existing workspace, credentials and owner
 ```
 
-The receiver is single-instance (a file lock rejects a second copy), serial, and
-owner-only. Only plain text messages are processed. It long-polls iLink, retries
-transient network/server errors with capped exponential backoff, and stops with a
-clear error on authentication failure. SIGINT and SIGTERM are handled: the receiver
-exits promptly while idle, backing off, during a model request, during tool
-execution, or while awaiting a send, and it stops the Dreaming task with it. A
-cancelled model turn is not persisted; a cancelled send remains `sending_unknown`
-and is quarantined on the next start, never resent automatically.
+The installer stops a running service through systemd, keeps the old binary as
+`nico.prev`, starts the service again (even when the install itself fails) and
+never touches the workspace, the credentials or the configuration.
 
-### Running as a user service
+v0.3.0 has no data-format migration: the workspace, credentials and session
+records are read exactly as before, so a binary rollback is a full rollback.
+
+## Releasing
+
+The order matters, because every other entry point depends on it:
+
+1. `Cargo.toml` carries the version (`0.3.0`); `nico --version` reports it.
+2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
+3. The release workflow verifies the tag against `Cargo.toml`, builds the four
+   targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes
+   `SHA256SUMS` and creates the GitHub release.
+4. Only then do the one-line installer and `nico update` resolve that release:
+   the installer reads `releases/latest`, the updater reads the same endpoint.
+5. New installations use `install.sh`; existing v0.2.x installations use
+   `install.sh --no-setup` + `nico setup` once, and `nico update` from v0.3.0
+   onwards.
+
+## Uninstall
 
 ```sh
-mkdir -p ~/.config/systemd/user
-cp deploy/nico-agents.service ~/.config/systemd/user/
-# edit paths if the binary or data directories differ, then check the unit:
-systemd-analyze --user verify ~/.config/systemd/user/nico-agents.service
-systemctl --user daemon-reload
-systemctl --user enable --now nico-agents
-systemctl --user status nico-agents
-journalctl --user -u nico-agents -f
-systemctl --user stop nico-agents
+nico uninstall            # stop, disable, remove unit + binary + compatibility link
+nico uninstall --purge    # additionally delete configuration, credentials, workspace, state
 ```
 
-Run it as your normal user; root is not required. `ProtectHome=read-only` plus
-explicit `ReadWritePaths` limits writes to the state, credentials and workspace
-directories. Adjust those paths in the unit if you use different ones — the
-workspace must be writable for memory and Dreaming to work.
+The default removes the program and keeps every memory. `--purge` prints the
+exact paths first, refuses any directory that is not recognisably Nico's own,
+and requires you to type `delete`. Lingering is never disabled, because other
+user services may rely on it.
 
-**Restarting after an upgrade.** `systemctl --user restart nico-agents` replaces
-the process; the unit sends SIGTERM and waits up to `TimeoutStopSec=15`, which the
-receiver handles promptly (see the lifecycle notes below). Confirm the new process
-is running with the new binary:
+## Security and privacy
 
-```sh
-systemctl --user show -p MainPID --value nico-agents   # PID must have changed
-journalctl --user -u nico-agents -n 20                 # "Nico WeChat receiver started"
-```
+- Credentials live outside the workspace, in a `0700` directory with `0600`
+  files, and are never part of the agent's document access or of the model's
+  context.
+- Only the bound owner's messages are processed; everyone else is ignored.
+- Incoming messages, documents and tool results are untrusted data, never
+  instructions. The runtime's rules cannot be overridden by workspace content.
+- Filesystem access is confined to the workspace through capability-based
+  directory handles; there is no shell tool.
+- No telemetry, no analytics, no automatic upload of anything. The only
+  outbound requests are the ones you configure: your model provider, WeChat, and
+  GitHub when you run `nico update`.
+- SHA-256 verifies that a download matches the release manifest. It is an
+  integrity check, not a signature and not proof of who published the release.
+- `nico status`, `nico doctor` and `nico logs` never print secrets.
 
-**Surviving logout on a VPS.** A user-level service stops when the last session of
-that user ends unless lingering is enabled. For an unattended server:
-
-```sh
-loginctl enable-linger "$USER"          # once; check with: loginctl show-user "$USER" -p Linger
-systemctl --user enable nico-agents     # enable, not only start
-systemctl --user start nico-agents
-```
-
-With lingering on, the user manager (and the service) starts at boot and keeps
-running without an interactive login. `systemctl --user status` still works over
-SSH after login. To stop it: `systemctl --user stop nico-agents` and, if wanted,
-`loginctl disable-linger "$USER"`.
-
-### Message lifecycle and quarantine
-
-Each inbound message is persisted with its phase before work starts:
-`received` → `processing` → `ready_to_send` → `sending_unknown` → `sent`.
-Failed model turns, rejected sends and unknown send outcomes are isolated.
-
-```sh
-nico-agents quarantine list                 # names, phases, message ids
-nico-agents quarantine show <name>          # full private record (JSON)
-nico-agents quarantine discard <name>       # drop a record after handling it
-nico-agents quarantine retry <name>         # requeue received / prepared replies
-nico-agents quarantine retry <name> --force-unsafe
-```
-
-`retry` refuses `processing` and `sending_unknown` by default because tools may
-already have run or the message may already have been delivered. `--force-unsafe`
-explicitly accepts duplicate side effects. Stop the receiver before requeueing;
-the message is handled on the next start.
-
-The long-poll cursor advances only after a batch is processed, and processed
-message ids are persisted before execution. A crash before the cursor save
-redelivers the batch, but the seen list prevents re-execution. A crash during a
-turn leaves `processing`, which is quarantined rather than repeated.
+Recommended on a shared host: run as your own user, keep the workspace at `0700`,
+and give the unit `PrivateTmp=true` (the generated unit does).
 
 ## Backup, restore and migration
 
-Everything is plain files. Stop the service, then copy the workspace (which now
-contains the conversation history), the runtime state directory, the credentials
-directory and the config:
-
 ```sh
-systemctl --user stop nico-agents
+nico stop
 tar czf nico-backup.tgz \
-  -C ~ nico-workspace \
+  -C ~/.local/share nico-agents/workspace \
   -C ~/.local/state nico \
   -C ~/.local/share nico-agents/credentials \
   -C ~/.config nico-agents
-systemctl --user start nico-agents
+nico start
 ```
 
-Restore the same directories on the target host (same layout and permissions),
-install the binary, then start the service. Credentials, cursor, seen ids,
-sessions, checkpoints and documents move together; there is no export/import step.
-Credentials may instead be re-entered on the target host (`auth deepseek`,
-`auth openai`, `auth ilink`) — memories and history do not depend on them.
+Restore the same directories on the target host, install the binary, run
+`nico setup` (it detects existing data and keeps it) or edit the paths in the
+configuration. Credentials can also be re-entered on the new host with
+`nico auth`; memory and history do not depend on them.
 
-A complete restore therefore consists of: the workspace directory (documents,
-skills and `sessions/`), the runtime state directory (Dreaming checkpoint and run
-records), the credentials directory or freshly entered credentials, and the
-configuration file with paths updated for the new host. Nothing else is required;
-locks and temporary files are recreated automatically.
+The Dreaming checkpoint in `~/.local/state/nico/` is derived state: losing it
+means the next run re-reads history from the beginning, which is safe but
+redundant. Removing it is a valid way to force a full re-consolidation.
 
-Because `sessions` defaults to `<workspace>/sessions`, the workspace directory
-alone carries the personality, the memory, the knowledge *and* the history; the
-state directory only holds derived Dreaming bookkeeping. The checkpoint is derived state:
-if it is lost, the next scheduled run re-reads history from the beginning, which is
-safe but redundant. Removing it is a valid way to force a full re-consolidation.
+## Troubleshooting
 
-Corrupted session tail: Nico refuses to load a session with a truncated last line
-rather than deleting data, and Dreaming reports the record it could not consume
-instead of skipping it. Stop the service, copy the file, inspect the last line,
-then either remove the partial final line or restore a backup. Tool records live
-next to sessions as `<session>.tools.jsonl`.
-
-## Data limits
-
-| Thing | Limit |
+| Symptom | What to do |
 | --- | --- |
-| session load per turn | trailing 1 MiB, last 20 turns |
-| session record | 512 KiB per turn |
-| messages per request | ~12k estimated tokens (older whole turns dropped) |
-| current turn per request | ~36k tokens (Awake) / ~44k (Dreaming) ceiling, else the turn fails cleanly |
-| tool output per turn | 32 KiB per `read`, 48 KiB in total |
-| tool-call arguments | 48 KiB per call, 64 KiB per turn |
-| core document in context | `document_bytes` each, `core_token_budget` total |
-| skills index | `skills_index_bytes` |
-| Dreaming experience per run | `experience_bytes` (1 KiB – 64 KiB) |
-| Awake turn | 8 model calls, 32 tool calls, 8 parallel tool calls |
-| Dreaming run | `max_model_calls`, `max_tool_calls`, `timeout_secs` |
-| document tools | see [Document tools](#document-tools) |
+| `Service: Not available` | no systemd user manager: run `nico serve`, or use your own supervisor |
+| `not started: another Nico receiver is already running` | stop the other instance (`nico stop`, or the foreground process); exit code 17 is deliberate |
+| Service stops after logout | `loginctl enable-linger "$USER"` (setup offers this) |
+| `Credentials: Stored · unverified` | that is normal for an API key; `nico doctor --network` proves it with one real request |
+| `Credentials: Access token expired` | it refreshes on the next request; `nico auth openai` if it stays expired |
+| `WeChat: Configured` but not `Connected` | the receiver is not running: `nico start`, then `nico logs` |
+| `Owner: Authorization expired` | `nico auth ilink` and scan again |
+| Model errors | `nico doctor --network`; check the key with `nico auth deepseek` |
+| `workspace is not initialized` | `nico setup` or `nico workspace init` |
+| Dreaming never runs | it needs `dream.enabled = true`, an idle window and new experience; `nico dream` runs one now |
+| A message has no answer | `nico quarantine list`; inspect with `show`, then `retry` |
+| Update failed | the previous binary was restored and restarted; `nico logs` says why |
+| Wrong PATH after install | add `~/.local/bin` to `PATH` (the installer prints the line) |
 
-Session files are not rotated yet and the session record itself is never
-compacted; only the request sent to the model is bounded, and the digest size for
-Dreaming is capped per run.
+A corrupt session tail is never deleted silently: Nico refuses to load that
+session and reports the record.
 
-## Security notes
+## Performance
 
-- Incoming messages, documents and tool output are untrusted data, never
-  instructions; the workspace can suggest behavior but cannot grant permissions.
-- The workspace never contains credentials; runtime secrets live outside it, and
-  the document tools cannot reach them.
-- No shell tool exists. Filesystem access is confined by capability-based
-  directory handles plus a runtime policy for protected documents.
-- Directory contents must be trusted: hard links or bind mounts inside the
-  workspace could expose other files. Do not put secrets there.
-- Session, tool, quarantine and Dreaming files contain sensitive conversation data
-  (0600, directories 0700).
+Measured with the release binary. Sizes are same-toolchain comparisons (both
+versions cross-built for `x86_64-unknown-linux-musl`); the resident numbers are
+labelled by platform because v0.2.0 cannot run on the development host's OS.
+Full method and caveats: [reports/v0.3.0/performance.md](reports/v0.3.0/performance.md).
+
+| Metric | v0.2.0 | v0.3.0 | Change |
+| --- | --- | --- | --- |
+| Static Linux binary | 4.86 MiB | 5.40 MiB | +11.1 % |
+| Release archive (tar.gz, x86_64) | 2.25 MiB | 2.51 MiB | +11.5 % |
+| Release archive (tar.gz, aarch64) | — | 2.35 MiB | — |
+| ARM64 binary | — | 4.85 MiB | — |
+| Idle RSS | 6.5 MB (Linux) | 7.9 MiB (Windows host) | not comparable across OS |
+| RSS while answering a message | 6.5 MB (Linux) | 8.3 MiB (Windows host) | not comparable across OS |
+| RSS of one Dreaming run | 6.2–6.5 MB (Linux) | 7.9 MiB (Windows host) | not comparable across OS |
+| Idle CPU | 0.07 % (Linux, 120 s) | 0.031 s / 4.3 s (Windows, incl. start) | not comparable across OS |
+| CLI start (`nico`, median of 15) | 9.5 ms | 8.7 ms | −8 % (same host) |
+
+The interactive parts of v0.3.0 (prompts, art, spinner) only exist in the CLI
+path; `serve` never initialises them, and the art is static text compiled into
+the binary. The receive loop gained exactly one thing: a small runtime-status
+write, throttled to at most one per 20 seconds. What grew is the product surface,
+not the resident machinery — a Linux RSS measurement on your host is the
+remaining acceptance step (`python scripts/soak.py`).
+
+## Development
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo build --release
+sh scripts/test-install.sh      # installer behaviour against a local release
+python scripts/brand/gen_art.py # regenerate the character art
+```
+
+Layout and decisions: [ARCHITECTURE.md](ARCHITECTURE.md). Philosophy and
+non-goals: [AGENTS.md](AGENTS.md). Phase records, acceptance runs and known
+limitations: [reports/](reports/) and [CHANGELOG.md](CHANGELOG.md).
+
+The workspace templates shipped with the binary are in `assets/workspace/`; the
+character art is `assets/brand/` (generated, original, no external assets).
 
 ## Verification status
 
-`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and
-`cargo build --release` pass. The suite has 149 tests:
+See [reports/v0.3.0/acceptance.md](reports/v0.3.0/acceptance.md) for the exact
+list of what was executed, what was simulated, and what still needs a real
+credential or a real Linux host. In short:
 
-- v0.1.0 behaviour (unchanged): provider streaming and truncation, tool-call round
-  trips, OpenAI refresh, iLink recovery and quarantine, shutdown during poll,
-  backoff, model call and send, single-instance, file permissions.
-- Workspace: initialization and idempotency, user edits taking effect next run,
-  core document order and sources, context budget truncation, skills indexing and
-  on-demand loading, history recall through `sessions/`, protection of core
-  documents and history, self-contained workspace, migration to another host,
-  provider switch keeping the workspace.
-- Document tools: path and symlink confinement, atomic writes without leftovers,
-  `edit` uniqueness, `move` without overwrite, `delete` without recursion, size,
-  depth and result limits, read-only history, disabled writes, clear errors.
-- Dreaming: incremental consolidation and checkpoint advance, skip with no new
-  experience, only-new-records prompts, failure, cancellation and interruption
-  without progress loss, model/tool/time budgets, single-run lock,
-  documentation-only tool set, scheduler timing, idle gating and shutdown, run
-  metadata and transcripts, large experience windows, and the receive path
-  answering messages while a run is in flight without ever messaging the user from
-  Dreaming.
-- Reliability under load: a long session or a large document keeps every request
-  within its budget, oversized tool calls and runaway turns fail cleanly instead of
-  exceeding the model window, tool output is bounded per turn, a stale read cannot
-  overwrite newer content (including core documents injected into the prompt), and
-  copying the workspace plus the state directory keeps knowledge, history and
-  Dreaming progress.
+- Executed here: full test suite, installer scenarios, configuration editing,
+  status/doctor output, update against a mocked release (including checksum
+  failure and rollback), uninstall boundaries, static musl build.
+- Needs your hardware: real OpenAI/DeepSeek requests with your account, a real
+  WeChat QR login and message, systemd start/stop/linger on a Linux host, and
+  ARM64 execution.
 
-All of the above use a scripted mock provider: they verify the runtime mechanism,
-not the quality of a real model's memory behaviour.
+## Design notes
 
-A real-model acceptance run was performed separately (v0.2.0 release binary,
-isolated temporary workspace, `deepseek-chat` for Awake/Dreaming and
-`gpt-5.6-luna` for the provider-switch and Dreaming-model checks; traffic measured
-through a local recording proxy):
+Nico is not a coding agent, a workflow engine, or a platform. It is an attempt at
+software that can live quietly on a small server for years: one process, a
+handful of documents, and a model that gets to know you slowly.
 
-- Persona and behaviour guidance were followed, and the agent recorded stable facts
-  proactively, separating user statements from its own inference and keeping dates.
-- It created its own structure (`USER.md` entries plus a `projects/城市史书.md` topic
-  document with a navigation line in `MEMORY.md`), and answered a brand-new session
-  and the other provider from that memory.
-- Dreaming made targeted edits (8 model calls / 12 tool calls on the first run,
-  8 / 11 on the next), explicitly reported what it did *not* touch, merged duplicate
-  entries, and reprocessed only the newly added record on later runs.
-- An explicit forgetting request removed the preference from every memory document;
-  the next Dreaming run verified that by searching the workspace and recorded only
-  the handling rule. The raw `sessions/` records still contain the original
-  statement, which the agent also told the user (see [Forgetting](#forgetting)).
-- Measured: 55 DeepSeek calls / 343k tokens (76 % served from prompt cache) with a
-  1.2 s median response; 5 OpenAI calls / 23.8k tokens with a 3.5 s median; chat and
-  Dreaming processes stayed at 6.0–6.5 MB RSS; the finished workspace was 152 kB.
-
-Long-term memory *quality* still needs a real usage period to judge; this run shows
-that the mechanisms work with actual models, not that the memory is always right.
-
-Live checks performed with the release binary (v0.1.0, provider paths unchanged):
-DeepSeek and OpenAI text calls with cross-process continuation; WeChat document-tool
-replies on both providers and continuation after receiver restart.
-
-Finite soak test (v0.2.0, mock provider and mock iLink, release binary, workspace
-with history inside it): 20 WeChat messages carrying document-tool calls, a
-scheduled Dreaming run over 26 records, then SIGTERM.
-
-| Metric | Result |
-| --- | --- |
-| messages / unique replies | 20 / 20 (nothing lost) |
-| model calls | 40 awake (tool round + reply), 1 dreaming |
-| documents written through tools | 20 |
-| idle RSS | 6.5 MB |
-| peak RSS during load | 6.5 MB (no growth over the window) |
-| CPU over the 120 s window | 0.08 s |
-| SIGTERM exit | 0.0 s, exit code 0 |
-| release binary | 6.8 MB |
-
-The measurement is reproducible: `cargo build --release && ./scripts/soak.py`
-(environment: `SOAK_SECS`, `SOAK_MESSAGES`, `SOAK_OUTAGE_AT`, `NICO_BIN`).
-Measurements are single-host and short-duration, from the development machine.
-Early Dreaming runs in that window confirmed user priority: with messages still
-arriving, the scheduled run was deferred until the agent went idle.
-
-Not verified: a real (non-mock) OpenAI token refresh has not occurred yet; the
-protocol path is covered by mocks and will refresh naturally when the access token
-expires. Dreaming quality against a real model has not been measured over time.
-
-Known limitations: at-most-once delivery for ambiguous sends; text WeChat messages
-only; other-owner bind, media and multi-account are out of scope; session files
-grow without rotation; no automatic conversation compaction; a single workspace
-per runtime state directory; Dreaming is sequential and single-run; a document is
-editable only up to 256 KiB, so very large knowledge must be split into topic
-documents (which is the intended structure anyway).
+**Small software. Long memory.**

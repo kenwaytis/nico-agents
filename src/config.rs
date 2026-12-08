@@ -64,6 +64,8 @@ pub struct Config {
     pub model: String,
     pub effort: String,
     pub timeout: u64,
+    /// The file this configuration was read from (it may not exist).
+    pub path: PathBuf,
     /// Runtime state: session store, locks, Dreaming bookkeeping.
     pub home: PathBuf,
     /// The workspace: persistent documents, identity, memory and skills.
@@ -158,24 +160,31 @@ fn bounded_usize(name: &str, value: usize, min: usize, max: usize) -> Result<usi
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let config_base = env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| {
-                PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".config")
-            });
-        let path = env::var_os("NICO_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| config_base.join("nico-agents/config.toml"));
-        let data = match std::fs::read_to_string(&path) {
-            Ok(s) => s
-                .parse::<toml::Value>()
-                .with_context(|| format!("invalid Nico config: {}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                toml::Value::Table(Default::default())
-            }
-            Err(e) => return Err(e.into()),
+        let path = crate::paths::config_file()?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
         };
+        Self::parse(&path, &text)
+    }
+
+    /// Parses configuration text without touching the filesystem.
+    ///
+    /// The same path is used for the file on disk and for a proposed edit, so
+    /// `nico config set` can reject a value the runtime would refuse.
+    pub fn parse_text(path: &std::path::Path, text: &str) -> Result<Self> {
+        Self::parse(path, text)
+    }
+
+    fn parse(path: &std::path::Path, text: &str) -> Result<Self> {
+        let data = if text.trim().is_empty() {
+            toml::Value::Table(Default::default())
+        } else {
+            text.parse::<toml::Value>()
+                .with_context(|| format!("invalid Nico config: {}", path.display()))?
+        };
+        let path = path.to_path_buf();
         let top = Reader::new(Some(&data));
         let provider = top
             .text("NICO_PROVIDER", "provider")
@@ -204,20 +213,23 @@ impl Config {
         };
         let home = top
             .text("NICO_HOME", "home")
-            .map(PathBuf::from)
+            .map(|value| crate::paths::expand_tilde(&value))
+            .transpose()?
             .unwrap_or_else(|| PathBuf::from(".nico"));
         // `docs` and NICO_DOCS are the v0.1.0 names for the workspace root.
         let workspace = top
             .text("NICO_WORKSPACE", "workspace")
             .or_else(|| top.text("NICO_DOCS", "docs"))
-            .map(PathBuf::from)
+            .map(|value| crate::paths::expand_tilde(&value))
+            .transpose()?
             .unwrap_or_else(|| PathBuf::from("docs"));
         // History lives inside the workspace by default, so personality, memory,
         // knowledge and raw experience travel as one directory. `home` stays for
         // runtime state only.
         let sessions = top
             .text("NICO_SESSIONS", "sessions")
-            .map(PathBuf::from)
+            .map(|value| crate::paths::expand_tilde(&value))
+            .transpose()?
             .unwrap_or_else(|| workspace.join("sessions"));
         let context = Reader::new(Some(&data)).section("context");
         let context = ContextConfig {
@@ -318,6 +330,7 @@ impl Config {
             model,
             effort,
             timeout,
+            path,
             home,
             workspace,
             sessions,

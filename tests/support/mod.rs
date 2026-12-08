@@ -27,7 +27,7 @@ pub struct Response {
     pub status: u16,
     pub content_type: String,
     /// Written as separate HTTP chunks, which lets tests fragment SSE events.
-    pub chunks: Vec<String>,
+    pub chunks: Vec<Vec<u8>>,
     pub delay_before: Duration,
     pub delay_between: Duration,
 }
@@ -37,10 +37,14 @@ impl Response {
         Self::text(status, "application/json", &value.to_string())
     }
     pub fn text(status: u16, content_type: &str, body: &str) -> Self {
+        Self::body(status, content_type, body.as_bytes().to_vec())
+    }
+    /// A response whose body is not UTF-8 (a release archive, for example).
+    pub fn body(status: u16, content_type: &str, body: Vec<u8>) -> Self {
         Self {
             status,
             content_type: content_type.to_owned(),
-            chunks: vec![body.to_owned()],
+            chunks: vec![body],
             delay_before: Duration::ZERO,
             delay_between: Duration::ZERO,
         }
@@ -49,7 +53,7 @@ impl Response {
         Self {
             status: 200,
             content_type: "text/event-stream".into(),
-            chunks: events.iter().map(|e| e.to_string()).collect(),
+            chunks: events.iter().map(|e| e.as_bytes().to_vec()).collect(),
             delay_before: Duration::ZERO,
             delay_between: Duration::ZERO,
         }
@@ -178,8 +182,10 @@ async fn handle(
                     continue;
                 }
                 socket
-                    .write_all(format!("{:x}\r\n{part}\r\n", part.len()).as_bytes())
+                    .write_all(format!("{:x}\r\n", part.len()).as_bytes())
                     .await?;
+                socket.write_all(part).await?;
+                socket.write_all(b"\r\n").await?;
                 socket.flush().await?;
                 if !response.delay_between.is_zero() {
                     tokio::time::sleep(response.delay_between).await;
@@ -202,34 +208,22 @@ use nico_agents::agent::Settings;
 
 /// A DeepSeek streaming reply: content, finish, done.
 pub fn sse_text(content: &str) -> Response {
-    Response {
-        status: 200,
-        content_type: "text/event-stream".into(),
-        chunks: vec![
-            sse_data(&serde_json::json!({"choices":[{"delta":{"content":content}}]})),
-            sse_data(&serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
-            "data: [DONE]\n\n".to_owned(),
-        ],
-        delay_before: Duration::ZERO,
-        delay_between: Duration::ZERO,
-    }
+    Response::sse(&[
+        &sse_data(&serde_json::json!({"choices":[{"delta":{"content":content}}]})),
+        &sse_data(&serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]})),
+        "data: [DONE]\n\n",
+    ])
 }
 
 /// A DeepSeek streaming reply containing one tool call.
 pub fn sse_tool(id: &str, name: &str, arguments: &str) -> Response {
-    Response {
-        status: 200,
-        content_type: "text/event-stream".into(),
-        chunks: vec![
-            sse_data(
-                &serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":name,"arguments":arguments}}]}}]}),
-            ),
-            sse_data(&serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})),
-            "data: [DONE]\n\n".to_owned(),
-        ],
-        delay_before: Duration::ZERO,
-        delay_between: Duration::ZERO,
-    }
+    Response::sse(&[
+        &sse_data(
+            &serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":name,"arguments":arguments}}]}}]}),
+        ),
+        &sse_data(&serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})),
+        "data: [DONE]\n\n",
+    ])
 }
 
 pub fn body(request: &Request) -> serde_json::Value {
@@ -296,4 +290,42 @@ impl Fixture {
     pub fn workspace_file(&self, name: &str) -> std::path::PathBuf {
         self.dir.path().join("workspace").join(name)
     }
+}
+
+// --- Release fixtures for the update tests --------------------------------
+
+/// Builds a `.tar.gz` in memory with the given `(name, bytes)` regular files.
+pub fn tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut tar = Vec::new();
+    for (name, data) in entries {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..107].copy_from_slice(b"0000755");
+        header[108..115].copy_from_slice(b"0000000");
+        header[116..123].copy_from_slice(b"0000000");
+        header[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
+        header[136..147].copy_from_slice(b"00000000000");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        for byte in header[148..156].iter_mut() {
+            *byte = b' ';
+        }
+        let checksum: u32 = header.iter().map(|byte| *byte as u32).sum();
+        header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        tar.extend_from_slice(&header);
+        tar.extend_from_slice(data);
+        tar.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
+    }
+    tar.extend(std::iter::repeat_n(0u8, 1024));
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&tar).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// `SHA256SUMS` text for one asset.
+pub fn sha256sums(name: &str, bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}  {name}\n", Sha256::digest(bytes))
 }

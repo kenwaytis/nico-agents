@@ -1,0 +1,7 @@
+  NICO CREDENTIALS
+
+  C:\Users\iwuby\AppData\Local\Temp\nico-evidence\data\nico-agents\credentials
+  Model       ✓ Stored · unverified
+  WeChat      ✓ Bound · owner recorded
+
+

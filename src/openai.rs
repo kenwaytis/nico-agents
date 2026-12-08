@@ -37,7 +37,11 @@ fn account_of(token: &str) -> Result<String> {
         .context("missing ChatGPT account id")
 }
 
-fn jwt_expiry_ms(token: &str) -> Option<u64> {
+/// `exp` claim of an access token, in Unix milliseconds, when it can be read.
+///
+/// Public so `status` and `doctor` can report how long a stored token is good
+/// for without attempting a request.
+pub fn jwt_expiry_ms(token: &str) -> Option<u64> {
     claims(token)
         .ok()
         .and_then(|v| v["exp"].as_u64())

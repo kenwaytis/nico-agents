@@ -1,0 +1,31 @@
+nico — a little agent with a long memory
+
+Usage: nico <command> [options]
+
+Commands:
+  setup                 Configure Nico: workspace, model, channel, service
+  status                Show whether Nico is running and what it is doing
+  doctor                Check the installation and configuration
+  config                Show the configuration (also: path, edit, get, set)
+  auth                  Manage credentials (deepseek, openai, ilink, status)
+  chat                  Talk to Nico in the terminal
+  serve                 Run the WeChat receiver in the foreground
+  start|stop|restart    Control the background service
+  logs                  Show the service log (--follow, --lines N)
+  service               Install, enable, disable or remove the service
+  update                Update to the latest release (--check, --yes)
+  uninstall             Remove the program, keeping your data (--purge)
+  dream                 Run one Dreaming pass now (--force)
+  workspace             Show or initialize the workspace (compatibility)
+  quarantine            Inspect messages with an uncertain outcome
+
+Global options:
+  -h, --help            Show this help (also `nico <command> --help`)
+  -V, --version         Show the version
+      --no-color        Never colour the output
+      --ascii           Plain ASCII output (no Unicode art)
+      --json            Machine-readable output (status, doctor)
+
+Docs and issues: https://github.com/kenwaytis/nico-agents
+
+

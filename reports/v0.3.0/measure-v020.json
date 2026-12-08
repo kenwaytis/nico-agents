@@ -1,0 +1,22 @@
+{
+  "label": "v0.2.0 (Windows, release)",
+  "binary": "D:\\project\\nico-v020\\target\\release\\nico-agents.exe",
+  "binary_bytes": 10404864,
+  "platform": "win32",
+  "idle_rss_kb": 0,
+  "peak_rss_kb": 7792,
+  "message_rss_kb": 0,
+  "dream_rss_kb": 0,
+  "idle_cpu_seconds": 0.0,
+  "window_seconds": 0.6,
+  "cli_startup_ms_median": 9.5,
+  "cli_startup_ms_p90": 9.9,
+  "messages_answered": 0,
+  "awake_model_calls": 0,
+  "dream_model_calls": 0,
+  "serve_log": [
+    "Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).",
+    "Dreaming failed: \u62d2\u7edd\u8bbf\u95ee\u3002 (os error 5)",
+    "Error: \u62d2\u7edd\u8bbf\u95ee\u3002 (os error 5)"
+  ]
+}

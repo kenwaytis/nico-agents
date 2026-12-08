@@ -1,11 +1,15 @@
 [package]
 name = "nico-agents"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
+description = "A little agent with a long memory."
+repository = "https://github.com/kenwaytis/nico-agents"
+readme = "README.md"
 
 [dependencies]
 anyhow = "1"
 cap-std = "3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = "0.3"
 rpassword = "7"
 fs2 = "0.4"

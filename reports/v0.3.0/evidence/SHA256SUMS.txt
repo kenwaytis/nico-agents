@@ -1,0 +1,2 @@
+fad1112fd3b693598f611292171e51140671599e3b23ccd211b733bbe99ed76e *nico-agents-aarch64-unknown-linux-musl.tar.gz
+e79bb804b04045f7e1597a0405588a000f1c12821d8d3c156e6979255f4fe19b *nico-agents-x86_64-unknown-linux-musl.tar.gz

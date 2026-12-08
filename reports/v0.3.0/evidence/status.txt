@@ -1,0 +1,20 @@
+
+  NICO STATUS
+
+  Service         Not available
+
+  Provider        DeepSeek API
+  Model           deepseek-chat
+  Credentials     Stored · unverified
+  WeChat          Configured
+  Owner           Bound · unverified
+  Dreaming        Idle · Enabled
+  Last dream      never
+  Next dream      when idle (no run yet)
+
+  Workspace       Ready
+  Config          C:\Users\iwuby\AppData\Local\Temp\nico-evidence\config\nico-agents\config.toml
+
+  No service manager here. Run `nico serve` in the foreground.
+
+

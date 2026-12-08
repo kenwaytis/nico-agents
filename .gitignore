@@ -10,3 +10,9 @@
 **/*token*.json
 **/*.pem
 **/*.key
+
+# local build artifacts
+/dist
+/dist-v020
+/target-*
+__pycache__/

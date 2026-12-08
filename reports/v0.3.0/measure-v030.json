@@ -1,0 +1,17 @@
+{
+  "label": "v0.3.0 (Windows, release)",
+  "binary": "D:\\project\\nico-agents\\target\\release\\nico-agents.exe",
+  "binary_bytes": 11135488,
+  "platform": "win32",
+  "idle_rss_kb": 8048,
+  "peak_rss_kb": 8460,
+  "message_rss_kb": 8460,
+  "dream_rss_kb": 8096,
+  "idle_cpu_seconds": 0.031,
+  "window_seconds": 4.3,
+  "cli_startup_ms_median": 8.7,
+  "cli_startup_ms_p90": 9.1,
+  "messages_answered": 1,
+  "awake_model_calls": 2,
+  "dream_model_calls": 1
+}

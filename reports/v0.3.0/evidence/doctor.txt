@@ -1,0 +1,51 @@
+
+  NICO DOCTOR
+
+  HOST
+   · Platform            windows x86_64
+
+  BINARY
+   · Path                D:\project\nico-agents\target\release\nico-agents.exe
+   ! In PATH             D:\project\nico-agents\target\release is not on PATH
+      → Add it to PATH, or use the absolute path
+   · Version             v0.3.0
+
+  CONFIG
+   ✓ File                C:\Users\iwuby\AppData\Local\Temp\nico-evidence\config\nico-agents\config.toml
+   · Provider            deepseek / deepseek-chat
+
+  STATE
+   ✓ State directory     C:/Users/iwuby/AppData/Local/Temp/nico-evidence/state (writable)
+
+  WORKSPACE
+   ✓ Workspace           C:/Users/iwuby/AppData/Local/Temp/nico-evidence/workspace (writable)
+
+  CREDENTIALS
+   ✓ Credential directory  C:\Users\iwuby\AppData\Local\Temp\nico-evidence\data\nico-agents\credentials (writable)
+
+  WORKSPACE
+   ✓ Core documents      all five present
+   · Sessions            0 record(s), 0 B
+
+  MODEL
+   ✓ Credential          Stored · unverified
+   · Live request        skipped (pass --network to send one small request)
+
+  CHANNEL
+   ✓ WeChat credential   present
+   ✓ Owner binding       bound
+
+  DREAMING
+   · Configuration       enabled, never run
+
+  SERVICE
+   ! systemd             this platform has no systemd user services
+      → Run `nico serve` in the foreground, or use your own supervisor
+
+  RUNTIME
+   ! Channel             configured, no live connection
+   ! Process             unmanaged (no service manager)
+
+  No problems, 4 warning(s).
+
+
