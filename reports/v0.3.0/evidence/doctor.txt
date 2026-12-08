@@ -5,23 +5,23 @@
    · Platform            windows x86_64
 
   BINARY
-   · Path                D:\project\nico-agents\target\release\nico-agents.exe
-   ! In PATH             D:\project\nico-agents\target\release is not on PATH
+   · Path                <repository>\target\release\nico-agents.exe
+   ! In PATH             <repository>\target\release is not on PATH
       → Add it to PATH, or use the absolute path
    · Version             v0.3.0
 
   CONFIG
-   ✓ File                C:\Users\iwuby\AppData\Local\Temp\nico-evidence\config\nico-agents\config.toml
+   ✓ File                <temporary-test-directory>\config\nico-agents\config.toml
    · Provider            deepseek / deepseek-chat
 
   STATE
-   ✓ State directory     C:/Users/iwuby/AppData/Local/Temp/nico-evidence/state (writable)
+   ✓ State directory     <temporary-test-directory>/state (writable)
 
   WORKSPACE
-   ✓ Workspace           C:/Users/iwuby/AppData/Local/Temp/nico-evidence/workspace (writable)
+   ✓ Workspace           <temporary-test-directory>/workspace (writable)
 
   CREDENTIALS
-   ✓ Credential directory  C:\Users\iwuby\AppData\Local\Temp\nico-evidence\data\nico-agents\credentials (writable)
+   ✓ Credential directory  <temporary-test-directory>\data\nico-agents\credentials (writable)
 
   WORKSPACE
    ✓ Core documents      all five present

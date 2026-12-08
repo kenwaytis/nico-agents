@@ -54,10 +54,10 @@ jobs:
             os: ubuntu-latest
             runner: qemu
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
             runner: native
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             runner: native
     steps:
       - uses: actions/checkout@v6
@@ -139,9 +139,15 @@ jobs:
         run: |
           set -eu
           tag="${TAG:-${{ inputs.tag }}}"
+          notes=".github/release-notes-${tag}.md"
+          if [ -f "$notes" ]; then
+            set -- --notes-file "$notes"
+          else
+            set -- --generate-notes
+          fi
           gh release create "$tag" \
             --repo "${{ github.repository }}" \
             --title "Nico Agents ${tag}" \
-            --generate-notes \
+            "$@" \
             --verify-tag \
             dist/*.tar.gz dist/SHA256SUMS

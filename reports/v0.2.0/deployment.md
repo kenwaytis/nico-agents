@@ -52,8 +52,8 @@ model = "deepseek-chat"
 reasoning_effort = "medium"
 timeout_secs = 120
 
-home = "/home/paidax/.local/state/nico"          # runtime state only
-workspace = "/home/paidax/nico-workspace"        # documents, skills, history
+home = "/home/you/.local/state/nico"          # runtime state only
+workspace = "/home/you/nico-workspace"        # documents, skills, history
 # sessions defaults to <workspace>/sessions; set it explicitly only for another layout
 
 allow_write = true
