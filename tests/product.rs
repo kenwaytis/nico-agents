@@ -313,14 +313,15 @@ async fn update_replaces_a_managed_installation_and_keeps_a_backup() {
     std::fs::copy(env!(concat!("CARGO_BIN_EXE_nico-agents")), &installed).unwrap();
 
     // A "new release" whose binary is a stand-in that reports the new version.
-    let asset = "nico-agents-x86_64-unknown-linux-musl.tar.gz";
+    let target = nico_agents::update::target().unwrap_or("x86_64-unknown-linux-musl");
+    let asset = nico_agents::update::asset_name(target);
     #[cfg(unix)]
     let fake_binary: &[u8] =
         b"#!/bin/sh\n[ \"$1\" = \"--version\" ] && echo \"nico 9.9.9\"\nexit 0\n";
     #[cfg(not(unix))]
     let fake_binary: &[u8] = b"not used on this platform";
     let archive = tar_gz(&[("nico", fake_binary), ("QUICKSTART.md", b"quickstart")]);
-    let checksums = support::sha256sums(asset, &archive);
+    let checksums = support::sha256sums(&asset, &archive);
 
     let archive_for_handler = archive.clone();
     let checksums_for_handler = checksums.clone();
@@ -422,8 +423,8 @@ async fn update_refuses_a_tampered_archive() {
     std::fs::copy(env!("CARGO_BIN_EXE_nico-agents"), &installed).unwrap();
     let original = std::fs::read(&installed).unwrap();
 
-    let target = "x86_64-unknown-linux-musl";
-    let asset = format!("nico-agents-{target}.tar.gz");
+    let target = nico_agents::update::target().unwrap_or("x86_64-unknown-linux-musl");
+    let asset = nico_agents::update::asset_name(target);
     let archive = tar_gz(&[("nico", b"tampered")]);
     // A manifest that does not match the archive.
     let checksums = format!("{}  {asset}\n", "0".repeat(64));
