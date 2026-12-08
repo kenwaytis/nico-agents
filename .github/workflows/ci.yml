@@ -70,20 +70,25 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+      - name: Install musl compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          echo "CC_x86_64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
       - name: Build (musl, static)
         run: cargo build --release --target x86_64-unknown-linux-musl
       - name: The static binary starts on this host
-        run: ./target/x86_64-unknown-linux-musl/release/nico --version
+        run: ./target/x86_64-unknown-linux-musl/release/nico-agents --version
       - name: It has no dynamic dependencies
         run: |
           set -eu
-          if command -v file >/dev/null 2>&1; then file target/x86_64-unknown-linux-musl/release/nico; fi
+          if command -v file >/dev/null 2>&1; then file target/x86_64-unknown-linux-musl/release/nico-agents; fi
           if command -v readelf >/dev/null 2>&1; then
-            readelf -d target/x86_64-unknown-linux-musl/release/nico | head -20
-            if readelf -d target/x86_64-unknown-linux-musl/release/nico | grep -q NEEDED; then
+            readelf -d target/x86_64-unknown-linux-musl/release/nico-agents | head -20
+            if readelf -d target/x86_64-unknown-linux-musl/release/nico-agents | grep -q NEEDED; then
               echo "the musl binary must not have shared library dependencies" >&2
               exit 1
             fi
           fi
       - name: Report the artifact size
-        run: ls -l target/x86_64-unknown-linux-musl/release/nico
+        run: ls -l target/x86_64-unknown-linux-musl/release/nico-agents

@@ -65,6 +65,13 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
 
+      - name: Install the Linux x86_64 musl compiler
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          echo "CC_x86_64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
+
       - name: Cross-compile the Linux ARM64 build
         if: matrix.target == 'aarch64-unknown-linux-musl'
         run: |
