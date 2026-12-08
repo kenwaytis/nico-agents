@@ -80,10 +80,15 @@ pub fn deepseek() -> Result<String> {
     Ok(key.trim().to_owned())
 }
 pub fn ensure_separate(docs: &Path) -> Result<()> {
+    ensure_separate_labeled(docs, "document directory")
+}
+
+/// Rejects a directory that overlaps the private credential store.
+pub fn ensure_separate_labeled(path: &Path, what: &str) -> Result<()> {
     let secret = prepare()?;
-    let docs = docs.canonicalize()?;
-    if secret.starts_with(&docs) || docs.starts_with(&secret) {
-        bail!("document directory must not overlap credentials directory");
+    let path = path.canonicalize()?;
+    if secret.starts_with(&path) || path.starts_with(&secret) {
+        bail!("{what} must not overlap the credentials directory");
     }
     Ok(())
 }

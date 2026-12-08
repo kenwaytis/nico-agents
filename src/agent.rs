@@ -1,7 +1,37 @@
-use crate::{auth, model, openai, session, tools};
+use crate::{
+    auth,
+    config::{Config, ContextConfig, DreamConfig},
+    model, openai,
+    runtime::{Activity, lock_workspace, now_ms},
+    session, tools, workspace,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Awake serves interaction; Dreaming consolidates experience into knowledge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Awake,
+    Dreaming,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Awake => "awake",
+            Self::Dreaming => "dreaming",
+        }
+    }
+}
+
+/// Provider, model and reasoning effort for one run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+}
 
 #[derive(Clone)]
 pub struct Settings {
@@ -10,11 +40,14 @@ pub struct Settings {
     pub effort: String,
     pub timeout: u64,
     pub home: PathBuf,
-    pub docs: PathBuf,
+    pub workspace: PathBuf,
+    pub sessions: PathBuf,
     pub deepseek_base: String,
     pub openai_base: String,
     pub openai_auth_base: String,
     pub allow_write: bool,
+    pub context: ContextConfig,
+    pub dream: DreamConfig,
     /// Test/override credentials directory; production uses the XDG store.
     pub credentials_dir: Option<PathBuf>,
     /// Supplied by tests; production resolves the key from the private store.
@@ -22,34 +55,167 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn from_config(config: &crate::config::Config) -> Self {
+    pub fn from_config(config: &Config) -> Self {
         Self {
             provider: config.provider.clone(),
             model: config.model.clone(),
             effort: config.effort.clone(),
             timeout: config.timeout,
             home: config.home.clone(),
-            docs: config.docs.clone(),
+            workspace: config.workspace.clone(),
+            sessions: config.sessions.clone(),
             deepseek_base: config.deepseek_base.clone(),
             openai_base: config.openai_base.clone(),
             openai_auth_base: config.openai_auth_base.clone(),
-            allow_write: std::env::var("NICO_ALLOW_WRITE").as_deref() == Ok("1"),
+            allow_write: config.allow_write,
+            context: config.context.clone(),
+            dream: config.dream.clone(),
             credentials_dir: None,
             deepseek_key: None,
         }
     }
+    pub fn awake_model(&self) -> ModelChoice {
+        ModelChoice {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        }
+    }
+    /// Dreaming inherits any field it does not configure itself.
+    pub fn dream_model(&self) -> ModelChoice {
+        ModelChoice {
+            provider: self
+                .dream
+                .provider
+                .clone()
+                .unwrap_or_else(|| self.provider.clone()),
+            model: self
+                .dream
+                .model
+                .clone()
+                .unwrap_or_else(|| self.model.clone()),
+            effort: self
+                .dream
+                .effort
+                .clone()
+                .unwrap_or_else(|| self.effort.clone()),
+        }
+    }
 }
 
+/// Per-run budgets. Cancellation is used by scheduled Dreaming to yield.
+#[derive(Clone)]
+pub struct Limits {
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub cancel: Option<(Activity, u64)>,
+}
+
+impl Limits {
+    pub fn awake() -> Self {
+        Self {
+            model_calls: 8,
+            tool_calls: 32,
+            cancel: None,
+        }
+    }
+}
+
+pub struct TurnReport {
+    pub reply: String,
+    pub model_calls: u32,
+    pub tool_calls: u32,
+}
+
+/// Inbound user message limit.
+const MAX_PROMPT_BYTES: usize = 32 * 1024;
+/// Dreaming prompts carry the selected experience plus instructions.
+const DREAM_PROMPT_MARGIN: usize = 64 * 1024;
+/// Estimated tokens of conversation (history plus current turn) sent per request.
+///
+/// The session store keeps everything; this only bounds what one request carries,
+/// so a long session can never exceed the provider's context window.
+const REQUEST_CONTEXT_TOKENS: usize = 12_000;
+/// Cumulative tool output accepted in one turn, so one request stays bounded.
+const TURN_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
+/// Largest arguments one tool call may carry (roughly one document body).
+const MAX_TOOL_CALL_ARGS: usize = 48 * 1024;
+/// Cumulative tool-call arguments accepted in one turn.
+const TURN_TOOL_CALL_ARGS: usize = 64 * 1024;
+/// Hard ceiling for the messages of one Awake turn. A turn that grows past it is
+/// abandoned before the next model call, so the request stays inside a 64k window.
+const AWAKE_TURN_TOKENS: usize = 36_000;
+/// Same for Dreaming, whose prompt already carries the selected experience.
+const DREAM_TURN_TOKENS: usize = 44_000;
+const MAX_PARALLEL_CALLS: usize = 8;
+
+/// Creates directories and the workspace skeleton; safe to call repeatedly.
+///
+/// Returns what the call created, which is what `workspace init` reports.
+pub fn prepare(settings: &Settings) -> Result<workspace::Initialized> {
+    workspace::ensure_private_dir(&settings.home)?;
+    workspace::ensure_private_dir(&settings.workspace)?;
+    auth::ensure_separate(&settings.workspace)?;
+    let home = settings.home.canonicalize()?;
+    let workspace = settings.workspace.canonicalize()?;
+    if home.starts_with(&workspace) || workspace.starts_with(&home) {
+        bail!("runtime state and workspace must not overlap");
+    }
+    let created = workspace::init(&settings.workspace, &settings.sessions)?;
+    auth::ensure_separate_labeled(&settings.sessions, "session directory")?;
+    Ok(created)
+}
+
+/// Runs one Awake turn in `settings.sessions`, returning the final reply.
 pub async fn run_turn(
     settings: &Settings,
     id: &str,
     message: &str,
     stream: bool,
 ) -> Result<String> {
-    if message.trim().is_empty() || message.len() > 32768 {
-        bail!("invalid message");
+    let sessions = settings.sessions.clone();
+    let report = run_prompt(
+        settings,
+        Mode::Awake,
+        &sessions,
+        id,
+        message,
+        stream,
+        Limits::awake(),
+    )
+    .await?;
+    Ok(report.reply)
+}
+
+/// Runs one agent turn: same loop, context and tools for both modes.
+///
+/// The session directory and id are explicit so Dreaming can keep its own
+/// transcripts out of the user's conversation history.
+pub async fn run_prompt(
+    settings: &Settings,
+    mode: Mode,
+    session_dir: &Path,
+    session_id: &str,
+    prompt: &str,
+    stream: bool,
+    limits: Limits,
+) -> Result<TurnReport> {
+    let limit = match mode {
+        Mode::Awake => MAX_PROMPT_BYTES,
+        Mode::Dreaming => settings
+            .dream
+            .experience_bytes
+            .saturating_add(DREAM_PROMPT_MARGIN),
+    };
+    if prompt.trim().is_empty() || prompt.len() > limit {
+        bail!("invalid message: {} bytes, limit {limit}", prompt.len());
     }
-    let key = if settings.provider == "deepseek" {
+    prepare(settings)?;
+    let choice = match mode {
+        Mode::Awake => settings.awake_model(),
+        Mode::Dreaming => settings.dream_model(),
+    };
+    let key = if choice.provider == "deepseek" {
         match &settings.deepseek_key {
             Some(key) => Some(key.clone()),
             None => Some(auth::deepseek()?),
@@ -57,54 +223,69 @@ pub async fn run_turn(
     } else {
         None
     };
-    std::fs::create_dir_all(&settings.docs)?;
-    std::fs::create_dir_all(&settings.home)?;
-    auth::ensure_separate(&settings.docs)?;
-    if settings
-        .home
-        .canonicalize()?
-        .starts_with(settings.docs.canonicalize()?)
-        || settings
-            .docs
-            .canonicalize()?
-            .starts_with(settings.home.canonicalize()?)
-    {
-        bail!("data directory and document directory must not overlap");
+    let context = workspace::build_system_prompt(&settings.workspace, mode, &settings.context)?;
+    if let Some(note) = context.budget_note() {
+        eprintln!("Context budget: {note}");
     }
-    let store = session::Session::open(&settings.home, id)?;
-    let doc = tools::Docs::open(&settings.docs, settings.allow_write)?;
-    let mut messages = store.load()?;
-    messages.push(json!({"role":"user", "content": message}));
-    let start = messages.len() - 1;
-    for _ in 0..8 {
-        let mut response = if let Some(key) = &key {
-            model::complete(
-                &settings.deepseek_base,
-                key,
-                &messages,
-                stream,
-                &settings.model,
-                settings.timeout,
-            )
-            .await?
-        } else {
-            let dir = match &settings.credentials_dir {
-                Some(dir) => dir.clone(),
-                None => crate::auth::prepare()?,
-            };
-            openai::Client::new(
-                &settings.openai_base,
-                &settings.openai_auth_base,
-                dir,
-                settings.timeout,
-            )?
-            .complete(&settings.model, &settings.effort, &messages, stream)
-            .await?
-        };
-        if settings.provider == "deepseek" {
-            response["_provider"] = json!("deepseek");
-            response["_model"] = json!(settings.model);
+    let store = session::Session::open(session_dir, session_id)?;
+    let docs = tools::Store::open(
+        &settings.workspace,
+        &settings.sessions,
+        tools::Policy {
+            allow_write: settings.allow_write,
+        },
+    )?;
+    // Core documents were read into the system prompt: treat that as the baseline
+    // for stale-write detection, exactly like a `read` tool call.
+    for document in &context.documents {
+        if let Some(digest) = &document.digest {
+            docs.remember_digest(&document.name, digest);
         }
+    }
+    let mut messages = store.load()?;
+    messages.push(json!({"role":"user", "content": prompt, "_at": now_ms()}));
+    let start = messages.len() - 1;
+    let mut model_calls = 0u32;
+    let mut tool_calls = 0u32;
+    let mut tool_output = 0usize;
+    let mut trimmed = false;
+    loop {
+        if model_calls >= limits.model_calls {
+            bail!(
+                "model-call budget ({}) exhausted before the turn finished; the turn was not recorded",
+                limits.model_calls
+            );
+        }
+        model_calls += 1;
+        let ceiling = match mode {
+            Mode::Awake => AWAKE_TURN_TOKENS,
+            Mode::Dreaming => DREAM_TURN_TOKENS,
+        };
+        let current_cost: usize = messages[start..].iter().map(message_tokens).sum();
+        if current_cost > ceiling {
+            bail!(
+                "this turn grew past the request budget (~{current_cost} tokens, ceiling {ceiling}); it was not recorded — continue in a new message"
+            );
+        }
+        let keep_from = request_start(&messages, start, REQUEST_CONTEXT_TOKENS);
+        if keep_from > 0 && !trimmed {
+            trimmed = true;
+            eprintln!(
+                "Context: sending the last {} of {} messages to stay within the request budget.",
+                messages.len() - keep_from,
+                messages.len()
+            );
+        }
+        let response = call_model(
+            settings,
+            &choice,
+            key.as_deref(),
+            &context.system,
+            &messages[keep_from..],
+            stream,
+            limits.cancel.as_ref(),
+        )
+        .await?;
         let calls = response
             .get("tool_calls")
             .and_then(Value::as_array)
@@ -117,12 +298,30 @@ pub async fn run_turn(
                 bail!("model returned an empty final response");
             }
             store.append(&messages[start..])?;
-            return Ok(text.to_owned());
+            return Ok(TurnReport {
+                reply: text.to_owned(),
+                model_calls,
+                tool_calls,
+            });
         }
-        if calls.len() > 8 {
-            bail!("too many tool calls");
+        if calls.len() > MAX_PARALLEL_CALLS {
+            bail!("too many tool calls in one response");
         }
-        for call in calls {
+        // One write batch at a time: Awake and Dreaming never interleave writes.
+        let writes = calls.iter().any(|call| {
+            matches!(
+                call["function"]["name"].as_str().unwrap_or(""),
+                "write" | "edit" | "move" | "delete"
+            )
+        });
+        let _lock = if writes {
+            Some(lock_workspace(&settings.home).await?)
+        } else {
+            None
+        };
+        let assistant = messages.len() - 1;
+        let mut turn_args = 0usize;
+        for (index, call) in calls.iter().enumerate() {
             let id = call["id"].as_str().context("missing tool call id")?;
             let name = call["function"]["name"]
                 .as_str()
@@ -130,15 +329,220 @@ pub async fn run_turn(
             let args = call["function"]["arguments"]
                 .as_str()
                 .context("missing tool arguments")?;
+            if tool_calls >= limits.tool_calls {
+                bail!(
+                    "tool-call budget ({}) exhausted before the turn finished; the turn was not recorded",
+                    limits.tool_calls
+                );
+            }
+            tool_calls += 1;
+            // Oversized arguments would enter the next request and could push it
+            // past the model's window, so the call is refused before execution and
+            // the replayed call keeps a small marker instead of the body.
+            let oversized = args.len() > MAX_TOOL_CALL_ARGS
+                || turn_args.saturating_add(args.len()) > TURN_TOOL_CALL_ARGS;
+            if oversized {
+                let marker = json!({
+                    "_refused": format!("{} bytes of arguments exceeded the per-call or per-turn limit", args.len())
+                });
+                if let Some(stored) = messages[assistant]["tool_calls"].as_array_mut()
+                    && let Some(stored) = stored.get_mut(index)
+                {
+                    stored["function"]["arguments"] = json!(marker.to_string());
+                }
+                store.tool_event(
+                    &json!({"state":"started", "call_id":id, "name":name, "_refused": args.len()}),
+                )?;
+                let refusal = format!(
+                    "Tool error: `{name}` received {} bytes of arguments; one call may use at most {MAX_TOOL_CALL_ARGS} bytes and one turn {TURN_TOOL_CALL_ARGS}. Split large documents into smaller pieces, or use edit to append.",
+                    args.len()
+                );
+                store.tool_event(
+                    &json!({"state":"finished", "call_id":id, "name":name, "result":refusal}),
+                )?;
+                messages.push(json!({"role":"tool", "tool_call_id":id, "content":refusal, "_provider":choice.provider, "_model":choice.model}));
+                continue;
+            }
+            turn_args = turn_args.saturating_add(args.len());
             store.tool_event(&json!({"state":"started", "call_id":id, "name":name, "arguments":serde_json::from_str::<Value>(args).unwrap_or(Value::Null)}))?;
-            let result = doc
+            let result = docs
                 .execute(name, args)
                 .unwrap_or_else(|e| format!("Tool error: {e}"));
+            let result = bound_tool_output(result, tool_output);
+            tool_output += result.len();
             store.tool_event(
                 &json!({"state":"finished", "call_id":id, "name":name, "result":result}),
             )?;
-            messages.push(json!({"role":"tool", "tool_call_id":id, "content":result, "_provider":settings.provider, "_model":settings.model}));
+            messages.push(json!({"role":"tool", "tool_call_id":id, "content":result, "_provider":choice.provider, "_model":choice.model}));
         }
     }
-    bail!("tool loop exceeded 8 rounds; incomplete turn not saved")
+}
+
+/// Keeps the cumulative tool output of one turn inside its budget.
+fn bound_tool_output(result: String, used: usize) -> String {
+    if used >= TURN_TOOL_OUTPUT_BYTES {
+        return format!(
+            "Tool error: this turn already received {used} bytes of tool output (limit {TURN_TOOL_OUTPUT_BYTES}). Answer with what you have, or continue in a new message."
+        );
+    }
+    if used + result.len() <= TURN_TOOL_OUTPUT_BYTES {
+        return result;
+    }
+    let mut cut = TURN_TOOL_OUTPUT_BYTES - used;
+    while cut > 0 && !result.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!(
+        "{}\n[tool output: {} of {} bytes shown; this turn's output budget is nearly exhausted, so narrow the request or continue in a new message]",
+        &result[..cut],
+        cut,
+        result.len()
+    )
+}
+
+/// Estimated tokens of one message as the provider will receive it.
+fn message_tokens(message: &Value) -> usize {
+    let mut tokens = 0;
+    if let Some(content) = message["content"].as_str() {
+        tokens += workspace::estimate_tokens(content);
+    }
+    if let Some(reasoning) = message["reasoning_content"].as_str() {
+        tokens += workspace::estimate_tokens(reasoning);
+    }
+    if let Some(calls) = message["tool_calls"].as_array() {
+        for call in calls {
+            if let Some(arguments) = call["function"]["arguments"].as_str() {
+                tokens += workspace::estimate_tokens(arguments);
+            }
+        }
+    }
+    tokens
+}
+
+/// First message to send: the oldest point that keeps the request inside budget.
+///
+/// Only whole earlier turns are dropped, so assistant tool calls and their tool
+/// results always stay together, and the current turn is never truncated.
+fn request_start(messages: &[Value], current: usize, budget: usize) -> usize {
+    let current_cost: usize = messages[current..].iter().map(message_tokens).sum();
+    let mut remaining = budget.saturating_sub(current_cost);
+    let mut starts: Vec<usize> = (0..current)
+        .filter(|&index| messages[index]["role"] == "user")
+        .collect();
+    if starts.first().copied() != Some(0) {
+        starts.insert(0, 0);
+    }
+    let mut keep = current;
+    for (position, &begin) in starts.iter().enumerate().rev() {
+        let end = starts.get(position + 1).copied().unwrap_or(current);
+        let cost: usize = messages[begin..end].iter().map(message_tokens).sum();
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        keep = begin;
+    }
+    keep
+}
+
+/// Calls the configured provider, optionally aborting when the user becomes active.
+async fn call_model(
+    settings: &Settings,
+    choice: &ModelChoice,
+    key: Option<&str>,
+    system: &str,
+    messages: &[Value],
+    stream: bool,
+    cancel: Option<&(Activity, u64)>,
+) -> Result<Value> {
+    let request = async {
+        let mut response = if let Some(key) = key {
+            model::complete(
+                &settings.deepseek_base,
+                key,
+                system,
+                messages,
+                stream,
+                &choice.model,
+                settings.timeout,
+            )
+            .await?
+        } else {
+            let dir = match &settings.credentials_dir {
+                Some(dir) => dir.clone(),
+                None => auth::prepare()?,
+            };
+            openai::Client::new(
+                &settings.openai_base,
+                &settings.openai_auth_base,
+                dir,
+                settings.timeout,
+            )?
+            .complete(&choice.model, &choice.effort, system, messages, stream)
+            .await?
+        };
+        if choice.provider == "deepseek" {
+            response["_provider"] = json!("deepseek");
+            response["_model"] = json!(choice.model);
+        }
+        Ok::<Value, anyhow::Error>(response)
+    };
+    match cancel {
+        None => request.await,
+        Some((activity, mark)) => {
+            tokio::select! {
+                result = request => result,
+                _ = activity.wait_change(*mark) => bail!("run cancelled: the user is active"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(role: &str, content: &str) -> Value {
+        json!({"role": role, "content": content})
+    }
+
+    #[test]
+    fn request_start_keeps_the_current_turn() {
+        let messages = vec![
+            turn("user", "older question"),
+            turn("assistant", "older answer"),
+            turn("user", "current question"),
+        ];
+        // Even with no budget left, the current turn is sent.
+        assert_eq!(request_start(&messages, 2, 0), 2);
+        // With enough room, history is kept.
+        assert_eq!(request_start(&messages, 2, 10_000), 0);
+    }
+
+    #[test]
+    fn request_start_drops_whole_turns_only() {
+        let long = "历".repeat(3_000);
+        let messages = vec![
+            turn("user", &long),
+            turn("assistant", &long),
+            turn("user", &long),
+            turn("assistant", &long),
+            turn("user", "current"),
+        ];
+        let start = request_start(&messages, 4, 4_000);
+        assert!(start > 0, "old turns should be dropped");
+        assert_eq!(messages[start]["role"], "user", "must not start mid-turn");
+        assert!(start <= 4);
+    }
+
+    #[test]
+    fn tool_output_is_bounded_per_turn() {
+        let big = "x".repeat(TURN_TOOL_OUTPUT_BYTES + 100);
+        let bounded = bound_tool_output(big, 0);
+        assert!(bounded.len() <= TURN_TOOL_OUTPUT_BYTES + 300);
+        assert!(bounded.contains("narrow the request"));
+        let refused = bound_tool_output("small".into(), TURN_TOOL_OUTPUT_BYTES);
+        assert!(refused.contains("already received"));
+        assert_eq!(bound_tool_output("small".into(), 0), "small");
+    }
 }

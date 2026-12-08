@@ -1,4 +1,4 @@
-use crate::agent;
+use crate::{agent, runtime::Activity};
 use anyhow::{Context, Result, bail};
 use fs2::FileExt;
 use qrcode::{QrCode, render::unicode};
@@ -9,9 +9,10 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use tokio::sync::watch;
 
 const BASE: &str = "https://ilinkai.weixin.qq.com";
-const CHANNEL_VERSION: &str = "3.0.1/nico-0.1";
+const CHANNEL_VERSION: &str = "3.0.1/nico-0.2";
 const APP_CLIENT_VERSION: &str = "196609";
 const SEEN_LIMIT: usize = 1000;
 
@@ -198,7 +199,7 @@ impl Endpoint {
     pub async fn poll(&self, cursor: &str) -> Result<Value, PollError> {
         let response = self
             .post(format!("{}/ilink/bot/getupdates", self.base))
-            .json(&json!({"get_updates_buf":cursor,"base_info":{"channel_version":CHANNEL_VERSION,"bot_agent":"Nico/0.1"}}))
+            .json(&json!({"get_updates_buf":cursor,"base_info":{"channel_version":CHANNEL_VERSION,"bot_agent":"Nico/0.2"}}))
             .send()
             .await
             .map_err(|e| PollError::Transient(format!("network: {}", e.without_url())))?;
@@ -233,7 +234,7 @@ impl Endpoint {
 
     pub async fn send(&self, pending: &Value) -> SendOutcome {
         let id = pending["id"].as_str().unwrap_or("");
-        let payload = json!({"msg":{"from_user_id":"","to_user_id":pending["user"],"client_id":format!("nico-{id}"),"message_type":2,"message_state":2,"context_token":pending["context"],"item_list":[{"type":1,"text_item":{"text":pending["reply"]}}]},"base_info":{"channel_version":CHANNEL_VERSION,"bot_agent":"Nico/0.1"}});
+        let payload = json!({"msg":{"from_user_id":"","to_user_id":pending["user"],"client_id":format!("nico-{id}"),"message_type":2,"message_state":2,"context_token":pending["context"],"item_list":[{"type":1,"text_item":{"text":pending["reply"]}}]},"base_info":{"channel_version":CHANNEL_VERSION,"bot_agent":"Nico/0.2"}});
         let response = self
             .post(format!("{}/ilink/bot/sendmessage", self.base))
             .json(&payload)
@@ -406,10 +407,10 @@ async fn deliver(ep: &Endpoint, state: &mut Value) -> Result<()> {
 
 fn mark_seen(state: &mut Value) {
     let id = state["pending"]["id"].clone();
-    if !state["seen"].is_array() {
-        state["seen"] = json!([]);
-    }
-    let seen = state["seen"].as_array_mut().unwrap();
+    let Some(seen) = state["seen"].as_array_mut() else {
+        state["seen"] = json!([id]);
+        return;
+    };
     if !seen.contains(&id) {
         seen.push(id);
     }
@@ -545,19 +546,31 @@ async fn shutdown_signal() {
 
 pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
     let mut state = load_state(&ep.secret)?;
+    let activity = Activity::new();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let dreaming = tokio::spawn(crate::dream::scheduler(
+        settings.clone(),
+        activity.clone(),
+        stop_rx,
+    ));
     eprintln!("Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).");
+    // Any inbound message cancels a running Dreaming run and takes priority.
     let turn = |session: String, text: String| {
         let settings = settings.clone();
-        async move { agent::run_turn(&settings, &session, &text, false).await }
+        let activity = activity.clone();
+        async move {
+            activity.poke();
+            let _busy = activity.enter();
+            agent::run_turn(&settings, &session, &text, false).await
+        }
     };
-    run_loop(
-        &ep,
-        &mut state,
-        &turn,
-        shutdown_signal(),
-        Duration::from_secs(1),
-    )
-    .await
+    let shutdown = async move {
+        shutdown_signal().await;
+        let _ = stop_tx.send(true);
+    };
+    let result = run_loop(&ep, &mut state, &turn, shutdown, Duration::from_secs(1)).await;
+    dreaming.abort();
+    result
 }
 
 fn quarantine_dir(secret: &Path) -> PathBuf {

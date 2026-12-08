@@ -5,16 +5,77 @@ pub const DEFAULT_DEEPSEEK_BASE: &str = "https://api.deepseek.com";
 pub const DEFAULT_OPENAI_BASE: &str = "https://chatgpt.com/backend-api";
 pub const DEFAULT_OPENAI_AUTH_BASE: &str = "https://auth.openai.com";
 
+/// Limits applied to the documents that are loaded into every model call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextConfig {
+    /// Budget for core documents, in estimated tokens.
+    pub core_token_budget: usize,
+    /// Maximum bytes loaded from a single core document.
+    pub document_bytes: usize,
+    /// Maximum bytes used by the skills index (0 disables it).
+    pub skills_index_bytes: usize,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        Self {
+            core_token_budget: 6000,
+            document_bytes: 12288,
+            skills_index_bytes: 4000,
+        }
+    }
+}
+
+/// Configuration of the Dreaming mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DreamConfig {
+    pub enabled: bool,
+    pub interval_secs: u64,
+    pub idle_secs: u64,
+    /// Optional model override; unset fields inherit the Awake configuration.
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub max_model_calls: u32,
+    pub max_tool_calls: u32,
+    pub run_timeout_secs: u64,
+    pub experience_bytes: usize,
+}
+
+impl Default for DreamConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_secs: 86_400,
+            idle_secs: 300,
+            provider: None,
+            model: None,
+            effort: None,
+            max_model_calls: 16,
+            max_tool_calls: 80,
+            run_timeout_secs: 300,
+            experience_bytes: 65_536,
+        }
+    }
+}
+
 pub struct Config {
     pub provider: String,
     pub model: String,
     pub effort: String,
     pub timeout: u64,
+    /// Runtime state: session store, locks, Dreaming bookkeeping.
     pub home: PathBuf,
-    pub docs: PathBuf,
+    /// The workspace: persistent documents, identity, memory and skills.
+    pub workspace: PathBuf,
+    /// Append-only conversation records; exposed read-only as `sessions/`.
+    pub sessions: PathBuf,
     pub deepseek_base: String,
     pub openai_base: String,
     pub openai_auth_base: String,
+    pub allow_write: bool,
+    pub context: ContextConfig,
+    pub dream: DreamConfig,
 }
 
 pub fn endpoint(value: Option<String>, default: &str) -> Result<String> {
@@ -24,6 +85,75 @@ pub fn endpoint(value: Option<String>, default: &str) -> Result<String> {
         bail!("endpoint must be an absolute http(s) URL");
     }
     Ok(value.trim_end_matches('/').to_owned())
+}
+
+/// Reads one flat configuration value, letting the environment take precedence.
+struct Reader<'a> {
+    table: Option<&'a toml::Value>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(table: Option<&'a toml::Value>) -> Self {
+        Self { table }
+    }
+    fn section(&self, name: &str) -> Reader<'a> {
+        Reader::new(self.table.and_then(|t| t.get(name)))
+    }
+    fn text(&self, env_name: &str, field: &str) -> Option<String> {
+        env::var(env_name).ok().or_else(|| {
+            self.table
+                .and_then(|t| t.get(field))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+    }
+    fn integer(&self, env_name: &str, field: &str) -> Result<Option<i64>> {
+        if let Ok(value) = env::var(env_name) {
+            return Ok(Some(
+                value
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("{env_name} must be an integer"))?,
+            ));
+        }
+        match self.table.and_then(|t| t.get(field)) {
+            None => Ok(None),
+            Some(value) => value
+                .as_integer()
+                .map(Some)
+                .with_context(|| format!("configuration value `{field}` must be an integer")),
+        }
+    }
+    fn boolean(&self, env_name: &str, field: &str) -> Result<Option<bool>> {
+        if let Ok(value) = env::var(env_name) {
+            return match value.trim() {
+                "1" | "true" | "yes" | "on" => Ok(Some(true)),
+                "0" | "false" | "no" | "off" => Ok(Some(false)),
+                other => bail!("{env_name} must be one of 1/0/true/false, got `{other}`"),
+            };
+        }
+        match self.table.and_then(|t| t.get(field)) {
+            None => Ok(None),
+            Some(value) => value
+                .as_bool()
+                .map(Some)
+                .with_context(|| format!("configuration value `{field}` must be a boolean")),
+        }
+    }
+}
+
+fn bounded_u64(name: &str, value: u64, min: u64, max: u64) -> Result<u64> {
+    if !(min..=max).contains(&value) {
+        bail!("{name} must be {min}..{max}, got {value}");
+    }
+    Ok(value)
+}
+
+fn bounded_usize(name: &str, value: usize, min: usize, max: usize) -> Result<usize> {
+    if !(min..=max).contains(&value) {
+        bail!("{name} must be {min}..{max}, got {value}");
+    }
+    Ok(value)
 }
 
 impl Config {
@@ -37,23 +167,24 @@ impl Config {
         let path = env::var_os("NICO_CONFIG")
             .map(PathBuf::from)
             .unwrap_or_else(|| config_base.join("nico-agents/config.toml"));
-        let data = match std::fs::read_to_string(path) {
-            Ok(s) => s.parse::<toml::Value>().context("invalid Nico config")?,
+        let data = match std::fs::read_to_string(&path) {
+            Ok(s) => s
+                .parse::<toml::Value>()
+                .with_context(|| format!("invalid Nico config: {}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 toml::Value::Table(Default::default())
             }
             Err(e) => return Err(e.into()),
         };
-        let get = |env_name: &str, field: &str| {
-            env::var(env_name)
-                .ok()
-                .or_else(|| data.get(field).and_then(|v| v.as_str()).map(str::to_owned))
-        };
-        let provider = get("NICO_PROVIDER", "provider").unwrap_or_else(|| "deepseek".into());
+        let top = Reader::new(Some(&data));
+        let provider = top
+            .text("NICO_PROVIDER", "provider")
+            .unwrap_or_else(|| "deepseek".into());
         if !matches!(provider.as_str(), "deepseek" | "openai") {
             bail!("provider must be deepseek or openai");
         }
-        let model = get("NICO_MODEL", "model")
+        let model = top
+            .text("NICO_MODEL", "model")
             .or_else(|| {
                 if provider == "deepseek" {
                     env::var("DEEPSEEK_MODEL")
@@ -64,41 +195,197 @@ impl Config {
                 }
             })
             .context("OpenAI requires a model (config `model` or NICO_MODEL)")?;
-        let effort =
-            get("NICO_REASONING_EFFORT", "reasoning_effort").unwrap_or_else(|| "medium".into());
-        let timeout = env::var("NICO_TIMEOUT_SECS")
-            .ok()
-            .map(|v| v.parse())
-            .transpose()?
-            .or_else(|| {
-                data.get("timeout_secs")
-                    .and_then(|v| v.as_integer())
-                    .and_then(|v| u64::try_from(v).ok())
-            })
-            .unwrap_or(120);
-        if !(5..=600).contains(&timeout) {
-            bail!("timeout must be 5..600 seconds");
+        let effort = top
+            .text("NICO_REASONING_EFFORT", "reasoning_effort")
+            .unwrap_or_else(|| "medium".into());
+        let timeout = match top.integer("NICO_TIMEOUT_SECS", "timeout_secs")? {
+            Some(value) => bounded_u64("timeout_secs", u64::try_from(value)?, 5, 600)?,
+            None => 120,
+        };
+        let home = top
+            .text("NICO_HOME", "home")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".nico"));
+        // `docs` and NICO_DOCS are the v0.1.0 names for the workspace root.
+        let workspace = top
+            .text("NICO_WORKSPACE", "workspace")
+            .or_else(|| top.text("NICO_DOCS", "docs"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("docs"));
+        // History lives inside the workspace by default, so personality, memory,
+        // knowledge and raw experience travel as one directory. `home` stays for
+        // runtime state only.
+        let sessions = top
+            .text("NICO_SESSIONS", "sessions")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workspace.join("sessions"));
+        let context = Reader::new(Some(&data)).section("context");
+        let context = ContextConfig {
+            core_token_budget: match context
+                .integer("NICO_CONTEXT_TOKEN_BUDGET", "core_token_budget")?
+            {
+                Some(value) => bounded_usize(
+                    "context.core_token_budget",
+                    usize::try_from(value)?,
+                    512,
+                    64_000,
+                )?,
+                None => ContextConfig::default().core_token_budget,
+            },
+            document_bytes: match context
+                .integer("NICO_CONTEXT_DOCUMENT_BYTES", "document_bytes")?
+            {
+                Some(value) => bounded_usize(
+                    "context.document_bytes",
+                    usize::try_from(value)?,
+                    1024,
+                    262_144,
+                )?,
+                None => ContextConfig::default().document_bytes,
+            },
+            skills_index_bytes: match context
+                .integer("NICO_CONTEXT_SKILLS_BYTES", "skills_index_bytes")?
+            {
+                Some(value) => bounded_usize(
+                    "context.skills_index_bytes",
+                    usize::try_from(value)?,
+                    0,
+                    65_536,
+                )?,
+                None => ContextConfig::default().skills_index_bytes,
+            },
+        };
+        let dream = Reader::new(Some(&data)).section("dream");
+        let provider_override = dream.text("NICO_DREAM_PROVIDER", "provider");
+        if let Some(value) = &provider_override
+            && !matches!(value.as_str(), "deepseek" | "openai")
+        {
+            bail!("dream.provider must be deepseek or openai");
         }
+        let dream = DreamConfig {
+            enabled: dream
+                .boolean("NICO_DREAM_ENABLED", "enabled")?
+                .unwrap_or_else(|| DreamConfig::default().enabled),
+            interval_secs: match dream.integer("NICO_DREAM_INTERVAL_SECS", "interval_secs")? {
+                Some(value) => {
+                    bounded_u64("dream.interval_secs", u64::try_from(value)?, 60, 2_592_000)?
+                }
+                None => DreamConfig::default().interval_secs,
+            },
+            idle_secs: match dream.integer("NICO_DREAM_IDLE_SECS", "idle_secs")? {
+                Some(value) => bounded_u64("dream.idle_secs", u64::try_from(value)?, 0, 86_400)?,
+                None => DreamConfig::default().idle_secs,
+            },
+            provider: provider_override,
+            model: dream.text("NICO_DREAM_MODEL", "model"),
+            effort: dream.text("NICO_DREAM_REASONING_EFFORT", "reasoning_effort"),
+            max_model_calls: match dream.integer("NICO_DREAM_MAX_MODEL_CALLS", "max_model_calls")? {
+                Some(value) => u32::try_from(bounded_u64(
+                    "dream.max_model_calls",
+                    u64::try_from(value)?,
+                    1,
+                    64,
+                )?)?,
+                None => DreamConfig::default().max_model_calls,
+            },
+            max_tool_calls: match dream.integer("NICO_DREAM_MAX_TOOL_CALLS", "max_tool_calls")? {
+                Some(value) => u32::try_from(bounded_u64(
+                    "dream.max_tool_calls",
+                    u64::try_from(value)?,
+                    1,
+                    512,
+                )?)?,
+                None => DreamConfig::default().max_tool_calls,
+            },
+            run_timeout_secs: match dream.integer("NICO_DREAM_TIMEOUT_SECS", "timeout_secs")? {
+                Some(value) => bounded_u64("dream.timeout_secs", u64::try_from(value)?, 10, 3600)?,
+                None => DreamConfig::default().run_timeout_secs,
+            },
+            experience_bytes: match dream
+                .integer("NICO_DREAM_EXPERIENCE_BYTES", "experience_bytes")?
+            {
+                Some(value) => bounded_usize(
+                    "dream.experience_bytes",
+                    usize::try_from(value)?,
+                    1024,
+                    65_536,
+                )?,
+                None => DreamConfig::default().experience_bytes,
+            },
+        };
         Ok(Self {
             provider,
             model,
             effort,
             timeout,
-            home: get("NICO_HOME", "home")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(".nico")),
-            docs: get("NICO_DOCS", "docs")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("docs")),
+            home,
+            workspace,
+            sessions,
             deepseek_base: endpoint(
-                get("NICO_DEEPSEEK_BASE", "deepseek_base"),
+                top.text("NICO_DEEPSEEK_BASE", "deepseek_base"),
                 DEFAULT_DEEPSEEK_BASE,
             )?,
-            openai_base: endpoint(get("NICO_OPENAI_BASE", "openai_base"), DEFAULT_OPENAI_BASE)?,
+            openai_base: endpoint(
+                top.text("NICO_OPENAI_BASE", "openai_base"),
+                DEFAULT_OPENAI_BASE,
+            )?,
             openai_auth_base: endpoint(
-                get("NICO_OPENAI_AUTH_BASE", "openai_auth_base"),
+                top.text("NICO_OPENAI_AUTH_BASE", "openai_auth_base"),
                 DEFAULT_OPENAI_AUTH_BASE,
             )?,
+            // Writing is core functionality in v0.2.0; the policy layer decides what is writable.
+            allow_write: top
+                .boolean("NICO_ALLOW_WRITE", "allow_write")?
+                .unwrap_or(true),
+            context,
+            dream,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> toml::Value {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn sections_and_defaults_are_partial() {
+        let data = parse("[dream]\nenabled = false\ninterval_secs = 7200\n");
+        let dream = Reader::new(Some(&data)).section("dream");
+        assert_eq!(
+            dream.boolean("NICO_TEST_UNSET_A", "enabled").unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            dream.integer("NICO_TEST_UNSET_B", "interval_secs").unwrap(),
+            Some(7200)
+        );
+        assert!(
+            dream
+                .integer("NICO_TEST_UNSET_C", "max_tool_calls")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn wrong_types_are_rejected() {
+        let data = parse("[context]\ncore_token_budget = \"big\"\n");
+        assert!(
+            Reader::new(Some(&data))
+                .section("context")
+                .integer("NICO_TEST_UNSET_D", "core_token_budget")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ranges_are_enforced() {
+        assert!(bounded_u64("x", 4, 5, 600).is_err());
+        assert!(bounded_u64("x", 600, 5, 600).is_ok());
+        assert!(bounded_usize("x", 0, 1, 2).is_err());
     }
 }

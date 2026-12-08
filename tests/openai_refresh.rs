@@ -221,7 +221,7 @@ async fn unauthorized_response_triggers_one_refresh_and_retry() {
     .await;
     let client = Client::new(&codex.url, &auth.url, dir.path().to_path_buf(), 10).unwrap();
     let reply = client
-        .complete("gpt-test", "low", &[], false)
+        .complete("gpt-test", "low", "system", &[], false)
         .await
         .unwrap();
     assert_eq!(reply["content"], "hi");
@@ -239,7 +239,7 @@ async fn repeated_unauthorized_asks_for_login() {
     let codex = setup(|_| Response::json(401, &json!({"error":{"code":"token_expired"}}))).await;
     let client = Client::new(&codex.url, &auth.url, dir.path().to_path_buf(), 10).unwrap();
     let error = client
-        .complete("gpt-test", "low", &[], false)
+        .complete("gpt-test", "low", "system", &[], false)
         .await
         .unwrap_err()
         .to_string();

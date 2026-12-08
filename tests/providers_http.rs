@@ -48,11 +48,14 @@ fn settings(
         effort: "low".into(),
         timeout: 5,
         home: dir.path().join("state"),
-        docs: dir.path().join("docs"),
+        workspace: dir.path().join("workspace"),
+        sessions: dir.path().join("state/sessions"),
         deepseek_base: deepseek_base.to_owned(),
         openai_base: deepseek_base.to_owned(),
         openai_auth_base: deepseek_base.to_owned(),
-        allow_write: false,
+        allow_write: true,
+        context: nico_agents::config::ContextConfig::default(),
+        dream: nico_agents::config::DreamConfig::default(),
         credentials_dir: provider_dir,
         deepseek_key: Some("test-key".into()),
     }
@@ -79,7 +82,7 @@ async fn deepseek_fragmented_stream_parses() {
         ])
     })
     .await;
-    let reply = model::complete(&mock.url, "test-key", &[], false, "m", 5)
+    let reply = model::complete(&mock.url, "test-key", "system", &[], false, "m", 5)
         .await
         .unwrap();
     assert_eq!(reply["content"], "hello world");
@@ -92,7 +95,7 @@ async fn deepseek_truncated_stream_is_not_retried() {
         Response::sse(&["data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"])
     })
     .await;
-    let error = model::complete(&mock.url, "test-key", &[], false, "m", 5)
+    let error = model::complete(&mock.url, "test-key", "system", &[], false, "m", 5)
         .await
         .err()
         .unwrap()
@@ -104,8 +107,8 @@ async fn deepseek_truncated_stream_is_not_retried() {
 #[tokio::test]
 async fn deepseek_tool_call_and_result_round_trip() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("docs")).unwrap();
-    std::fs::write(dir.path().join("docs/hello.txt"), "secret marker").unwrap();
+    std::fs::create_dir_all(dir.path().join("workspace")).unwrap();
+    std::fs::write(dir.path().join("workspace/hello.txt"), "secret marker").unwrap();
     let requests = Arc::new(AtomicUsize::new(0));
     let mock = {
         let requests = requests.clone();
@@ -114,7 +117,7 @@ async fn deepseek_tool_call_and_result_round_trip() {
             if n == 0 {
                 Response::sse(&refs(&deepseek_tool_sse(
                     "call_1",
-                    "read_doc",
+                    "read",
                     "{\"path\":\"hello.txt\"}",
                 )))
             } else {
@@ -151,7 +154,7 @@ async fn deepseek_transient_status_is_retried_once() {
         })
     }
     .await;
-    let reply = model::complete(&mock.url, "test-key", &[], false, "m", 5)
+    let reply = model::complete(&mock.url, "test-key", "system", &[], false, "m", 5)
         .await
         .unwrap();
     assert_eq!(reply["content"], "recovered");
@@ -161,7 +164,7 @@ async fn deepseek_transient_status_is_retried_once() {
 #[tokio::test]
 async fn deepseek_client_error_is_not_retried() {
     let mock = MockServer::start(|_| Response::json(400, &json!({"error":"bad"}))).await;
-    let error = model::complete(&mock.url, "test-key", &[], false, "m", 5)
+    let error = model::complete(&mock.url, "test-key", "system", &[], false, "m", 5)
         .await
         .err()
         .unwrap()
@@ -177,7 +180,7 @@ async fn deepseek_timeout_is_bounded() {
     })
     .await;
     let started = std::time::Instant::now();
-    let error = model::complete(&mock.url, "test-key", &[], false, "m", 1)
+    let error = model::complete(&mock.url, "test-key", "system", &[], false, "m", 1)
         .await
         .err()
         .unwrap()
@@ -213,8 +216,8 @@ fn write_openai_credentials(dir: &std::path::Path) -> String {
 #[tokio::test]
 async fn openai_tool_call_round_trip_through_production_path() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("docs")).unwrap();
-    std::fs::write(dir.path().join("docs/hello.txt"), "openai marker").unwrap();
+    std::fs::create_dir_all(dir.path().join("workspace")).unwrap();
+    std::fs::write(dir.path().join("workspace/hello.txt"), "openai marker").unwrap();
     let creds = dir.path().join("creds");
     let token = write_openai_credentials(&creds);
     let requests = Arc::new(AtomicUsize::new(0));
@@ -226,7 +229,7 @@ async fn openai_tool_call_round_trip_through_production_path() {
             assert_eq!(request.headers["chatgpt-account-id"], "acct");
             let n = requests.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
-                let item = json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_doc","arguments":"{\"path\":\"hello.txt\"}","status":"completed"});
+                let item = json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":"{\"path\":\"hello.txt\"}","status":"completed"});
                 Response::sse(&[
                     &sse_data(&json!({"type":"response.output_item.done","output_index":0,"item":item})),
                     &sse_data(&json!({"type":"response.completed","response":{"status":"completed","output":[item]}})),
@@ -275,7 +278,10 @@ async fn openai_fragmented_stream_and_truncation() {
     })
     .await;
     let client = Client::new(&mock.url, "http://unused", creds.clone(), 5).unwrap();
-    let reply = client.complete("m", "low", &[], false).await.unwrap();
+    let reply = client
+        .complete("m", "low", "system", &[], false)
+        .await
+        .unwrap();
     assert_eq!(reply["content"], "hello");
 
     let truncated = MockServer::start(|_| {
@@ -284,7 +290,7 @@ async fn openai_fragmented_stream_and_truncation() {
     .await;
     let client = Client::new(&truncated.url, "http://unused", creds, 5).unwrap();
     let error = client
-        .complete("m", "low", &[], false)
+        .complete("m", "low", "system", &[], false)
         .await
         .err()
         .unwrap()

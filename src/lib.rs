@@ -1,8 +1,11 @@
 pub mod agent;
 pub mod auth;
 pub mod config;
+pub mod dream;
 pub mod ilink;
 pub mod model;
 pub mod openai;
+pub mod runtime;
 pub mod session;
 pub mod tools;
+pub mod workspace;

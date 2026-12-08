@@ -1,5 +1,5 @@
 [Unit]
-Description=Nico personal agent (WeChat receiver)
+Description=Nico personal agent (WeChat receiver + Dreaming)
 Documentation=file:///%h/nico-agents/README.md
 After=network-online.target
 Wants=network-online.target
@@ -16,7 +16,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.local/share/nico-agents %h/.local/state/nico %h/nico-documents
+# The workspace must be writable for memory and Dreaming; adjust paths to your config.
+ReadWritePaths=%h/nico-workspace %h/.local/share/nico-agents %h/.local/state/nico
 
 [Install]
 WantedBy=default.target

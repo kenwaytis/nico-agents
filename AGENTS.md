@@ -2,6 +2,10 @@
 
 Nico is a lightweight, always-available personal agent runtime written in Rust.
 
+Operating instructions live in [README.md](README.md); the module map and the
+architecture decisions behind the current implementation live in
+[ARCHITECTURE.md](ARCHITECTURE.md).
+
 It is designed to live alongside its user, communicate through messaging channels, accumulate knowledge over time, and act on the user's behalf when needed.
 
 Nico is not a coding agent, a clone of OpenClaw, or a general-purpose agent orchestration platform. It is an exploration of how a personal agent can be built from simple, composable, and inspectable primitives.

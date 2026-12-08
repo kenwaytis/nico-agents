@@ -10,19 +10,17 @@ fn mode(path: &std::path::Path) -> u32 {
 #[test]
 fn session_data_is_private() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Session::open(dir.path(), "private").unwrap();
+    let root = dir.path().join("sessions");
+    let store = Session::open(&root, "private").unwrap();
     store
         .append(&[serde_json::json!({"role":"user","content":"secret"})])
         .unwrap();
     store
         .tool_event(&serde_json::json!({"state":"started"}))
         .unwrap();
-    assert_eq!(mode(&dir.path().join("sessions")), 0o700);
-    assert_eq!(mode(&dir.path().join("sessions/private.jsonl")), 0o600);
-    assert_eq!(
-        mode(&dir.path().join("sessions/private.tools.jsonl")),
-        0o600
-    );
+    assert_eq!(mode(&root), 0o700);
+    assert_eq!(mode(&root.join("private.jsonl")), 0o600);
+    assert_eq!(mode(&root.join("private.tools.jsonl")), 0o600);
 }
 
 #[test]
