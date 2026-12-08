@@ -23,7 +23,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: check
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Build
@@ -61,7 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: check
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
       - name: Build (musl, static)

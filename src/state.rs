@@ -424,20 +424,37 @@ mod tests {
         let mut recorder = Recorder::start(dir.path(), "bound").unwrap();
         recorder.phase("receiving", "polling");
         let first = load(dir.path()).unwrap().unwrap();
-        // Fifty successful polls in quick succession must not produce fifty writes.
+        assert_eq!(first.last_poll_ms, 0);
+        assert_eq!(first.last_message_ms, 0);
+        // Poll and message progress changes memory, not the persisted document.
         for _ in 0..50 {
             recorder.polled();
         }
-        let second = load(dir.path()).unwrap().unwrap();
-        assert_eq!(
-            first.updated_ms, second.updated_ms,
-            "poll progress must not rewrite the file every second"
-        );
-        // A phase change is written immediately.
+        recorder.message();
+        assert!(recorder.state().last_poll_ms > 0);
+        assert!(recorder.state().last_message_ms > 0);
+        assert_eq!(load(dir.path()).unwrap().unwrap(), first);
+
+        // A phase change immediately persists both the phase and pending progress.
         recorder.phase("backoff", "network");
         let third = load(dir.path()).unwrap().unwrap();
         assert_eq!(third.phase, "backoff");
-        assert_ne!(second.updated_ms, third.updated_ms);
+        assert_eq!(third.detail, "network");
+        assert_eq!(third.last_poll_ms, recorder.state().last_poll_ms);
+        assert_eq!(third.last_message_ms, recorder.state().last_message_ms);
+        assert!(third.last_poll_ms > 0);
+        assert!(third.last_message_ms > 0);
+
+        // Once the heartbeat is due, routine progress is persisted too.
+        let mut before_heartbeat = third;
+        before_heartbeat.last_poll_ms = 0;
+        save(dir.path(), &before_heartbeat).unwrap();
+        recorder.last_write = Some(Instant::now() - HEARTBEAT);
+        recorder.polled();
+        let heartbeat = load(dir.path()).unwrap().unwrap();
+        assert_eq!(heartbeat.last_poll_ms, recorder.state().last_poll_ms);
+        assert!(heartbeat.last_poll_ms > 0);
+        assert!(!recorder.dirty);
         recorder.finish();
     }
 }
