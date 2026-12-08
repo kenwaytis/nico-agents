@@ -1,0 +1,12 @@
+/target
+/.nico
+/docs
+.env
+.env.*
+!.env.example
+**/credentials/
+**/secrets/
+**/auth.json
+**/*token*.json
+**/*.pem
+**/*.key

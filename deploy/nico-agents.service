@@ -1,0 +1,22 @@
+[Unit]
+Description=Nico personal agent (WeChat receiver)
+Documentation=file:///%h/nico-agents/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/nico-agents serve
+Environment=NICO_CONFIG=%h/.config/nico-agents/config.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/nico-agents %h/.local/state/nico %h/nico-documents
+
+[Install]
+WantedBy=default.target

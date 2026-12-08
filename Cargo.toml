@@ -1,0 +1,22 @@
+[package]
+name = "nico-agents"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+cap-std = "3"
+futures-util = "0.3"
+rpassword = "7"
+fs2 = "0.4"
+qrcode = { version = "0.14", default-features = false }
+sha2 = "0.10"
+base64 = "0.22"
+toml = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "time", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "net", "io-util", "sync"] }
