@@ -35,7 +35,13 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --all-targets
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --all-targets 2>&1 | tee "$RUNNER_TEMP/test-output.log" || {
+            sed -n 's/^test \(.*\) \.\.\. FAILED$/::error title=Failed test::\1/p' "$RUNNER_TEMP/test-output.log"
+            exit 1
+          }
 
       - name: Release build
         run: cargo build --release
