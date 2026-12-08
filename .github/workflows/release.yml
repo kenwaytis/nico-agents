@@ -51,8 +51,8 @@ jobs:
             os: ubuntu-latest
             runner: native
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
-            runner: qemu
+            os: ubuntu-24.04-arm
+            runner: native
           - target: x86_64-apple-darwin
             os: macos-15-intel
             runner: native
@@ -65,20 +65,16 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
 
-      - name: Install the Linux x86_64 musl compiler
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+      - name: Install the Linux musl compiler
+        if: contains(matrix.target, 'unknown-linux-musl')
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
-          echo "CC_x86_64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
-
-      - name: Cross-compile the Linux ARM64 build
-        if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc" >>"$GITHUB_ENV"
-          echo "CC_aarch64_unknown_linux_musl=aarch64-linux-gnu-gcc" >>"$GITHUB_ENV"
+          if [ "${{ matrix.target }}" = x86_64-unknown-linux-musl ]; then
+            echo "CC_x86_64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
+          else
+            echo "CC_aarch64_unknown_linux_musl=musl-gcc" >> "$GITHUB_ENV"
+          fi
 
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
@@ -86,13 +82,6 @@ jobs:
       - name: Check the binary starts (native)
         if: matrix.runner == 'native'
         run: ./target/${{ matrix.target }}/release/${{ env.BINARY }} --version
-
-      - name: Check the binary starts (emulated)
-        if: matrix.runner == 'qemu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user-static
-          qemu-aarch64-static ./target/${{ matrix.target }}/release/${{ env.BINARY }} --version
 
       - name: Package
         run: |
