@@ -4,6 +4,32 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.4.2] — 2026-12-09 · Internationalization & Localization
+
+Full lifecycle localization across the installer, CLI, setup wizard, diagnostics,
+configuration, background service management, and runtime user messages in four
+languages: `en` (English, default and fallback), `zh-CN` (简体中文),
+`zh-TW` (繁體中文), and `ja` (日本語).
+
+### Added
+
+- **Compile-time TOML translation engine (`src/i18n.rs`, `locales/*.toml`)**: embeds all four catalogs at build time (`en`, `zh-CN`, `zh-TW`, `ja`) using the existing `toml` dependency with named interpolation, plural forms, English fallback, and automated CI checks verifying key parity, placeholder/plural consistency, and source usage.
+- **Persistent and transient language selection**:
+  - `language` key in `config.toml` (`nico config get language`, `nico config set language <code>`), defaulting to `en` without reading OS locale (`LANG`/`LC_*`).
+  - Global `--lang <code>` flag and `NICO_LANG` environment variable with strict precedence: `--lang` > `NICO_LANG` > `config.toml` > `en`. Invalid stored config values are reported even when `NICO_LANG` is set, and `--help` / `config path` / `config set language` remain usable on incomplete or broken configs.
+- **Interactive installer & setup localization (`install.sh`, `scripts/sync-installer-i18n.py`)**:
+  - Prompts for language first on fresh interactive `curl | bash` installs using `/dev/tty` only (never consuming piped stdin, skipping when no controlling TTY or with `--no-setup`, honoring `--lang` / `--lang=` / `NICO_LANG` and preserving existing `config.toml` language on upgrade).
+  - Probes `--lang` support before forwarding flags so the updated installer stays compatible with legacy binaries (such as `v0.4.1`).
+  - Single-source sync (`scripts/sync-installer-i18n.py --check`) embeds `[installer]` messages from `locales/*.toml` directly into standalone `install.sh`.
+- **CJK terminal alignment (`src/ux.rs`, `src/status.rs`, `src/doctor.rs`, `src/setup.rs`)**: column padding and layouts compute Unicode/CJK double-width cell widths (`display_width`) while keeping `--no-color`, `NO_COLOR`, `--ascii`, narrow terminals, and non-UTF-8 locales clean.
+- **Multilingual documentation**: added [README.zh-CN.md](README.zh-CN.md), [README.zh-TW.md](README.zh-TW.md), and [README.ja.md](README.ja.md) linked from [README.md](README.md), and recorded contributor i18n requirements in [AGENTS.md](AGENTS.md) and Decision D17 in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+### Guarantees & Compatibility
+
+- **Agent conversation boundary**: UI language never alters or translates workspace documents (`AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md`, `DREAM.md`), skills, sessions, user inputs, system prompts, or LLM responses.
+- **Machine interface stability**: CLI commands/flags, `status --json`, `doctor --json`, config keys, model/provider IDs, `state.json`, paths, exit codes, and systemd unit names/markers remain invariant across all four languages.
+- **Release footprint (same Linux host via `scripts/measure.py`, median of three interleaved runs)**: unstripped release binary `9,028,192 B` -> `9,713,808 B` (`+685,616 B` / `+7.6%`), mocked `serve` idle RSS `7,260 KiB` -> `8,428 KiB` (`+1,168 KiB`), RSS while answering `7,464 KiB` -> `8,480 KiB`, Dreaming run `7,332 KiB` -> `8,588 KiB`; idle CPU stays `0.0 s` and median `--help` wall time rises `1.8 ms` -> `2.9 ms` (only the selected and fallback catalogs are parsed).
+
 ## [0.4.1] — 2026-12-09 · Installation UX
 
 Installer-only fix: `nico: command not found` after a root SSH login, because

@@ -17,7 +17,7 @@
 set -eu
 
 REPO=${NICO_REPO_DIR:-/src}
-TAG=${NICO_TEST_TAG:-v0.4.1}
+TAG=${NICO_TEST_TAG:-v0.4.2}
 BINARY=/usr/local/bin/nico
 KEY="acceptance-key"
 PASS=0

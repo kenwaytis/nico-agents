@@ -7,6 +7,7 @@
 //! has proven that it starts.
 
 use crate::{
+    i18n::{t, tr},
     paths,
     prompt::Terminal,
     ux::{Accent, Ui},
@@ -32,12 +33,12 @@ pub enum Method {
 }
 
 impl Method {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Self::Managed => "installed by install.sh",
-            Self::Cargo => "installed with cargo",
-            Self::System => "installed by a package manager",
-            Self::Other => "installed manually",
+            Self::Managed => t("install.method.managed"),
+            Self::Cargo => t("install.method.cargo"),
+            Self::System => t("install.method.system"),
+            Self::Other => t("install.method.other"),
         }
     }
 
@@ -47,25 +48,17 @@ impl Method {
 
     pub fn explanation(&self) -> String {
         match self {
-            Self::Managed => "Nico manages this installation and can update it.".to_owned(),
-            Self::Cargo => {
-                "This copy was installed with cargo; update it with `cargo install nico-agents --force` \
-                 instead of `nico update`."
-                    .to_owned()
-            }
-            Self::System => {
-                "This copy belongs to a package manager; update it with that package manager \
-                 instead of `nico update`."
-                    .to_owned()
-            }
-            Self::Other => "This copy was installed manually.".to_owned(),
+            Self::Managed => t("install.explain.managed"),
+            Self::Cargo => t("install.explain.cargo"),
+            Self::System => t("install.explain.system"),
+            Self::Other => t("install.explain.other"),
         }
     }
 }
 
 /// The real binary behind any symlink the operator is running.
 pub fn binary_path() -> Result<PathBuf> {
-    let path = std::env::current_exe().context("cannot determine the running binary path")?;
+    let path = std::env::current_exe().with_context(|| t("install.err.no_exe"))?;
     Ok(path.canonicalize().unwrap_or(path))
 }
 
@@ -116,11 +109,11 @@ pub fn directory_writable(dir: &Path) -> bool {
 pub fn stage(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target
         .parent()
-        .context("the installed binary has no parent directory")?;
+        .with_context(|| t("install.err.no_parent"))?;
     if !directory_writable(dir) {
         bail!(
-            "{} is not writable; reinstall with the installer or use sudo yourself",
-            dir.display()
+            "{}",
+            tr("install.err.dir_not_writable", &[("dir", &dir.display())])
         );
     }
     let staged = dir.join(format!(
@@ -132,7 +125,8 @@ pub fn stage(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
         std::process::id()
     ));
     let _ = std::fs::remove_file(&staged);
-    std::fs::write(&staged, bytes).with_context(|| format!("cannot write {}", staged.display()))?;
+    std::fs::write(&staged, bytes)
+        .with_context(|| tr("common.err.cannot_write", &[("path", &staged.display())]))?;
     set_executable(&staged)?;
     Ok(staged)
 }
@@ -155,13 +149,22 @@ pub fn smoke_test(candidate: &Path, expected_version: &str) -> Result<String> {
     let output = Command::new(candidate)
         .arg("--version")
         .output()
-        .with_context(|| format!("cannot execute {}", candidate.display()))?;
+        .with_context(|| tr("install.err.cannot_exec", &[("path", &candidate.display())]))?;
     if !output.status.success() {
-        bail!("`--version` exited with {}", output.status);
+        bail!(
+            "{}",
+            tr("install.err.version_exit", &[("status", &output.status)])
+        );
     }
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !text.contains(expected_version) {
-        bail!("the new binary reports `{text}`, expected version {expected_version}");
+        bail!(
+            "{}",
+            tr(
+                "install.err.version_mismatch",
+                &[("got", &text), ("expected", &expected_version)]
+            )
+        );
     }
     Ok(text)
 }
@@ -179,20 +182,18 @@ pub fn swap(target: &Path, staged: &Path) -> Result<PathBuf> {
             .unwrap_or_else(|| "nico".to_owned())
     ));
     std::fs::copy(target, &backup).with_context(|| {
-        format!(
-            "cannot back up {} to {}",
-            target.display(),
-            backup.display()
+        tr(
+            "install.err.cannot_backup",
+            &[("target", &target.display()), ("backup", &backup.display())],
         )
     })?;
     let _ = set_executable(&backup);
     #[cfg(windows)]
     std::fs::remove_file(target).ok();
     std::fs::rename(staged, target).with_context(|| {
-        format!(
-            "cannot replace {} (the previous binary is still at {})",
-            target.display(),
-            backup.display()
+        tr(
+            "install.err.cannot_replace",
+            &[("target", &target.display()), ("backup", &backup.display())],
         )
     })?;
     Ok(backup)
@@ -207,13 +208,21 @@ pub fn restore(target: &Path, backup: &Path) -> Result<()> {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "nico".to_owned())
     ));
-    std::fs::copy(backup, &staging)
-        .with_context(|| format!("cannot copy {} back", backup.display()))?;
+    std::fs::copy(backup, &staging).with_context(|| {
+        tr(
+            "install.err.cannot_copy_back",
+            &[("backup", &backup.display())],
+        )
+    })?;
     set_executable(&staging)?;
     #[cfg(windows)]
     std::fs::remove_file(target).ok();
-    std::fs::rename(&staging, target)
-        .with_context(|| format!("cannot restore {}", target.display()))?;
+    std::fs::rename(&staging, target).with_context(|| {
+        tr(
+            "install.err.cannot_restore",
+            &[("target", &target.display())],
+        )
+    })?;
     Ok(())
 }
 
@@ -221,16 +230,16 @@ pub fn restore(target: &Path, backup: &Path) -> Result<()> {
 pub fn confirm_update(ui: &Ui, version: &str, binary: &Path) -> Result<bool> {
     let terminal = Terminal::detect(ui.clone());
     if !terminal.is_interactive() {
-        bail!("confirming an update needs a terminal; pass --yes to run unattended");
+        bail!("{}", t("install.confirm.needs_tty"));
     }
     terminal.say(format!(
         "  {}",
-        ui.dim(&format!(
-            "{} will be replaced by v{version}.",
-            binary.display()
+        ui.dim(&tr(
+            "install.confirm.will_replace",
+            &[("path", &binary.display()), ("version", &version)]
         ))
     ));
-    terminal.confirm("Install this update now?", true)
+    terminal.confirm(&t("install.confirm.prompt"), true)
 }
 
 /// A human-readable line for `nico status`/`doctor`.

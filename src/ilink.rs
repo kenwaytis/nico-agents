@@ -1,4 +1,8 @@
-use crate::{agent, runtime::Activity};
+use crate::{
+    agent,
+    i18n::{t, tr},
+    runtime::Activity,
+};
 use anyhow::{Context, Result, bail};
 use fs2::FileExt;
 use qrcode::{QrCode, render::unicode};
@@ -45,7 +49,7 @@ pub async fn login() -> Result<()> {
         "{}",
         code.render::<unicode::Dense1x2>().quiet_zone(true).build()
     );
-    eprintln!("Scan using WeChat. Do not share this QR code.");
+    eprintln!("{}", t("ilink.login.scan_prompt"));
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut host = BASE.to_owned();
     let mut pin = String::new();
@@ -72,7 +76,7 @@ pub async fn login() -> Result<()> {
         let value: Value = response.json().await.context("invalid QR status")?;
         let status = value["status"].as_str().unwrap_or("");
         if status.contains("need_verifycode") {
-            pin = rpassword::prompt_password("Enter the digits shown in WeChat: ")?;
+            pin = rpassword::prompt_password(t("ilink.login.verify_code"))?;
             continue;
         }
         match status {
@@ -96,12 +100,12 @@ pub async fn login() -> Result<()> {
                 }
                 let stored = json!({"bot_token": bot_token, "baseurl": baseurl, "ilink_bot_id":value["ilink_bot_id"], "ilink_user_id": owner_id});
                 crate::auth::save("ilink.json", &serde_json::to_vec(&stored)?)?;
-                eprintln!("WeChat credentials saved privately.");
+                eprintln!("{}", t("ilink.login.saved"));
                 return Ok(());
             }
             "scaned" => {
                 pin.clear();
-                eprintln!("QR scanned; confirm in WeChat.");
+                eprintln!("{}", t("ilink.login.scanned"));
             }
             "scaned_but_redirect" => {
                 let h = value["redirect_host"]
@@ -114,13 +118,13 @@ pub async fn login() -> Result<()> {
                 host = format!("https://{h}");
             }
             "expired" | "verify_code_blocked" | "binded_redirect" => {
-                bail!("QR login stopped: {status}; retry login if needed")
+                bail!("{}", tr("ilink.login.stopped", &[("status", &status)]))
             }
             _ => {}
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    bail!("QR login timed out")
+    bail!("{}", t("ilink.login.timeout"))
 }
 
 #[derive(Debug)]
@@ -189,8 +193,7 @@ impl Endpoint {
     /// Builds the receiver while the caller keeps holding the lock.
     pub fn from_private_store_with(secret: PathBuf, _lock: &std::fs::File) -> Result<Self> {
         let credential: Value = serde_json::from_slice(
-            &std::fs::read(secret.join("ilink.json"))
-                .context("run nico-agents auth ilink first")?,
+            &std::fs::read(secret.join("ilink.json")).with_context(|| t("ilink.err.need_login"))?,
         )?;
         Self::new(
             credential["baseurl"]
@@ -289,7 +292,7 @@ impl Endpoint {
 }
 
 pub fn acquire_receiver_lock(secret: &Path) -> Result<std::fs::File> {
-    try_acquire_receiver_lock(secret)?.context("another WeChat receiver is already running")
+    try_acquire_receiver_lock(secret)?.with_context(|| t("ilink.err.already_running"))
 }
 
 /// Takes the single-instance lock, or reports that someone else holds it.
@@ -474,7 +477,7 @@ fn quarantine_pending(ep: &Endpoint, state: &mut Value) -> Result<()> {
     mark_seen(state);
     state["pending"] = Value::Null;
     save_state(&ep.secret, state)?;
-    eprintln!("Unresolved WeChat message isolated for inspection; continuing.");
+    eprintln!("{}", t("ilink.quarantine.isolated"));
     Ok(())
 }
 
@@ -581,7 +584,7 @@ where
             }
             Err(PollError::Auth(message)) => {
                 observer.phase("stopped", &message);
-                bail!("{message}; run nico auth ilink");
+                bail!("{}", tr("ilink.err.poll_auth", &[("message", &message)]));
             }
             Err(PollError::Fatal(message)) => {
                 observer.phase("stopped", &message);
@@ -589,7 +592,7 @@ where
             }
             Err(PollError::Transient(message)) => {
                 failures = failures.saturating_add(1);
-                eprintln!("WeChat polling failed ({message}); reconnecting with backoff.");
+                eprintln!("{}", tr("ilink.poll.backoff", &[("message", &message)]));
                 observer.phase("backoff", &message);
                 let delay = backoff.saturating_mul(1u32 << failures.min(5));
                 tokio::select! {
@@ -628,7 +631,7 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
         stop_rx,
     ));
     // Journald gets plain lines: no art, no ANSI, no interactive spinner.
-    eprintln!("Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).");
+    eprintln!("{}", t("ilink.serve.started"));
     // Any inbound message cancels a running Dreaming run and takes priority.
     let turn = |session: String, text: String| {
         let settings = settings.clone();
@@ -679,7 +682,7 @@ fn quarantine_dir(secret: &Path) -> PathBuf {
 fn validated_name(name: &str) -> Result<String> {
     let name = name.trim_end_matches(".json");
     if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("invalid quarantine name (expected 64 hex characters)");
+        bail!("{}", t("quarantine.err.invalid_name"));
     }
     Ok(name.to_ascii_lowercase())
 }
@@ -712,7 +715,7 @@ pub fn quarantine_list_in(secret: &Path) -> Result<()> {
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("No quarantined messages.");
+            println!("{}", t("quarantine.empty"));
             return Ok(());
         }
         Err(e) => return Err(e.into()),
@@ -739,7 +742,7 @@ pub fn quarantine_list_in(secret: &Path) -> Result<()> {
     }
     rows.sort();
     if rows.is_empty() {
-        println!("No quarantined messages.");
+        println!("{}", t("quarantine.empty"));
     } else {
         for row in rows {
             println!("{row}");
@@ -750,8 +753,9 @@ pub fn quarantine_list_in(secret: &Path) -> Result<()> {
 
 fn read_quarantine(secret: &Path, name: &str) -> Result<(PathBuf, Value)> {
     let path = quarantine_dir(secret).join(format!("{name}.json"));
-    let value = serde_json::from_slice(&std::fs::read(&path).context("unknown quarantine record")?)
-        .context("invalid quarantine record")?;
+    let value =
+        serde_json::from_slice(&std::fs::read(&path).with_context(|| t("quarantine.err.unknown"))?)
+            .with_context(|| t("quarantine.err.invalid"))?;
     Ok((path, value))
 }
 
@@ -772,7 +776,7 @@ pub fn quarantine_discard(name: &str) -> Result<()> {
 pub fn quarantine_discard_in(secret: &Path, name: &str) -> Result<()> {
     let (path, _) = read_quarantine(secret, &validated_name(name)?)?;
     std::fs::remove_file(path)?;
-    println!("Quarantine record removed.");
+    println!("{}", t("quarantine.removed"));
     Ok(())
 }
 
@@ -795,7 +799,8 @@ pub fn quarantine_retry_in(secret: &Path, name: &str, force: bool) -> Result<()>
         "processing" | "sending_unknown" => {
             if !force {
                 bail!(
-                    "phase {phase} may have executed tools or sent the reply; stop, inspect with `quarantine show`, then rerun with --force-unsafe only if you accept duplicate side effects"
+                    "{}",
+                    tr("quarantine.err.force_needed", &[("phase", &phase)])
                 );
             }
             if has_reply {
@@ -804,7 +809,7 @@ pub fn quarantine_retry_in(secret: &Path, name: &str, force: bool) -> Result<()>
                 "received"
             }
         }
-        _ => bail!("phase {phase} cannot be retried"),
+        _ => bail!("{}", tr("quarantine.err.unretryable", &[("phase", &phase)])),
     };
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
@@ -814,11 +819,11 @@ pub fn quarantine_retry_in(secret: &Path, name: &str, force: bool) -> Result<()>
     options.mode(0o600);
     let lock = options.open(secret.join("ilink.lock"))?;
     if lock.try_lock_exclusive().is_err() {
-        bail!("stop the running receiver before requeueing a message");
+        bail!("{}", t("quarantine.err.receiver_running"));
     }
     let mut state = load_state(secret)?;
     if !state["pending"].is_null() && state["pending"]["phase"] != "sent" {
-        bail!("another pending message exists; resolve it before requeueing");
+        bail!("{}", t("quarantine.err.pending_exists"));
     }
     let mut message = message;
     message["phase"] = json!(next_phase);
@@ -827,9 +832,9 @@ pub fn quarantine_retry_in(secret: &Path, name: &str, force: bool) -> Result<()>
     save_state(secret, &state)?;
     std::fs::remove_file(path)?;
     if next_phase == "received" {
-        eprintln!("Requeued for processing. Start or restart the receiver to execute it.");
+        eprintln!("{}", t("quarantine.requeued_process"));
     } else {
-        eprintln!("Requeued for sending. Start or restart the receiver to deliver it.");
+        eprintln!("{}", t("quarantine.requeued_send"));
     }
     Ok(())
 }

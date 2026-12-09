@@ -1,0 +1,1161 @@
+[help]
+main = '''
+nico — 記憶力のよい小さなエージェント
+
+使い方: nico <コマンド> [オプション]
+
+コマンド:
+  setup                 Nico を設定する（ワークスペース、モデル、チャネル、サービス）
+  status                Nico の稼働状況と現在の動作を表示する
+  doctor                インストールと設定を確認する
+  config                設定を表示する（path、edit、get、set も可）
+  auth                  認証情報を管理する（deepseek、openai、ilink、status）
+  chat                  ターミナルで Nico と話す
+  serve                 WeChat 受信をフォアグラウンドで実行する
+  start|stop|restart    バックグラウンドサービスを操作する
+  logs                  サービスログを表示する（--follow、--lines N）
+  service               サービスのインストール・有効化・無効化・削除
+  update                最新リリースに更新する（--check、--yes）
+  uninstall             プログラムを削除する。データは残す（--purge）
+  dream                 「夢」の整理を今すぐ 1 回実行する（--force）
+  workspace             ワークスペースの表示・初期化（互換用）
+  quarantine            結果が不確かなメッセージを確認する
+
+共通オプション:
+  -h, --help            このヘルプを表示（`nico <コマンド> --help` も可）
+  -V, --version         バージョンを表示
+      --lang <code>     表示言語: en、zh-CN、zh-TW、ja
+      --no-color        色を使わない
+      --ascii           ASCII のみで出力（Unicode のアートを使わない）
+      --json            機械可読な出力（status、doctor）
+
+ドキュメントと問題報告: https://github.com/kenwaytis/nico-agents
+
+'''
+setup = '''
+nico setup — Nico の初期設定
+
+手順: 言語、ワークスペース、モデルプロバイダーと認証、WeChat またはターミナルのみ、
+夢、バックグラウンドサービス、確認。
+
+オプション:
+  --workspace <dir>   このワークスペースを使う
+  --provider <name>   deepseek または openai
+  --model <name>      モデル名
+  --terminal-only     WeChat を設定しない
+  --no-service        設定のみ行い、サービスはインストールしない
+  --no-dream          「夢」を無効のままにする
+  -h, --help          このヘルプを表示
+
+ターミナルがない場合、setup は現在の設定を表示して終了します（終了コード {code}）。
+Ctrl-C で中断しても安全です。書き込み済みの内容はそのまま残ります。
+
+'''
+status = '''
+nico status — Nico の現在の状態
+
+情報源: systemd（サービス）、実行記録（受信ループ）、認証情報ストア（認証）、
+夢のチェックポイントと実行ロック（夢）。
+
+終了コード: 0 稼働中、1 要確認、2 未インストール。
+
+'''
+doctor = '''
+nico doctor — インストールの確認
+
+オプション:
+  --network   小さなモデルリクエストを 1 回送る（クォータを消費します）
+  --json      機械可読な出力
+
+終了コード: 0 正常、1 問題あり、2 設定が使用不可。
+
+'''
+config = '''
+nico config — 設定の表示と変更
+
+nico config                     有効な値とパスを表示
+nico config path                設定ファイルのパスを表示
+nico config edit                $EDITOR で開く
+nico config get <key>           1 つの有効な値を表示
+nico config set <key> <value>   検証して 1 つの値を保存
+
+変更は該当するキーだけを書き換えます。コメントと未知のキーはそのまま残ります。
+キー: language、provider、model、reasoning_effort、timeout_secs、home、
+workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
+context.*、dream.*（全一覧は `nico config` を参照）。
+
+'''
+auth = '''
+nico auth — 認証情報の管理
+
+nico auth deepseek   DeepSeek API キーを保存（入力は非表示）
+nico auth openai     ChatGPT サブスクリプションにサインイン（デバイスコード）
+nico auth ilink      WeChat の QR コードをスキャン。スキャンした人がオーナーになります
+nico auth status     保存されている認証情報を表示
+
+認証情報はワークスペースの外にある専用ディレクトリに保存されます。
+
+'''
+chat = '''
+nico chat — ターミナルで Nico と話す
+
+nico chat                     対話セッション（名前: terminal）
+nico chat <session>           名前付きの対話セッション
+nico chat <session> <text>    メッセージを 1 件送り、返答をストリーミング表示
+echo <text> | nico chat <s>   標準入力から 1 件のメッセージを読む
+
+'''
+serve = '''
+nico serve — WeChat 受信をフォアグラウンドで実行
+
+WeChat の認証（`nico auth ilink`）が必要です。SIGTERM または Ctrl-C で停止します。
+journald 向け: アートなし、色なし、スピナーなし。
+バックグラウンドで動かすには `nico service install && nico start` を使います。
+
+'''
+service = '''
+nico service — バックグラウンドサービスの管理
+
+nico service install     このユーザー用の systemd ユニットを書き出す
+nico service enable      起動時に自動で開始する
+nico service start       今すぐ開始（別名: nico start）
+nico service stop        今すぐ停止（別名: nico stop）
+nico service restart     再起動（別名: nico restart）
+nico service uninstall   停止・無効化してユニットを削除
+nico service status      systemd の状態
+nico service logs        最近のジャーナル（別名: nico logs）
+
+root 以外のユーザーサービスは、ログインセッションなしで動かすために linger が必要です:
+`loginctl enable-linger $USER`。
+
+'''
+logs = '''
+nico logs — サービスログ
+
+nico logs                最新の 40 行
+nico logs --lines 200    より多くの履歴
+nico logs --follow       新しい行を追跡
+
+'''
+update = '''
+nico update — 最新の安定版に更新
+
+このプラットフォーム向けのリリースをダウンロードし、公開されている SHA256SUMS と照合して、
+新しいバイナリが動くことを確認します。以前のバイナリは残し、サービスが動いていた場合は再起動します。
+
+オプション:
+  --check             更新があるかどうかだけ報告
+  --version <tag>     特定のリリースをインストール
+  --yes               確認を省略
+
+更新でワークスペース、認証情報、記憶に触れることはありません。
+cargo やパッケージマネージャーで入れたバイナリは置き換えません。
+
+'''
+uninstall = '''
+nico uninstall — プログラムの削除
+
+サービスユニット、バイナリ、`nico-agents` リンクを削除します。
+設定、認証情報、ワークスペース、記憶は残ります。
+
+オプション:
+  --purge   データディレクトリも削除（`delete` の入力が必要）
+  --yes     確認を省略
+
+'''
+dream = '''
+nico dream — 「夢」を今すぐ 1 回実行
+
+nico dream            前回以降に増えた経験を整理する
+nico dream --force    新しい内容がなくても実行する
+
+'''
+quarantine = '''
+nico quarantine — 結果が不確かなメッセージ
+
+nico quarantine list                     保留中の記録
+nico quarantine show <name>              記録の全文（JSON）
+nico quarantine discard <name>           記録を削除
+nico quarantine retry <name> [--force-unsafe]
+
+'''
+no_topic = "`{topic}` のヘルプはありません"
+
+[common]
+tagline = "記憶力のよい小さなエージェント。"
+error = "エラー"
+yes = "はい"
+no = "いいえ"
+enabled = "有効"
+disabled = "無効"
+never = "未実行"
+unset = "（未設定）"
+interrupted = "中断されました"
+
+[common.err]
+cannot_create = "{path} を作成できません"
+cannot_write = "{path} に書き込めません"
+
+[cli.err]
+needs_value = "{flag} には値が必要です"
+bad_lang = "未対応の言語 `{value}` です。対応言語: {supported}"
+config_get_usage = "使い方: nico config get <key>"
+config_set_usage = "使い方: nico config set <key> <value>   （キー一覧は `nico config` を参照）"
+config_unknown = "不明な config サブコマンド `{cmd}` です。使い方: nico config [path|edit|get <key>|set <key> <value>]"
+lines_number = "--lines には数値が必要です"
+dream_extra = "余分な引数 `{arg}` です。使い方: nico dream [--force]"
+workspace_unknown = "不明な workspace サブコマンド `{cmd}` です。使い方: nico workspace [init|status]"
+service_unknown = "不明な service 操作 `{action}` です。使い方: nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
+auth_unknown = "不明な auth 対象 `{target}` です。使い方: nico auth [deepseek|openai|ilink|status]"
+quarantine_unknown = "不明な quarantine 操作 `{action}` です。使い方: nico quarantine [list|show|discard|retry] [name] [--force-unsafe]"
+unknown_command = '''
+不明なコマンド `{cmd}` です。
+
+`nico --help` でコマンド一覧を確認してください。
+'''
+
+[config]
+title = "Nico 設定"
+not_created = "（未作成）"
+seconds = "{n} 秒"
+permissions.trust = "OS アカウント信頼境界（bash/read/write/edit）"
+permissions.blocked = "ブロック中（旧 allow_write = false。v0.4.0 モデルを確認してください）"
+context_value = "{tokens} トークン · {doc} バイト/文書 · スキル索引 {skills} バイト"
+dreaming_value = "{state} · {interval} 秒ごと · アイドル {idle} 秒 · モデル {model_calls} 回 / ツール {tool_calls} 回"
+footer = "環境変数はこれらの設定を上書きします。認証情報はここには保存されません。"
+saved_label = "保存しました:"
+saved = "{saved} {path} の {key} を更新しました"
+service_old = "バックグラウンドサービスは古い設定のまま動作中です。"
+service_restart = "変更を反映するには再起動してください: `nico restart`"
+language_invalid = "未対応の言語 `{value}` です。対応: {supported}"
+language_stored_invalid = "設定ファイルの言語 `{value}` が無効です。対応: {supported}"
+no_editor = "エディタが設定されていません。$EDITOR を設定してください（例: `export EDITOR=vim`）"
+editor_empty = "$EDITOR が空です"
+editor_run = "{program} を実行できません"
+editor_exit = "エディタが異常終了しました: {status}"
+edited_invalid = "編集後の設定は使用できません"
+valid = "設定は有効です"
+
+[config.row]
+file = "設定ファイル"
+state = "状態ディレクトリ"
+workspace = "ワークスペース"
+sessions = "セッション記録"
+language = "表示言語"
+provider = "プロバイダー"
+effort = "推論レベル"
+timeout = "タイムアウト"
+permissions = "実行権限"
+context = "コンテキスト"
+dreaming = "夢の整理"
+dream_model = "夢用モデル"
+
+[config.err]
+endpoint_parse = "エンドポイント URL が無効です"
+endpoint_url = "エンドポイントは絶対 http(s) URL である必要があります"
+env_int = "{name} は整数である必要があります"
+field_int = "設定項目 `{field}` は整数である必要があります"
+env_bool = "{name} は 1/0/true/false のいずれかである必要があります（指定値: `{value}`）"
+field_bool = "設定項目 `{field}` は真偽値である必要があります"
+range = "{name} は {min}..{max} の範囲内である必要があります（指定値: {value}）"
+invalid_toml = "Nico 設定ファイルの形式が無効です: {path}"
+language_value = "language は {supported} のいずれかである必要があります"
+provider = "provider は deepseek または openai である必要があります"
+openai_model = "OpenAI にはモデルの指定が必要です（設定 `model` または NICO_MODEL）"
+dream_provider = "dream.provider は deepseek または openai である必要があります"
+integer = "{name} は整数である必要があります"
+boolean = "{name} は true または false である必要があります"
+url = "{name} は絶対 http(s) URL である必要があります"
+url_scheme = "{name} は http または https URL である必要があります"
+choice = "{name} は {choices} のいずれかである必要があります"
+unknown = "未知の設定項目 `{name}` です。`nico config` で対応キーを確認してください"
+unknown_plan = "セットアップ計画に未知の設定項目 `{name}` があります"
+unknown_short = "未知の設定項目 `{name}` です"
+rejected = "`{name} = {literal}` は拒否されました"
+plan_rejected = "新しい設定が拒否されました"
+unset_breaks = "`{name}` を削除すると設定が無効になります"
+
+[prompt]
+require_tty = '''
+{what}には対話型ターミナルが必要ですが、標準入力/出力がターミナルではありません。
+ターミナルから実行するか、非対話型オプション（`nico --help`）をご利用ください。
+'''
+this_question = "この質問"
+no_choices = "選択肢がありません"
+invalid_default = "デフォルトの選択肢が無効です"
+default_marker = "（デフォルト）"
+input_ended = "回答が入力される前に入力が終了しました"
+answer_required = "入力が必要です"
+input_hidden = "入力内容は非表示です"
+hidden_read_failed = "非表示の入力を読み取れません"
+cannot_read = "入力を読み取れません: {error}"
+choice_range = "1 から {max} の間の番号を選択してください"
+choice_no_match = "`{input}` に一致する選択肢がありません"
+choice_ambiguous = "`{input}` は複数の選択肢に一致します。番号を入力してください"
+confirm_invalid = "`{input}` ではなく y または n で答えてください"
+
+[auth.deepseek]
+prompt = "DeepSeek API キー（入力は非表示）: "
+saved = "DeepSeek 認証情報を専用ディレクトリに保存しました。"
+invalid = "無効なキーです"
+missing = "DeepSeek キーがありません: nico auth deepseek を実行するか DEEPSEEK_API_KEY を設定してください"
+empty = "DeepSeek キーが空です"
+
+[auth]
+doc_dir_label = "ドキュメントディレクトリ"
+session_dir_label = "セッションディレクトリ"
+overlap_err = "{what}は認証情報ディレクトリと重複してはいけません"
+
+[auth.cred]
+missing = "未設定"
+stored = "保存済み · 未検証"
+access_valid = "認証済み · トークン有効期間 {duration}"
+refresh_on_use = "アクセストークン期限切れ · 次回利用時に更新"
+reauthorize = "再認証が必要です"
+
+[auth.status]
+title = "Nico 認証情報"
+row_model = "モデル"
+row_wechat = "WeChat"
+missing_hint = "未設定 — {hint}"
+wechat_bound = "連携済み · オーナー登録済み"
+
+[status]
+title = "Nico ステータス"
+
+[status.row]
+service = "サービス"
+uptime = "稼働時間"
+pid = "PID"
+rss = "メモリ RSS"
+cgroup = "サービス cgroup"
+provider = "プロバイダー"
+model = "モデル"
+credentials = "認証情報"
+wechat = "WeChat"
+owner = "オーナー"
+dreaming = "夢"
+last_dream = "前回の夢"
+next_dream = "次回の夢"
+workspace = "ワークスペース"
+config = "設定ファイル"
+
+[status.service]
+running = "稼働中"
+foreground = "稼働中（フォアグラウンド）"
+stopped = "停止中"
+failed = "失敗"
+not_installed = "未インストール"
+unsupported = "利用不可"
+
+[status.channel]
+not_configured = "未設定"
+configured = "設定済み"
+connected = "接続中"
+last_known = "最終記録あり"
+expired = "認証期限切れ"
+
+[status.owner]
+not_bound = "未連携"
+authorized = "認証済み"
+expired = "認証期限切れ"
+unknown = "連携済み · 未検証"
+
+[status.provider]
+openai = "OpenAI サブスクリプション"
+deepseek = "DeepSeek API"
+
+[status.duration]
+days = "{d}日 {h}時間 {m}分"
+hours = "{h}時間 {m}分"
+minutes = "{m}分 {s}秒"
+seconds = "{s}秒"
+
+[status.dream]
+disabled = "無効"
+running = "夢の整理中"
+idle = "待機中 · 有効"
+after_run = "今回の整理完了後"
+when_idle = "待機時（未実行）"
+
+[status.workspace]
+ready = "準備完了"
+uninitialized = "未初期化"
+
+[status.verdict]
+needs_setup = "Nico の初期設定が必要です。`nico setup` を実行してください。"
+purring = "すべて順調に動いています。"
+failed = "Nico の起動に失敗しました。`nico logs` を確認してください。"
+unsupported = "サービスマネージャーがありません。`nico serve` でフォアグラウンド起動してください。"
+not_installed = "設定済みですが稼働していません。`nico service install` を実行してください。"
+stopped = "設定済みですが停止しています。`nico start` で開始できます。"
+
+[doctor]
+title = "Nico 診断"
+
+[doctor.section]
+host = "ホスト"
+binary = "バイナリ"
+config = "設定"
+state = "状態"
+workspace = "ワークスペース"
+credentials = "認証情報"
+model = "モデル"
+channel = "チャネル"
+dreaming = "夢の整理"
+service = "サービス"
+runtime = "ランタイム"
+
+[doctor.check]
+platform = "プラットフォーム"
+libc = "libc"
+account = "実行アカウント"
+path = "パス"
+in_path = "PATH 設定"
+version = "バージョン"
+file = "設定ファイル"
+provider = "プロバイダー"
+permissions = "権限モデル"
+state_dir = "状態ディレクトリ"
+workspace = "ワークスペース"
+cred_dir = "認証情報ディレクトリ"
+directory = "ディレクトリ"
+core_docs = "コアドキュメント"
+tool_guidance = "ツール案内"
+sessions = "セッション"
+credential = "認証情報"
+live_request = "疎通テスト"
+wechat_cred = "WeChat 認証情報"
+owner_binding = "オーナー連携"
+wechat = "WeChat"
+configuration = "設定状態"
+last_run = "前回の実行"
+systemd = "systemd"
+unit = "サービスユニット"
+enabled_at_boot = "自動起動"
+lingering = "Linger 設定"
+channel = "チャネル"
+process = "プロセス"
+dir_perms = "ディレクトリ権限"
+file_perms = "ファイル権限"
+
+[doctor.detail]
+libc_musl = "静的リンク (musl): ランタイム依存なし"
+libc_dynamic = "動的リンク（Linux のリリース版は静的ビルドです）"
+root = "root で実行中: bash ツールは root 権限でコマンドを実行します"
+not_in_path = "{dir} が PATH に含まれていません"
+no_binary_path = "実行ファイルのパスを特定できません"
+missing_file = "{path} が存在しません"
+allow_write_false = "旧版の allow_write = false により v0.4.0 の起動がブロックされています（bash は OS アカウント権限で動作します）"
+all_docs = "5 つの必須ドキュメントがすべて揃っています"
+missing_docs = "不足: {docs}"
+answered = "{secs} 秒で応答しました"
+live_skipped = "スキップ（--network を付けると小さなリクエストで疎通確認します）"
+present = "あり"
+bound = "連携済み"
+wechat_unconfigured = "未設定（ターミナルのみ）"
+dream_incomplete = "前回の実行が途中で終了しています。次回同じ経験を処理し直します"
+unit_active = "有効（稼働中）、PID {pid}"
+unknown_reason = "不明な理由"
+unit_failed = "失敗（{result}）、終了ステータス {code}"
+unit_inactive = "インストール済み（状態: {state}）"
+linger_off = "オフ: 最終セッション終了時にサービスが停止します"
+linger_unknown = "不明（loginctl 利用不可）"
+not_installed = "未インストール"
+channel_connected = "接続中"
+channel_configured = "設定済み、稼働接続なし"
+channel_last_known = "最終記録あり（古いハートビート）"
+channel_expired = "認証期限切れ"
+channel_not_configured = "未設定"
+process_unmanaged = "非管理（サービスマネージャーなし）"
+dir_missing = "{path} が存在しません"
+dir_not_dir = "{path} はディレクトリではありません"
+dir_writable = "{path}（書き込み可能）"
+dir_not_writable = "{path} に書き込めません: {error}"
+perms_open = "{path} の権限が {mode} です（グループ/他者が読み取り可能）"
+
+[doctor.advice]
+root = "OS レベルの権限分離が必要な場合は専用の非 root アカウントを使用してください"
+not_in_path = "`export PATH=\"{dir}:$PATH\"` を実行する（永続化するにはシェル設定へ追加）か、{bin} を直接指定してください"
+run_setup = "`nico setup` を実行してください"
+allow_write_false = "`nico config set allow_write true`（または allow_write を削除）で v0.4.0 モデルを確認するか、v0.3.1 のままご利用ください"
+config_edit = "`nico config edit` で設定ファイルを修正してください"
+workspace_init = "`nico workspace init` を実行してください（既存ファイルは上書きされません）"
+legacy_docs = "任意: これらのユーザー所有ドキュメントを必要に応じて見直してください（Nico が自動上書きすることはありません）"
+run_auth = "`nico auth {provider}` を実行してください"
+live_request = "キーとモデル名を確認し、`nico auth` をやり直してください"
+wechat_setup = "WeChat を使う場合は `nico setup` を実行して WeChat を選択してください"
+serve_foreground = "`nico serve` でフォアグラウンド実行するか、独自のスーパーバイザをご利用ください"
+unit_failed = "終了理由を確認するには `nico logs --lines 50` を実行してください"
+unit_start = "`nico start` で起動してください"
+service_enable = "`nico service enable` を実行してください"
+linger_enable = "`loginctl enable-linger $USER` を実行してください"
+service_install = "`nico service install` を実行してください"
+perms_open = "chmod でディレクトリを 700、ファイルを 600 に変更してください"
+
+[doctor.detail.legacy_docs]
+one = "{docs} に廃止された v0.3 の文書ツールへの言及が残っています（実行時は bash/read/write/edit で上書きされます）"
+other = "{docs} に廃止された v0.3 の文書ツールへの言及が残っています（実行時は bash/read/write/edit で上書きされます）"
+
+[doctor.detail.sessions]
+one = "{count} 件の記録、{size}"
+other = "{count} 件の記録、{size}"
+
+[doctor.spinner]
+asking_model = "モデルに問い合わせ中"
+
+[doctor.plural.problems]
+one = "{count} 件の問題"
+other = "{count} 件の問題"
+
+[doctor.plural.warnings]
+one = "{count} 件の警告"
+other = "{count} 件の警告"
+
+[doctor.summary]
+problems_and_warnings = "{problems}と{warnings}が見つかりました。"
+warnings_only = "問題はありませんが、{warnings}があります。"
+ok = "すべて正常です。"
+
+[setup.allow_write]
+warning = "この設定には v0.3.x 時代の `allow_write = false` が残っています。v0.4.0 からは OS アカウント権限で動作する汎用 `bash` ツールが追加されたため、`allow_write = false` では読み取り専用を強制できません。"
+confirm = "v0.4.0 の OS アカウント権限モデルを採用してツールを有効にしますか？"
+cancelled = "セットアップを中止しました（`allow_write = false` は維持されています）。読み取り専用が必要な場合は v0.3.1 をご利用ください。"
+
+[setup.welcome]
+title = "Nico へようこそ"
+intro = "まずは初期設定を始めましょう。"
+ctrl_c = "途中で Ctrl-C を押しても、設定済みの内容はそのまま保存されます。"
+root_warn = "root で実行中: bash ツールは root 権限でコマンドを実行します。OS レベルの分離が必要な場合は専用の非 root アカウントをご利用ください。"
+
+[setup.non_tty]
+title = "Nico セットアップ"
+note = "標準入出力がターミナルではないため、対話入力は行えません。"
+permissions_blocked = "ブロック中（旧 allow_write = false。v0.4.0 モデルを確認してください）"
+ready = "準備完了"
+missing = "未設定"
+already_running = "Nico はすでに稼働中です。"
+needs_tty = "API キーの入力や WeChat QR コードの認証にはターミナルが必要です。"
+run_tty = "SSH などのターミナル上で以下を実行してください:"
+or_parts = "または個別に設定することもできます:"
+
+[setup.non_tty.row]
+permissions = "実行権限"
+workspace = "ワークスペース"
+credentials = "モデル認証情報"
+owner = "WeChat オーナー"
+service = "サービス"
+
+[setup.workspace]
+title = "ワークスペース"
+desc = "Nico の記憶は人格、記憶、知識、スキル、会話ログまで、すべて 1 つのディレクトリ内のドキュメントとして保存されます。"
+question = "Nico のワークスペースをどこに置きますか？"
+keep = "このディレクトリを使う"
+choose_other = "別のディレクトリを指定する"
+prompt_dir = "ワークスペースのディレクトリ"
+must_be_abs = "ワークスペースは絶対パスである必要があります（入力: {path}）"
+existing = "既存のワークスペースが見つかりました（上書きしませんでした）。"
+ready = "ワークスペースの準備ができました"
+created = "作成済み: {items}"
+not_writable = "{path} に書き込めません"
+
+[setup.model]
+title = "モデル"
+provider_question = "モデルプロバイダーを選択してください"
+unsupported_provider = "未対応のプロバイダーです: {provider}"
+name_openai = "ChatGPT アカウントで利用可能なモデル名"
+name_default = "モデル名"
+verify_confirm = "認証情報を確認するため、今すぐ小さなテストリクエストを送りますか？（少量のクォータを消費します）"
+verify_skipped = "スキップしました: 認証情報は保存されましたが未検証です。"
+spinner = "モデルに問い合わせ中"
+answered = "{model} が {secs} 秒で応答しました"
+fail_retry = "もう一度試す"
+fail_reenter = "認証情報を入力し直す"
+fail_keep = "未検証のまま設定を保存する"
+fail_stop = "ここで終了する（設定は保存されます）"
+stopped = "検証前にセットアップを中断しました。認証情報が整ったら `nico setup` を再実行してください"
+
+[setup.provider]
+deepseek = "DeepSeek — API キー"
+deepseek_hint = "deepseek-chat など"
+openai = "OpenAI — ChatGPT サブスクリプション"
+openai_hint = "OAuth デバイス認証"
+
+[setup]
+what_now = "どうしますか？"
+
+[setup.deepseek]
+already_stored = "DeepSeek キーがすでに保存されています"
+keep = "保存済みのキーを使う"
+enter_new = "新しいキーを入力する"
+secret_prompt = "DeepSeek API キーを入力してください（画面には表示されません）"
+saved = "DeepSeek キーを専用ディレクトリに保存しました"
+
+[setup.openai]
+already_stored = "OpenAI ChatGPT のログイン情報がすでに保存されています"
+keep = "保存済みのログインを使う"
+sign_in_again = "もう一度サインインする"
+device_note = "ブラウザは不要です。任意の端末で下の URL を開き、コードを入力してください。"
+failed = "OpenAI のログインが完了しませんでした"
+authorized = "OpenAI サブスクリプションが認証されました"
+
+[setup.channel]
+title = "チャネル"
+question = "どこで Nico と会話しますか？"
+wechat = "WeChat（iLink）"
+wechat_hint = "QR コードを一度スキャンするだけ（オーナー専用）"
+terminal = "ターミナルのみ"
+terminal_hint = "`nico chat` のみ（外部チャネルなし）"
+terminal_note = "ターミナルのみ: 後でチャネルを使う場合は `nico serve` を起動してください。"
+
+[setup.wechat]
+already_bound = "すでに WeChat アカウントが連携されています"
+keep = "現在の連携アカウントを維持する"
+scan_new = "新しい QR コードをスキャンする"
+kept = "既存の WeChat 認証を維持しました"
+scan_note = "Nico のオーナーにする WeChat アカウントでこの QR コードをスキャンしてください。"
+authorized = "WeChat の認証とオーナー連携が完了しました"
+owner_changed = "別の WeChat アカウントに変更されました。今後は新しいアカウントのみが Nico と話せます。"
+no_owner_binding = "WeChat ログインでオーナー連携が取得できませんでした"
+fail_retry = "新しい QR コードを表示する"
+fail_terminal = "ひとまずターミナルのみにする"
+stopped = "チャネル設定中にセットアップを中断しました。準備ができたら `nico setup` を再実行してください"
+
+[setup.dream]
+title = "記憶と「夢」"
+desc_1 = "あなたが離れている間に、Nico が記憶を整理してまとめます。"
+desc_2 = "「夢」の整理には設定したモデルが使用され、クォータを消費します。"
+confirm = "Nico の自動記憶整理（「夢」）を有効にしますか？"
+inherit_confirm = "会話と同じモデルを「夢」でも使いますか？"
+provider_question = "「夢」に使うプロバイダーを選択してください"
+model_prompt = "「夢」に使うモデル名"
+enabled_msg = "「夢」を有効にしました"
+disabled_msg = "「夢」を無効にしました"
+
+[setup.service]
+title = "バックグラウンドサービス"
+unsupported_hint = "`nico serve` でフォアグラウンド起動できます。"
+desc = "バックグラウンドサービスを使うと SSH 切断後も Nico が稼働し続け、起動時に自動開始できます。"
+already_running = "古い設定のまま動作しているサービスがあります。"
+question = "Nico をバックグラウンドで常時稼働させますか？"
+choice_restart = "稼働を続ける（新しい設定で再起動）"
+choice_install = "今すぐインストールして開始する"
+choice_hint = "systemd サービス"
+choice_configure_only = "設定のみ行い、後で起動する"
+choice_foreground = "フォアグラウンドのみ"
+later_configure = "後で `nico service install && nico start` で起動できます。"
+later_foreground = "使いたいときに `nico serve` で起動してください。"
+restart_required = "実行中のプロセスはまだ古い設定のままです。`nico restart` で反映されます。"
+no_binary = "実行中のバイナリを特定できません"
+spinner = "サービスをインストール中"
+installed_running = "サービスをインストールし、稼働を開始しました"
+installed_starting = "サービスをインストールし、起動中です"
+install_failed_hint = "設定は保存されています。`nico doctor` と `nico logs` で原因を確認できます。"
+linger_off = "Linger がオフのため、最後のセッション終了時にサービスが停止します。"
+linger_confirm = "このユーザーの Linger を有効にして起動時に自動開始しますか？（`loginctl enable-linger`）"
+linger_enabled = "Linger を有効にしました"
+linger_note_enabled = "Linger 有効"
+linger_note_manual = "起動時に自動開始するには `loginctl enable-linger $USER` を実行してください"
+linger_note_unknown = "Linger 状態不明"
+not_stayed_active = "サービスが起動状態を維持できませんでした（状態: {active}/{sub}）"
+unit_missing = "systemd からユニットが報告されませんでした"
+
+[setup.service_plan]
+install = "インストール済み・稼働中"
+configure_only = "未起動（設定のみ完了）"
+foreground = "フォアグラウンド（`nico serve`）"
+
+[setup.summary]
+title = "Nico のセットアップが完了しました"
+cred_verified = "検証済み"
+cred_unverified = "保存済み・未検証"
+wechat_terminal = "ターミナルのみ"
+wechat_bound = "認証済み · オーナー連携済み"
+wechat_none = "未設定"
+dream_custom = "有効 · {provider} / {model}"
+dream_same = "有効 · 会話と同じモデル"
+service_restart_req = "稼働中 · 設定反映のため再起動が必要"
+owner_changed = "先ほどスキャンしたアカウントに変更されました"
+awake = "Nico が目を覚ましました。"
+not_running = "設定は完了しましたが、まだ稼働していません。"
+wechat_hello = "オーナーの WeChat から挨拶のメッセージを送ってみてください。"
+next = "次のコマンド: `nico status`、`nico chat`、`nico logs`、`nico doctor`"
+farewell = "それでは、また後ほど。"
+
+[setup.summary.row]
+language = "表示言語"
+workspace = "ワークスペース"
+provider = "プロバイダー"
+model = "モデル"
+credentials = "認証情報"
+wechat = "WeChat"
+dreaming = "夢"
+service = "サービス"
+owner = "オーナー"
+boot = "自動起動"
+config = "設定ファイル"
+
+[setup.dream_summary]
+disabled = "無効"
+running = "実行中"
+never = "有効・未実行"
+last = "有効・前回 {time}"
+
+[chat]
+greeting_hint = "メッセージを入力して Enter で送信します。`/exit` または Ctrl-D で終了します。"
+goodbye = "さようなら。"
+no_message = "メッセージがありません。引数または標準入力で渡してください"
+
+[serve]
+wechat_not_configured = "WeChat が未設定です。`nico setup` または `nico auth ilink` を実行してください（ターミナルのみなら `nico chat`）"
+not_started_label = "起動しませんでした:"
+already_running = "{prefix} この認証情報ストアで別の Nico レシーバーがすでに稼働中です"
+stop_other = "先に別のインスタンスを停止してください（`nico stop` またはフォアグラウンドの `nico serve`）。"
+
+[service]
+installed = "インストールしました:"
+installed_running_note = "稼働中で、システム起動時にも自動で開始します。"
+installed_start_note = "`nico start` で起動してください。システム起動時にも自動で開始します。"
+none_to_remove = "サービスユニットはインストールされていません。"
+unit_removed = "サービスユニットを削除しました"
+not_installed_err = "サービスがインストールされていません。先に `nico service install` を実行するか、`nico serve` をご利用ください"
+fg_running_start = "フォアグラウンドレシーバーがすでに実行中です（PID {pid}）"
+fg_stop_first = "先に停止するか、サービスを使わず `nico serve` のみで運用してください。"
+started = "サービスを開始しました"
+watch_logs = "`nico logs --follow` でログを確認できます。"
+stopped = "サービスを停止しました（記憶とセッションはそのまま残ります）"
+fg_still_running = "フォアグラウンドレシーバー（PID {pid}）がまだ動作中です。systemd の管理対象外です"
+fg_holds_lock = "フォアグラウンドレシーバー（PID {pid}）がまだチャネルロックを保持しています"
+restarted = "サービスを再起動しました"
+enabled = "自動起動を有効にしました"
+disabled = "自動起動を無効にしました"
+unknown_action = "不明なサービス操作 `{action}` です"
+none_installed = "サービスユニットはありません。"
+status_label = "サービス"
+status_line = "{label} {active} ({active}/{sub}) PID {pid}"
+
+[service.unavailable]
+no_systemd = "このプラットフォームでは systemd サービスを利用できません"
+no_systemctl = "systemctl が見つかりません。必要に応じて独自のスーパーバイザをご利用ください"
+unreachable = "systemd マネージャーに接続できません（systemd は稼働していますか？）"
+
+[service.err]
+unavailable = '''
+{reason}
+フォアグラウンドでの代替: `nico serve`
+'''
+home_relative = "サービスインストール時、HOME は絶対パスである必要があります（取得値: `{path}`）"
+config_relative = "サービスインストール時、NICO_CONFIG は絶対パスである必要があります（取得値: `{path}`）"
+relative_config_path = "設定項目 `{label}` が相対パス `{value}` です。サービスは自身の WorkingDirectory で実行されるため、CLI とサービスで異なるデータを参照するおそれがあります。{path} で `{label}` を絶対パスに変更してください。"
+not_ours = "{path} は Nico が作成したファイルではないため、そのまま残します"
+root_user_manager_unreachable = "root のユーザー systemd マネージャーに接続できないため、旧サービスを安全に停止できません。一度ログインするかユーザーマネージャーを起動して再試行してください。変更は行っていません。"
+rollback_complete = '''
+{error}
+以前の配置を復元しました（ユニットファイル、有効状態、稼働状態）。ユーザーデータには触れていません。
+'''
+rollback_partial = '''
+{error}
+ロールバックが完全には終了しませんでした: {notes}
+`systemctl status {unit}` と `systemctl --user status {unit}` で確認してください。
+手動復旧:
+  systemctl {flag} stop {unit}
+  systemctl {flag} disable {unit}
+  systemctl {flag} daemon-reload
+{user_commands}
+'''
+legacy_user_unreachable = "ユーザー systemd マネージャーに接続できないため、{path} の旧サービスを停止できません。利用可能になってから `systemctl --user stop {unit}` を実行して再試行してください。削除は行っていません。"
+legacy_still_running = "旧ユーザーサービスがまだ動作中です。`systemctl --user stop {unit}` で停止してから再試行してください"
+failed_exit = "サービスが終了ステータス {code} で失敗しました。`nico logs` で原因を確認してください"
+not_running = "サービスは稼働していません（{state}）"
+unit_disappeared = "systemd からユニットが消えました"
+no_process = "サービスプロセスが起動しませんでした"
+pid_changed = "確認中にサービスプロセスが切り替わりました（{state}）"
+linger_failed = "`loginctl enable-linger {user}` が失敗しました{detail}。自動起動が必要な場合は手動で実行してください"
+no_journalctl = "journalctl を実行できません（systemd-journald は利用可能ですか？）"
+journalctl_exit = "journalctl が異常終了しました: {status}"
+
+[service.err.restarted]
+one = "サービスが {count} 回再起動しました。`nico logs` で理由を確認してください"
+other = "サービスが {count} 回再起動しました。`nico logs` で理由を確認してください"
+
+[install.method]
+managed = "install.sh でインストール"
+cargo = "cargo でインストール"
+system = "パッケージマネージャーでインストール"
+other = "手動インストール"
+
+[install.explain]
+managed = "このインストールは Nico が管理しており、更新できます。"
+cargo = "これは cargo でインストールされています。`nico update` ではなく `cargo install nico-agents --force` で更新してください。"
+system = "これはパッケージマネージャーの管理下にあります。`nico update` ではなくパッケージマネージャーで更新してください。"
+other = "これは手動でインストールされています。"
+
+[install.err]
+no_exe = "実行中のバイナリパスを特定できません"
+no_parent = "バイナリの親ディレクトリが見つかりません"
+dir_not_writable = "{dir} に書き込めません。インストーラーで再インストールするか sudo をご使用ください"
+cannot_exec = "{path} を実行できません"
+version_exit = "`--version` が異常終了しました: {status}"
+version_mismatch = "新しいバイナリは `{got}` を返しました（期待値: {expected}）"
+cannot_backup = "{target} を {backup} にバックアップできません"
+cannot_replace = "{target} を置き換えられません（以前のバイナリは {backup} に残っています）"
+cannot_copy_back = "{backup} を書き戻せません"
+cannot_restore = "{target} を復元できません"
+
+[install.confirm]
+needs_tty = "更新の確認にはターミナルが必要です。無人実行の場合は --yes を付けてください"
+will_replace = "{path} を v{version} に置き換えます。"
+prompt = "今すぐこの更新をインストールしますか？"
+
+[update]
+spinner.checking = "GitHub で最新リリースを確認中"
+prerelease_warn = "{tag} はプレリリース版です。明示的に指定した場合のみインストールされます。"
+up_to_date = "Nico はすでに最新です（v{current}）。"
+newer_local = "現在の v{current} は公開中の v{published} より新しいため、ダウングレードしません。"
+current_label = "現在"
+from_line = "取得元: {url}（{size}）"
+available = "更新が利用可能です。`nico update` でインストールできます。"
+cancelled = "キャンセルしました。変更はありません。"
+spinner.downloading = "リリースをダウンロード中"
+untouched = "インストール済みのバージョンは変更されていません。"
+checksum_verified = "チェックサムを検証しました"
+new_binary_runs = "新しいバイナリの起動を確認しました"
+service_stopped = "サービスを停止しました"
+installed_to = "v{version} を {path} にインストールしました"
+service_restarted = "サービスを再起動し、安定稼働を確認しました"
+rolled_back = "v{current} にロールバックしました。"
+restored_running = "v{current} が再び稼働しています"
+check_logs_failed = "更新に失敗した理由は `nico logs` で確認できます。"
+restore_failed = "v{current} も復旧しませんでした: {error}"
+backup_location = "`nico logs` を確認してください。以前のバイナリは {backup} にあります"
+done_note = "以前のバイナリは {backup} に残されています。ワークスペース、認証情報、記憶はそのまま維持されます（v{version} は同じドキュメント形式に対応しています）。"
+done = "v{version} に更新しました。"
+
+[update.err]
+request_failed = "{url} へのリクエストが失敗しました"
+rate_limit = "GitHub がリクエストを拒否しました（HTTP 403、レート制限の可能性があります）。後ほど再試行してください"
+http = "{url} が HTTP {status} を返しました"
+too_large_len = "{url} のサイズ（{length} バイト）が上限（{limit} バイト）を超えています"
+read_failed = "{url} からの応答を読み取れません"
+too_large = "{url} の応答が {limit} バイトの上限を超えました"
+invalid_json = "GitHub が無効な JSON を返しました"
+prerelease_latest = "最新リリースはプレリリース版のため、自動インストールを行いません"
+archive_too_large = "アーカイブが上限（{mib} MiB）を超えています"
+invalid_gzip = "リリースアーカイブが有効な gzip 形式ではありません"
+archive_expands = "アーカイブの展開サイズが上限（{mib} MiB）を超えています"
+too_many_entries = "アーカイブ内のエントリ数が多すぎます"
+tar_size = "tar エントリのサイズが無効です"
+tar_truncated = "tar エントリが途中で切れています"
+unsafe_path = "アーカイブに安全でないパスが含まれています: {name}"
+binary_too_large = "アーカイブ内のバイナリが上限（{limit} バイト）を超えています"
+entry_type = "アーカイブに未対応のエントリ種別 `{kind}`（{name}）が含まれています"
+missing_member = "アーカイブに `{member}` が含まれていません"
+no_platform = "このプラットフォーム向けのリリースはありません"
+no_asset = "リリース {tag} に `{name}` がありません。公開済みアセット: {published}"
+no_checksums = "リリースに SHA256SUMS がありません"
+checksum_missing = "SHA256SUMS に {name} が記載されていません"
+checksum_mismatch = "チェックサムが一致しません（期待: {expected}、実際: {actual}）。インストールは中止されました"
+did_not_run = "ダウンロードしたバイナリを実行できませんでした: {error}"
+cannot_stop_service = "更新前にサービスを停止できません"
+did_not_stay_up = "新しいバージョンが安定稼働しませんでした: {error}"
+
+[uninstall]
+title = "Nico のアンインストール"
+intro_1 = "サービス、プログラム本体、互換リンクを削除します。"
+intro_2 = "設定、認証情報、ワークスペース、記憶はすべて残ります。"
+nothing_removed = "何も削除しませんでした。"
+no_systemd = "このプラットフォームには systemd サービスがありません。"
+removed_path = "{path} を削除しました"
+leaving_in_place = "ファイルはそのまま残します。"
+deleted_target = "{label} を削除しました: {path}"
+could_not_delete = "{path} を削除できませんでした: {error}"
+done_purge = "Nico とすべての記憶を削除しました。"
+done_keep = "Nico は削除されました。記憶はそのまま残っています。"
+reinstall_hint = "いつでも再インストールできます。再設定時は上記データがそのまま引き継がれます。"
+linger_untouched = "Linger 設定は変更していません（他のユーザーサービスが依存している可能性があります）。"
+
+[uninstall.row]
+configuration = "設定ファイル"
+credentials = "認証情報"
+workspace = "ワークスペース"
+runtime_state = "実行状態"
+
+[uninstall.purge]
+warning = "--purge により以下のディレクトリと中身がすべて削除されます:"
+
+[uninstall.err]
+not_dedicated = "{label}（{path}）は Nico 専用のディレクトリではないため削除できません。不要な場合は手動で削除してください。"
+needs_confirmation = "アンインストールには確認が必要です。非対話シェルでは --yes を付けてください"
+cannot_remove = "{path} を削除できません"
+not_managed = "{path} は Nico 管理下のディレクトリではありません"
+cannot_delete = "{path} を削除できません"
+
+[uninstall.confirm]
+purge = "プログラムと上記の Nico ディレクトリをすべて削除するには `delete` と入力してください"
+keep = "プログラムを削除するには `uninstall` と入力してください（データは残ります）"
+
+[agent.err]
+overlap = "実行状態ディレクトリとワークスペースは重複できません"
+invalid_message = "無効なメッセージです（{bytes} バイト、上限 {limit} バイト）"
+model_budget = "モデル呼び出し回数の上限（{limit} 回）に達したため、このターンは記録されませんでした"
+turn_budget = "このターンはリクエスト上限を超過しました（約 {cost} トークン、上限 {ceiling}）。記録されていませんので、新しいメッセージで続けてください"
+empty_response = "モデルから空の応答が返されました"
+tool_budget = "ツール呼び出し回数の上限（{limit} 回）に達したため、このターンは記録されませんでした"
+run_cancelled = "実行をキャンセルしました: ユーザーが会話中です"
+
+[agent.note]
+context_budget = "コンテキスト予算: {note}"
+context_trimmed = "コンテキスト: リクエスト上限内に収めるため、全 {total} 件のうち直近 {kept} 件を送信します。"
+
+[dream.note]
+warning = "夢: {warning}"
+backlog = "夢: 未処理の経験が残っているため、次回ここから続きを処理します。"
+
+[dream.reason]
+no_new = "整理する新しい経験はありません"
+no_new_warnings = "整理する新しい経験はありません（{warnings}）"
+user_active = "ユーザーが会話中です"
+
+[dream.plural.records]
+one = "{count} 件の記録"
+other = "{count} 件の記録"
+
+[dream.plural.sessions]
+one = "{count} 件の会話"
+other = "{count} 件の会話"
+
+[dream.plural.model_calls]
+one = "{count} 回のモデル呼び出し"
+other = "{count} 回のモデル呼び出し"
+
+[dream.plural.tool_calls]
+one = "{count} 回のツール呼び出し"
+other = "{count} 回のツール呼び出し"
+
+[dream.cli]
+completed = "「夢」{run_id} が完了しました（{sessions}から{records}を整理、{model_calls}、{tool_calls}）。"
+skipped = "「夢」をスキップしました: {reason}"
+cancelled = "「夢」がキャンセルされました: {reason}"
+failed = "「夢」が失敗しました: {reason}"
+
+[dream.sched]
+unreadable = "「夢」の状態を読み取れません（{error}）。後で再試行します。"
+completed = "「夢」が完了しました（{sessions}から{records}、{model_calls}、{tool_calls}）。"
+skipped = "「夢」をスキップしました: {reason}"
+yielded = "ユーザー会話を優先して「夢」を中断しました: {reason}"
+failed = "「夢」が失敗しました: {error}"
+
+[workspace]
+already_init = "ワークスペースはすでに初期化されています。"
+created = "作成済み: {items}"
+context_header = "{mode} コンテキスト: 約 {tokens} / {budget} トークン予算"
+dream_summary = "{state}（{interval} 秒ごと、アイドル {idle} 秒）"
+last_row = "前回成功 {success}   前回状態 {status}"
+next_due_immediately = "すぐに実行可能（未実行）"
+next_due_row = "次回予定     {when}"
+positions_row = "処理位置     {count}（現在 {now}）"
+sessions_summary = "{records}、{bytes} バイト"
+
+[workspace.row]
+workspace = "ワークスペース"
+sessions = "セッション"
+state = "状態"
+skills = "skills"
+dreaming = "夢"
+sessions_count = "セッション記録"
+
+[workspace.mode]
+awake = "覚醒"
+dreaming = "夢"
+
+[workspace.doc]
+ok = "正常"
+truncated = "切り詰め"
+omitted = "未読み込み"
+
+[workspace.skills_entries]
+one = "{count} 件"
+other = "{count} 件"
+
+[workspace.plural.records]
+one = "{count} 件の記録"
+other = "{count} 件の記録"
+
+[ilink.login]
+scan_prompt = "WeChat でスキャンしてください。この QR コードは他人に共有しないでください。"
+verify_code = "WeChat に表示された数字を入力してください: "
+saved = "WeChat 認証情報を専用領域に保存しました。"
+scanned = "スキャンを確認しました。WeChat 側で承認してください。"
+stopped = "QR ログインが中断されました（{status}）。必要に応じてやり直してください"
+timeout = "QR ログインがタイムアウトしました"
+
+[ilink.err]
+need_login = "先に nico auth ilink を実行してください"
+already_running = "別の WeChat レシーバーがすでに稼働中です"
+poll_auth = "{message}。nico auth ilink を実行してください"
+
+[ilink.quarantine]
+isolated = "未完了の WeChat メッセージを隔離保存しました。受信を継続します。"
+
+[ilink.poll]
+backoff = "WeChat ポーリングに失敗しました（{message}）。待機して再接続します。"
+
+[ilink.serve]
+started = "Nico WeChat レシーバーを起動しました（Ctrl-C または SIGTERM で停止します）。"
+
+[quarantine]
+empty = "隔離されたメッセージはありません。"
+removed = "隔離記録を削除しました。"
+requeued_process = "処理キューに戻しました。実行するにはレシーバーを起動または再起動してください。"
+requeued_send = "送信キューに戻しました。送信するにはレシーバーを起動または再起動してください。"
+
+[quarantine.err]
+missing_name = "隔離記録の名前が指定されていません"
+invalid_name = "隔離記録の名前が無効です（64 文字の 16 進数が必要です）"
+unknown = "指定された隔離記録が見つかりません"
+invalid = "隔離記録の形式が無効です"
+force_needed = "フェーズ {phase} ではすでにツール実行や返信送信が行われた可能性があります。`quarantine show` で確認し、重複実行を許容できる場合のみ --force-unsafe を付けて再実行してください"
+unretryable = "フェーズ {phase} は再試行できません"
+receiver_running = "再キューする前に実行中のレシーバーを停止してください"
+pending_exists = "別の保留中メッセージがあります。先にそちらを処理してください"
+
+[openai.err]
+device_auth = "OpenAI デバイス認証に失敗しました: HTTP {status}"
+auth_failed = "OpenAI 認証に失敗しました: HTTP {status}"
+token_exchange = "OpenAI トークン交換に失敗しました: HTTP {status}"
+token_fields = "OpenAI トークン応答に必要なフィールドがありません"
+timeout = "OpenAI デバイス認証がタイムアウトしました"
+need_login = "先に nico auth openai を実行してください"
+invalid_cred_file = "OpenAI 認証情報ファイルが無効です"
+reauth_required = "OpenAI の再ログインが必要です。nico auth openai を実行してください"
+refresh_in_flight = "OpenAI トークンの更新結果が不明です（ローテーション済みの可能性があります）。nico auth openai を実行してください"
+missing_refresh = "リフレッシュトークンがありません。nico auth openai を実行してください"
+refresh_network = "OpenAI トークン更新中のネットワーク障害により結果が不明です。nico auth openai を実行してください"
+refresh_rejected = "OpenAI トークン更新が拒否されました（HTTP {status}）。nico auth openai を実行してください"
+refresh_unreadable = "OpenAI トークン更新の応答を読み取れませんでした。nico auth openai を実行してください"
+refresh_missing_tokens = "OpenAI トークン更新の応答にトークンが含まれていません。nico auth openai を実行してください"
+persist_rotated = "更新後の OpenAI 認証情報を保存できませんでした。再認証してください"
+auth_after_refresh = "トークン更新後も OpenAI 認証に失敗しました。nico auth openai を実行してください"
+
+[openai.login]
+instructions = '''
+https://auth.openai.com/codex/device を開き、次のコードを入力してください: {code}
+このコードは他人に共有しないでください。
+'''
+saved = "OpenAI サブスクリプション認証情報を専用領域に保存しました。"
+
+[openai]
+refresh_ok = "OpenAI アクセストークンを更新しました。"
+
+[paths.err]
+no_home = "ホームディレクトリを特定できません（HOME が設定されていません）"
+relative_service_var = "サービスインストール時、{name} は絶対パスである必要があります（取得値: `{value}`）。相対パスでは別のディレクトリ基準で解決されてしまいます"
+
+[runtime.err]
+lock_open = "ワークスペースロックを開けません"
+lock_busy = "ワークスペースは別の Nico プロセスによりロックされています。しばらくして再試行してください"
+
+[session.err]
+invalid_name = "無効なセッション名です"
+in_use = "このセッションはすでに使用中です"
+
+[tools]
+legacy_allow_write = '''
+`allow_write = false` は Nico v0.4.0 の実行モデルと互換性がありません。
+v0.3.x では `allow_write = false` により読み取り専用モードを強制していましたが、v0.4.0 では OS アカウント権限で動作する汎用 `bash` ツールが追加されたため、読み取り専用を保証できなくなりました。
+確認なしに `bash` を有効化しないため、Nico は起動を中止します。
+v0.4.0 の権限モデルを承諾する場合は `nico config set allow_write true` を実行するか（または `allow_write = false` / `NICO_ALLOW_WRITE` を削除して）ください。読み取り専用が必要な場合は v0.3.1 をお使いください。
+'''
+
+[installer]
+usage = '''
+Nico Agents インストーラー
+
+使い方: install.sh [オプション]
+
+オプション:
+  --lang <code>      表示言語: en、zh-CN、zh-TW、ja
+  --version <tag>    指定したリリースをインストール（例: v0.4.2）
+  --no-setup         インストールのみ行い、初期設定を開始しない
+  --dir <path>       デフォルト以外のディレクトリにインストール
+  -h, --help         このヘルプを表示
+
+このインストーラーはビルド済みバイナリをダウンロードし、公開 SHA-256 を検証して
+配置します。配置先の優先順は --dir、既存 Nico の場所、root なら /usr/local/bin、
+一般ユーザーなら ~/.local/bin です。sudo やシェル設定の変更は行わず、設定や
+認証情報、記憶を上書きすることもありません。
+'''
+err_needs_value = "{flag} には値が必要です"
+err_unknown_option = "不明なオプションです: {opt}（--help を参照）"
+err_bad_lang = "未対応の言語 `{value}` です。対応: en, zh-CN, zh-TW, ja"
+tagline = "記憶力のよい小さなエージェント。"
+root_warn = "root で実行中: Nico の bash ツールは root 権限でコマンドを実行します。"
+root_hint = "OS レベルの分離が必要な場合は専用の非 root アカウントをご利用ください。"
+dir_requested = "指定パス"
+dir_existing = "既存の配置先"
+dir_default_root = "root の標準パス"
+dir_default = "標準パス"
+install_dir = "インストール先: {dir} {reason}"
+err_no_home = "HOME が設定されていません。--dir でインストール先を指定してください"
+err_missing_tool = "{tool} が必要ですが見つかりません"
+err_missing_checksum_tool = "ダウンロードの検証に sha256sum または shasum が必要です"
+err_unsupported_os = "未対応の OS です: {os}（Linux と macOS に対応しています）"
+err_unsupported_arch = "未対応の CPU アーキテクチャです: {arch}（x86_64 と aarch64 に対応しています）"
+platform = "プラットフォーム: {os} {arch}"
+err_resolve_version = "{api} から最新リリースを取得できません（ネットワーク、プロキシ、またはレート制限）。--version v0.4.2 のように指定してください。"
+prerelease_warn = "{version} はプレリリース版です。明示指定されたためインストールします。"
+release = "リリース: {version}"
+err_mktemp = "一時ディレクトリを作成できません"
+warn_legacy_reenable = "旧ユーザーサービスを再有効化できませんでした"
+prev_service_restarted = "以前のサービスを再び起動しました"
+warn_legacy_fallback = "システムサービスが起動しなかったため、以前のユーザーサービスを再開しました"
+warn_service_not_restarted = "サービスを再起動できませんでした。`nico status` と `nico logs` を確認してください"
+err_download_asset = "ダウンロード失敗: {url}（{version} に {target} 用のアセットがありませんか？）"
+downloaded = "{asset} をダウンロードしました"
+err_download_sums = "ダウンロード失敗: {url}（チェックサムファイルが見つかりません）"
+err_sums_missing = "SHA256SUMS に {asset} が記載されていません"
+err_checksum_mismatch = "{asset} のチェックサムが一致しません（期待: {expected}、実際: {actual}）。インストールは中止されました"
+checksum_verified = "チェックサムを検証しました"
+err_archive_unreadable = "ダウンロードしたアーカイブを読み取れません"
+err_unexpected_type = "アーカイブに予期しないエントリ種別が含まれています: {entry}"
+err_unsafe_path = "アーカイブに安全でないパスが含まれています: {member}"
+err_unexpected_entry = "アーカイブに予期しないファイルが含まれています: {member}"
+err_cannot_unpack = "{asset} を展開できません"
+err_missing_binary = "アーカイブに通常ファイル `{name}` が含まれていません"
+unpacked = "展開しました"
+err_mkdir = "{dir} を作成できません"
+err_not_writable = "{dir} に書き込めません（--dir で書き込み可能なディレクトリを指定してください）"
+err_cannot_write = "{dir} に書き込めません"
+err_candidate_no_run = "ダウンロードしたバイナリが動作しません。インストールを中止しました"
+err_version_mismatch = "ダウンロードしたバイナリは {got} を返しましたが、リリースは {expected} です。インストールを中止しました"
+stopping_service = "稼働中のサービスを停止中"
+err_cannot_stop_service = "nico.service を停止できません。手動で停止するか `nico update` をお使いください"
+stopping_legacy = "旧ユーザーサービスを停止中"
+err_cannot_stop_legacy = "旧ユーザーサービスを停止できません。`systemctl --user stop nico.service` で停止してください"
+warn_legacy_disable = "旧ユーザーサービスを無効化できませんでした。起動時に自動開始される可能性があります"
+warn_backup = "以前のバイナリのバックアップを残せませんでした"
+err_cannot_install = "{dir} にバイナリをインストールできません"
+warn_compat_create = "互換リンク {name} を作成できませんでした（コマンドは {bin} として利用できます）"
+warn_compat_refresh = "互換リンク {name} を更新できませんでした（コマンドは {bin} として利用できます）"
+warn_compat_untouched = "{path} は Nico ではないためそのまま残しました"
+err_restored = "インストールしたバイナリが動作しないため、以前のバージョン {prev} に復元しました"
+err_removed_broken = "インストールしたバイナリが動作しないため削除しました"
+upgraded = "{path} を {prev} → {new} にアップグレードしました"
+reinstalled = "{path} に {new} を再インストールしました"
+installed = "{new} を {path} にインストールしました"
+service_restarted = "サービスを再起動しました"
+warn_service_did_not_restart = "サービスが再起動しませんでした。`nico logs` または `nico status` を確認してください"
+warn_entry_exists = "{entry} はすでに存在し、このインストールではないためそのまま残しました"
+command_entry = "コマンド登録: {link}"
+warn_other_copy = "{path} に別の Nico が存在します（変更していません）"
+warn_shadowed = "現在の `{bin}` は今インストールしたものではなく {found} を指しています"
+run_new_with = "新しい方を実行するにはこちらを使ってください: {path}"
+warn_not_on_path = "`{bin}` がまだ PATH に通っていません（{dir} が含まれていません）"
+path_cannot_modify = "このスクリプトから現在のシェル環境は変更できません。次のコマンドを実行してください:"
+path_permanent = "恒久的に設定するには以下を実行してください（設定ファイルは自動変更していません）:"
+summary_installed = "Nico Agents v{version} のインストールが完了しました。"
+summary_binary = "バイナリ:  {path}"
+summary_get_started = "はじめ方:"
+no_terminal = "ターミナルがないため、セットアップをスキップしました。"
+lets_meet = "それでは、初期設定を始めましょう。"
+warn_lang_unsupported_old = "インストールしたバージョン（{version}）は言語オプションに未対応のため、--lang なしで続行します。"

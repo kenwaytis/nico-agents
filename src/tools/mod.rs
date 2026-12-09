@@ -36,16 +36,7 @@ pub fn check_execution_policy(allow_write: bool) -> Result<()> {
     if allow_write {
         return Ok(());
     }
-    bail!(
-        "`allow_write = false` is incompatible with Nico v0.4.0's execution model.\n\
-         In v0.3.x, `allow_write = false` enforced a read-only document agent; v0.4.0 adds \
-         general-purpose `bash` execution running with the deploying OS account's privileges, \
-         so `allow_write = false` can no longer guarantee read-only operation.\n\
-         Rather than silently enabling `bash`, Nico refuses to run.\n\
-         To confirm the v0.4.0 OS-account permission model, run `nico config set allow_write true` \
-         (or remove `allow_write = false` / unset `NICO_ALLOW_WRITE`). \
-         If you require a read-only document agent, stay on v0.3.1."
-    )
+    bail!("{}", crate::i18n::t("tools.legacy_allow_write"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

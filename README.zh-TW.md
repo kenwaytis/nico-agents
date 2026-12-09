@@ -1,0 +1,184 @@
+# Nico Agents
+
+[English](README.md) | [简体中文](README.zh-CN.md) | 繁體中文 | [日本語](README.ja.md)
+
+**一隻記性很好的小助手。**
+
+單一執行檔，一位長久陪伴你的個人助手。
+
+```text
+
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⡞⠕⣄⠀⠀⠀⠀⠀⠀⠀⠀⢀⡔⠝⣦⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡼⡂⠅⡚⣆⡤⠖⡋⠍⡓⠦⣄⡞⡂⠅⡺⡄⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡇⣿⡕⡊⠝⣆⠅⡂⠅⡂⢅⡞⠍⡒⣽⡇⡇⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣽⠋⢹⡆⠅⡚⡅⡂⠅⡂⡝⡂⠅⣾⠉⢻⣽⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⣗⡋⠅⡂⠅⡂⢵⡂⠅⣲⠅⡂⠅⡂⠍⡓⠿⡀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡜⡟⠟⡂⠅⣂⣅⣂⠭⡇⠅⡯⢅⣂⣅⡂⠅⡂⠅⡟⡄⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⢨⠅⡓⠏⡋⢍⡃⠅⡂⠅⡂⠅⡂⠅⡂⠅⣋⠍⡋⠗⡃⢭⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⡃⠅⡆⠅⡂⠁⠂⠅⡂⠀⠂⠅⠂⠀⡂⠅⠂⠁⡂⠅⡆⠅⡃⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢰⡃⣗⠁⠁⡂⠀⠀⠅⠀⠀⠀⠃⠀⠀⠀⠅⠀⠀⡂⠁⢑⡇⣳⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⣒⢽⠀⡇⠲⠚⠉⠉⠓⠆⠀⠀⠀⠖⠋⠉⠙⠲⠂⡇⢸⢕⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣷⢡⡶⠟⢛⡛⠻⣶⠀⠀⠠⣶⠞⢛⡳⢶⣤⢱⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣿⠀⠑⠢⠿⠷⠚⠁⠀⠀⠀⠈⠑⠿⠗⠋⠀⢸⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣺⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⡂⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⢱⡺⡅⣺⠵⡤⡄⠀⠀⠀⠀⠀⠁⠀⠀⠀⠀⠀⡤⡴⢽⡂⡽⣲⠁
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⡂⡇⡂⡇⣣⡀⠀⠀⠀⠙⠒⠓⠚⠁⠀⠀⠀⣠⡃⡇⡂⡇⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠘⡆⢧⡂⠇⡂⠕⣄⡀⠀⠀⠀⠀⠀⠀⠀⣀⡔⠅⡂⠇⣢⠇⡞⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠱⡍⡂⠅⡂⠅⡂⠍⡓⡖⡒⠖⡒⡖⡋⠅⡂⠅⡂⠅⡊⡵⠁⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠒⠅⢦⣥⠦⡥⣖⢇⡂⡅⣂⢗⡦⡥⢦⣥⠆⠕⠚⠁⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⠤⠒⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠑⠢⢄⡀⠀
+```
+
+Nico 是執行在你自己伺服器上的個人智慧助手。你透過微信與它對話，它將所有記憶以純文字檔案保存在單一工作區目錄中，並在你離開時自動整理與沉澱記憶。
+
+Rust 原生開發 · 單一執行檔 · 無資料庫 · 無需 Docker · 零遙測。
+靜態連結的輕量 Linux 執行檔，閒置記憶體佔用極低，閒置 CPU 接近於零。
+
+> 時刻待命，適時做夢整理記憶。
+
+## 安裝
+
+> 此單行指令用於安裝**已發行的正式版本**。若儲存庫尚未發行版本，安裝指令碼會提示並停止（參閱 [README.md](README.md#releasing)）。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kenwaytis/nico-agents/main/install.sh | bash
+```
+
+指令碼會自動偵測平台、下載對應發佈套件、驗證官方 SHA-256 校驗碼、原子安裝 `nico` 並啟動互動式設定精靈。無需 Rust 工具鏈、容器環境或 `sudo`。
+
+首次進行互動式安裝時，安裝程式會最先詢問介面語言（支援 `en`、`zh-CN`、`zh-TW`、`ja`，預設英語，絕不依作業系統語系自動切換），之後全程採用所選語言並交棒給 `nico setup`。
+
+安裝目錄依以下優先順序決定：
+
+| 情境 | 安裝目錄 |
+| --- | --- |
+| 指定了 `--dir` / `NICO_INSTALL_DIR` | 使用指定目錄 |
+| 偵測到既有安裝（透過 systemd 單元、`PATH`、`~/.local/bin`、`/usr/local/bin`） | 原地升級，不產生重複副本 |
+| 以 `root` 全新安裝（有效 UID 0） | `/usr/local/bin` |
+| 以一般使用者全新安裝 | `~/.local/bin` |
+
+安裝完成後，指令碼會確認 `nico` 是否可解析到新版執行檔。若尚未加入 `PATH`，會顯示絕對路徑、目前 shell 可執行的 `export PATH=...` 指令與設定檔建議，絕不自動改動你的 shell 設定檔。若 `root` 使用者的舊版安裝位於 `/root/.local/bin`，會於 `/usr/local/bin` 建立符號連結，不搬移原檔亦不更動服務的 `ExecStart`。
+
+```sh
+# 指定介面語言進行安裝
+curl -fsSL .../install.sh | bash -s -- --lang zh-TW
+
+# 僅安裝程式，不啟動設定精靈（適合自動化）
+curl -fsSL .../install.sh | bash -s -- --no-setup
+
+# 僅安裝並將介面語言寫入設定檔
+curl -fsSL .../install.sh | bash -s -- --lang zh-TW --no-setup
+
+# 安裝指定版本
+curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+
+# 安裝至自訂目錄
+curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
+```
+
+環境變數 `NICO_LANG` 亦可於安裝或執行時暫時覆寫語言，但在 `--no-setup` 模式下僅影響該次安裝輸出，不會寫入設定檔。既有安裝升級時會自動沿用 `config.toml` 原先設定的語言。
+
+支援平台：**Linux x86_64 與 aarch64**（靜態 musl 建置，主要驗證目標），以及供 CLI 與前景執行使用的 **macOS x86_64 / aarch64**。目前不支援 Windows。
+
+## 首次執行
+
+`nico setup` 以簡短對話引導你完成設定。若尚未指定或保存語言，會先提示選擇語言，隨後依序設定工作區、模型與憑證、通訊管道、做夢整理與背景服務；每步驟於驗證後立即原子寫入。
+
+按下 Ctrl-C 中斷不會損毀既有設定、憑證或工作區，重新執行會自動沿用已通過驗證的項目。於無終端機環境執行時，精靈會印出目前狀態與待補項目並以結束碼 `3` 結束，絕不阻塞。
+
+## 常用指令
+
+| 指令 | 說明 |
+| --- | --- |
+| `nico setup` | 互動式設定工作區、模型、通訊管道與服務 |
+| `nico status` | 檢視運行狀態、記憶體佔用、連線與做夢進度 |
+| `nico doctor` | 診斷安裝與設定；加入 `--network` 發送一次輕量測試請求 |
+| `nico config` | 檢視有效設定（另有 `path`、`edit`、`get`、`set`） |
+| `nico auth` | 管理憑證（`deepseek`、`openai`、`ilink`、`status`） |
+| `nico chat` | 於終端機與 Nico 對話（互動模式或單筆訊息） |
+| `nico serve` | 於前景啟動微信接收迴圈 |
+| `nico start` / `stop` / `restart` | 控制背景服務 |
+| `nico logs` | 檢視服務記錄（`--follow`、`--lines N`） |
+| `nico service` | 安裝、啟用、停用或移除服務（`install`、`enable`、`disable`、`uninstall`、`status`、`logs`） |
+| `nico update` | 更新至最新穩定版本（`--check`、`--version`、`--yes`） |
+| `nico uninstall` | 解除安裝程式並保留資料（`--purge` 一併清除資料） |
+| `nico dream` | 立即執行一次做夢記憶整理（`--force`） |
+| `nico workspace` | 檢視或初始化工作區 |
+| `nico quarantine` | 檢視結果未確認的隔離訊息 |
+
+所有指令均支援 `--help`；`--lang <code>`、`--no-color` 與 `--ascii` 為全域選項；`status` 與 `doctor` 提供 `--json` 機器可讀輸出。
+結束碼：`0` 成功、`1` 執行期錯誤、`2` 用法錯誤、`3` 尚需初始化設定。
+
+## 語言優先順序與邊界
+
+介面語言依以下優先順序解析：
+
+1. CLI 參數 `--lang <code>`（僅限目前行程）
+2. 環境變數 `NICO_LANG`（僅限目前行程）
+3. `config.toml` 中的 `language`（持久化設定）
+4. 預設英語 `en`（不依系統 Locale 自動決定）
+
+執行 `nico config set language <en|zh-CN|zh-TW|ja>` 變更設定後，確認訊息會立即以新語言顯示。即使設定檔不完整或損毀，`nico --help`、`config path` 與修復指令依然可正常操作。
+
+**明確邊界：** 介面語言僅涵蓋人類可讀的 CLI、安裝程式、狀態面板、錯誤與系統通知；絕不會更改或翻譯工作區文件（`AGENTS.md`、`SOUL.md`、`USER.md`、`MEMORY.md`、`DREAM.md`）、技能（Skills）、對話紀錄、模型回覆內容或 JSON 欄位與協定名稱。
+
+## 設定檔範例
+
+預設位於 `~/.config/nico-agents/config.toml`（或 `$XDG_CONFIG_HOME` / `NICO_CONFIG`），環境變數優先於設定檔。
+
+```toml
+language = "zh-TW"             # "en"、"zh-CN"、"zh-TW" 或 "ja"
+provider = "deepseek"          # 或 "openai"
+model = "deepseek-chat"
+reasoning_effort = "medium"    # 僅限 OpenAI 模型
+timeout_secs = 120
+
+home = "/home/you/.local/state/nico"                        # 執行期狀態目錄
+workspace = "/home/you/.local/share/nico-agents/workspace"   # 工作區文件目錄
+# sessions = "<workspace>/sessions"                          # 預設位置
+
+[context]
+core_token_budget = 6000
+document_bytes = 12288
+skills_index_bytes = 4000
+
+[dream]
+enabled = true
+interval_secs = 86400
+idle_secs = 300
+timeout_secs = 300
+max_model_calls = 16
+max_tool_calls = 80
+experience_bytes = 65536
+```
+
+`nico config set <key> <value>` 僅就地更新目標欄位，完整保留註解與未知欄位。
+
+## 檔案與目錄位置
+
+| 路徑 | 內容 | 權限 |
+| --- | --- | --- |
+| `~/.config/nico-agents/config.toml` | 設定檔（絕不存放機密金鑰） | 0644 |
+| `~/.local/share/nico-agents/workspace/` | 人格、記憶、知識、技能與 `sessions/` | 0700 |
+| `~/.local/share/nico-agents/credentials/` | 模型金鑰、OAuth 權杖、iLink 狀態與隔離區 | 0700 / 0600 |
+| `~/.local/state/nico/` | 做夢檢查點、執行紀錄、鎖定檔與狀態檔 | 0700 |
+
+## 設計特性與安全性
+
+- **Everything is Doc**：記憶、身份、技能與對話紀錄皆為開放的 Markdown 與 JSONL 檔案，無需執行程式即可檢視與備份。
+- **四項通用工具（v0.4.0）**：`bash`、`read`（純文字分頁與圖片多模態輸入）、`write`（原子建立新檔，不覆寫既有內容）與 `edit`（多處精確替換並保留換行、BOM 與權限）。
+- **明確的 OS 帳戶信任邊界**：工具以部署使用者權限執行；憑證獨立存放於工作區外，並自子行程環境變數中移除機密金鑰；每個 shell 指令皆於獨立行程群組中執行以便於逾時或取消時確實中止。
+- **系統服務與更新回復**：支援 root 系統單元與一般使用者 systemd 單元；`nico update` 內建 SHA-256 驗證、啟動檢查、原子切換及失敗自動還原至 `nico.prev`。
+
+## 開發與驗證
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+python3 scripts/sync-installer-i18n.py --check
+cargo test --all-targets
+cargo build --release
+sh scripts/test-install.sh
+```
+
+完整架構決策、測試與變更歷史請參閱 [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md) 與英文原版 [README.md](README.md)。

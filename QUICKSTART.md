@@ -10,16 +10,23 @@ Markdown.
 curl -fsSL https://raw.githubusercontent.com/kenwaytis/nico-agents/main/install.sh | bash
 ```
 
-The installer downloads the release for your platform, verifies its SHA-256,
-installs `nico` and then runs the interactive setup. No sudo, no Rust toolchain, no Docker. The directory is `/usr/local/bin` for root, `~/.local/bin` for other users, or the existing installation's directory when Nico is already installed (`--dir` overrides all). If `nico` is not found afterwards, the installer prints the absolute path and the `export PATH=...` line to use. Root and ordinary users run the same command; configuration and memory follow that user's HOME/XDG directories.
+The installer lets you choose an interface language first when run interactively (`en`, `zh-CN`, `zh-TW`, `ja`; English by default, never auto-detected from OS locale), downloads the release for your platform, verifies its SHA-256, installs `nico` and then runs the interactive setup. No sudo, no Rust toolchain, no Docker. The directory is `/usr/local/bin` for root, `~/.local/bin` for other users, or the existing installation's directory when Nico is already installed (`--dir` overrides all). If `nico` is not found afterwards, the installer prints the absolute path and the `export PATH=...` line to use. Root and ordinary users run the same command; configuration and memory follow that user's HOME/XDG directories.
 
 > **Security note (v0.4.0):** Nico includes a general-purpose `bash` tool that runs with the OS permissions of the deploying user. Running as `root` means Nico can execute commands with `root` privileges; use a dedicated non-root account if you want OS-level isolation.
 
-Install without the setup step, or a specific release:
+Install in a chosen language, without the setup step, or a specific release:
 
 ```sh
+curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.4.1
+curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+```
+
+Switch or inspect the interface language at any time (priority: `--lang` > `NICO_LANG` > `config.toml` > `en`):
+
+```sh
+nico config set language ja
+nico --lang zh-TW status
 ```
 
 ## After the first run

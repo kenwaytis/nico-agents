@@ -12,6 +12,7 @@
 //! integrity check, not a signature and not a statement about who published it.
 
 use crate::{
+    i18n::{t, tr},
     install,
     service::{self},
     ux::{Spinner, Ui},
@@ -151,25 +152,37 @@ async fn http_get(client: &reqwest::Client, url: &str, limit: usize) -> Result<V
         .header("user-agent", concat!("nico/", env!("CARGO_PKG_VERSION")))
         .send()
         .await
-        .with_context(|| format!("request to {url} failed"))?;
+        .with_context(|| tr("update.err.request_failed", &[("url", &url)]))?;
     let status = response.status();
     if !status.is_success() {
         if status.as_u16() == 403 {
-            bail!("GitHub refused the request (HTTP 403, probably rate limited); try again later");
+            bail!("{}", t("update.err.rate_limit"));
         }
-        bail!("{url} returned HTTP {status}");
+        bail!(
+            "{}",
+            tr("update.err.http", &[("url", &url), ("status", &status)])
+        );
     }
     if let Some(length) = response.content_length()
         && length as usize > limit
     {
-        bail!("{url} is {length} bytes, more than the {limit}-byte limit");
+        bail!(
+            "{}",
+            tr(
+                "update.err.too_large_len",
+                &[("url", &url), ("length", &length), ("limit", &limit)]
+            )
+        );
     }
     let bytes = response
         .bytes()
         .await
-        .with_context(|| format!("cannot read the response from {url}"))?;
+        .with_context(|| tr("update.err.read_failed", &[("url", &url)]))?;
     if bytes.len() > limit {
-        bail!("{url} returned more than {limit} bytes");
+        bail!(
+            "{}",
+            tr("update.err.too_large", &[("url", &url), ("limit", &limit)])
+        );
     }
     Ok(bytes.to_vec())
 }
@@ -178,12 +191,11 @@ async fn http_get(client: &reqwest::Client, url: &str, limit: usize) -> Result<V
 pub async fn latest(client: &reqwest::Client) -> Result<Release> {
     let url = format!("{}/releases/latest", api_url());
     let body = http_get(client, &url, 1024 * 1024).await?;
-    let value: Value = serde_json::from_slice(&body).context("GitHub returned invalid JSON")?;
+    let value: Value =
+        serde_json::from_slice(&body).with_context(|| t("update.err.invalid_json"))?;
     let release = parse_release(&value)?;
     if release.prerelease {
-        bail!(
-            "the latest release is marked as a pre-release; refusing to install it automatically"
-        );
+        bail!("{}", t("update.err.prerelease_latest"));
     }
     Ok(release)
 }
@@ -220,19 +232,25 @@ const MAX_TAR_BYTES: u64 = 192 * 1024 * 1024;
 pub fn extract_member(archive: &[u8], member: &str, limit: usize) -> Result<Vec<u8>> {
     if archive.len() > MAX_ARCHIVE_BYTES {
         bail!(
-            "archive is larger than the {} MiB limit",
-            MAX_ARCHIVE_BYTES / 1024 / 1024
+            "{}",
+            tr(
+                "update.err.archive_too_large",
+                &[("mib", &(MAX_ARCHIVE_BYTES / 1024 / 1024))]
+            )
         );
     }
     let mut decoder = GzDecoder::new(archive).take(MAX_TAR_BYTES + 1);
     let mut tar = Vec::new();
     decoder
         .read_to_end(&mut tar)
-        .context("the release archive is not valid gzip")?;
+        .with_context(|| t("update.err.invalid_gzip"))?;
     if tar.len() as u64 > MAX_TAR_BYTES {
         bail!(
-            "the release archive expands beyond {} MiB",
-            MAX_TAR_BYTES / 1024 / 1024
+            "{}",
+            tr(
+                "update.err.archive_expands",
+                &[("mib", &(MAX_TAR_BYTES / 1024 / 1024))]
+            )
         );
     }
     let mut offset = 0usize;
@@ -245,42 +263,48 @@ pub fn extract_member(archive: &[u8], member: &str, limit: usize) -> Result<Vec<
         }
         entries += 1;
         if entries > 64 {
-            bail!("the release archive has too many entries");
+            bail!("{}", t("update.err.too_many_entries"));
         }
         let name = tar_name(header)?;
         let normalized = name.trim_start_matches("./").to_owned();
-        let size = tar_octal(&header[124..136]).context("invalid tar entry size")?;
+        let size = tar_octal(&header[124..136]).with_context(|| t("update.err.tar_size"))?;
         let typeflag = header[156];
         let data_start = offset + 512;
         let data_end = data_start
             .checked_add(size)
             .filter(|end| *end <= tar.len())
-            .context("truncated tar entry")?;
+            .with_context(|| t("update.err.tar_truncated"))?;
         match typeflag {
             b'0' | b'\0' => {
                 if !safe_name(&name) {
-                    bail!("the release archive contains an unsafe path: {name}");
+                    bail!("{}", tr("update.err.unsafe_path", &[("name", &name)]));
                 }
                 if normalized == member {
                     if size > limit {
-                        bail!("the binary in the archive is larger than {limit} bytes");
+                        bail!(
+                            "{}",
+                            tr("update.err.binary_too_large", &[("limit", &limit)])
+                        );
                     }
                     found = Some(tar[data_start..data_end].to_vec());
                 }
             }
             b'5' => {
                 if !safe_name(&name) {
-                    bail!("the release archive contains an unsafe path: {name}");
+                    bail!("{}", tr("update.err.unsafe_path", &[("name", &name)]));
                 }
             }
             other => bail!(
-                "the release archive contains an unsupported entry type `{}` ({name})",
-                other as char
+                "{}",
+                tr(
+                    "update.err.entry_type",
+                    &[("kind", &(other as char)), ("name", &name)]
+                )
             ),
         }
         offset = data_end.div_ceil(512) * 512;
     }
-    found.with_context(|| format!("the release archive does not contain `{member}`"))
+    found.with_context(|| tr("update.err.missing_member", &[("member", &member)]))
 }
 
 fn tar_name(header: &[u8]) -> Result<String> {
@@ -354,7 +378,7 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
         .timeout(Duration::from_secs(120))
         .build()?;
 
-    let spinner = Spinner::start(ui, "asking GitHub for the latest release");
+    let spinner = Spinner::start(ui, &t("update.spinner.checking"));
     let release = match &options.version {
         Some(version) => fetch_tag(&client, version).await,
         None => latest(&client).await,
@@ -365,87 +389,91 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
     if release.prerelease {
         crate::ux::line(format!(
             "  {}",
-            ui.warn(&format!(
-                "{} is a pre-release version; it is installed only when you name it explicitly.",
-                release.tag
-            ))
+            ui.warn(&tr("update.prerelease_warn", &[("tag", &release.tag)]))
         ));
     }
     let ordering = compare(&release.version, current);
     if ordering == Ordering::Equal {
         crate::ux::line(format!(
             "  {}",
-            ui.ok(&format!("Nico is already up to date (v{current})."))
+            ui.ok(&tr("update.up_to_date", &[("current", &current)]))
         ));
         return Ok(0);
     }
     if ordering == Ordering::Less {
         crate::ux::line(format!(
             "  {}",
-            ui.ok(&format!(
-                "v{current} is newer than the published v{}; not downgrading.",
-                release.version
+            ui.ok(&tr(
+                "update.newer_local",
+                &[("current", &current), ("published", &release.version)]
             ))
         ));
         return Ok(0);
     }
-    let target = target().context("this platform has no published release")?;
+    let target = target().with_context(|| t("update.err.no_platform"))?;
     let name = asset_name(target);
     let asset = release.asset(&name).with_context(|| {
-        format!(
-            "release {} has no asset `{name}`; published assets: {}",
-            release.tag,
-            release
-                .assets
-                .iter()
-                .map(|asset| asset.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+        let published = release
+            .assets
+            .iter()
+            .map(|asset| asset.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        tr(
+            "update.err.no_asset",
+            &[
+                ("tag", &release.tag),
+                ("name", &name),
+                ("published", &published),
+            ],
         )
     })?;
     let checksums = release
         .asset("SHA256SUMS")
-        .context("the release has no SHA256SUMS asset")?;
+        .with_context(|| t("update.err.no_checksums"))?;
 
     crate::ux::line(format!(
         "  {} v{current} {} v{}",
-        ui.dim("current"),
+        ui.dim(&t("update.current_label")),
         ui.arrow(),
         ui.bold(&release.version)
     ));
+    let bytes_text = crate::status::bytes(asset.size);
     crate::ux::line(format!(
         "  {}",
-        ui.dim(&format!(
-            "from {} ({})",
-            asset.url,
-            crate::status::bytes(asset.size)
+        ui.dim(&tr(
+            "update.from_line",
+            &[("url", &asset.url), ("size", &bytes_text)]
         ))
     ));
     if options.check {
-        crate::ux::line(format!(
-            "  {}",
-            ui.ok("An update is available; run `nico update` to install it.")
-        ));
+        crate::ux::line(format!("  {}", ui.ok(&t("update.available"))));
         return Ok(0);
     }
     if !options.yes && !install::confirm_update(ui, &release.version, &binary)? {
-        crate::ux::line(format!("  {}", ui.dim("Cancelled; nothing changed.")));
+        crate::ux::line(format!("  {}", ui.dim(&t("update.cancelled"))));
         return Ok(1);
     }
 
     // --- download and verify ---------------------------------------------
-    let spinner = Spinner::start(ui, "downloading the release");
+    let spinner = Spinner::start(ui, &t("update.spinner.downloading"));
     let download = async {
         let manifest = http_get(&client, &checksums.url, 1024 * 1024).await?;
         let expected = parse_checksums(&String::from_utf8_lossy(&manifest))
             .into_iter()
             .find(|(candidate, _)| candidate == &name)
             .map(|(_, digest)| digest)
-            .with_context(|| format!("SHA256SUMS does not list {name}"))?;
+            .with_context(|| tr("update.err.checksum_missing", &[("name", &name)]))?;
         let archive = http_get(&client, &asset.url, MAX_ARCHIVE_BYTES).await?;
         let actual = sha256_hex(&archive);
         if actual != expected {
-            bail!("checksum mismatch: expected {expected}, got {actual}; nothing was installed");
+            bail!(
+                "{}",
+                tr(
+                    "update.err.checksum_mismatch",
+                    &[("expected", &expected), ("actual", &actual)]
+                )
+            );
         }
         extract_member(&archive, MEMBER, MAX_BINARY_BYTES)
     }
@@ -455,14 +483,11 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
         Ok(binary) => binary,
         Err(error) => {
             crate::ux::line(format!("  {}", ui.fail(&crate::setup::one_line(&error))));
-            crate::ux::line(format!(
-                "  {}",
-                ui.dim("The installed version was not touched.")
-            ));
+            crate::ux::line(format!("  {}", ui.dim(&t("update.untouched"))));
             return Ok(1);
         }
     };
-    crate::ux::line(format!("  {}", ui.ok("Checksum verified")));
+    crate::ux::line(format!("  {}", ui.ok(&t("update.checksum_verified"))));
 
     // --- stage and prove the new binary ----------------------------------
     let staged = install::stage(&binary, &new_binary)?;
@@ -471,15 +496,12 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
         let _ = std::fs::remove_file(&staged);
         crate::ux::line(format!(
             "  {}",
-            ui.fail(&format!("the downloaded binary did not run: {error}"))
+            ui.fail(&tr("update.err.did_not_run", &[("error", &error)]))
         ));
-        crate::ux::line(format!(
-            "  {}",
-            ui.dim("The installed version was not touched.")
-        ));
+        crate::ux::line(format!("  {}", ui.dim(&t("update.untouched"))));
         return Ok(1);
     }
-    crate::ux::line(format!("  {}", ui.ok("New binary runs")));
+    crate::ux::line(format!("  {}", ui.ok(&t("update.new_binary_runs"))));
 
     // --- stop, swap, restart ---------------------------------------------
     let managed = service::availability().is_supported() && service::status()?.is_some();
@@ -489,33 +511,32 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
     // `active` immediately, so a crash right after exec is otherwise invisible.
     // The baseline is read after stopping, which does not change it.
     if was_running {
-        service::stop().context("cannot stop the service before updating")?;
-        crate::ux::line(format!("  {}", ui.dim("Service stopped")));
+        service::stop().with_context(|| t("update.err.cannot_stop_service"))?;
+        crate::ux::line(format!("  {}", ui.dim(&t("update.service_stopped"))));
     }
     let backup = install::swap(&binary, &staged)?;
     crate::ux::line(format!(
         "  {}",
-        ui.ok(&format!(
-            "Installed v{} to {}",
-            release.version,
-            binary.display()
+        ui.ok(&tr(
+            "update.installed_to",
+            &[("version", &release.version), ("path", &binary.display())]
         ))
     ));
     if was_running {
         let started = service::start_and_verify();
         match started {
             Ok(()) => {
-                crate::ux::line(format!("  {}", ui.ok("Service restarted and stayed up")));
+                crate::ux::line(format!("  {}", ui.ok(&t("update.service_restarted"))));
             }
             Err(error) => {
                 crate::ux::line(format!(
                     "  {}",
-                    ui.fail(&format!("the new version did not stay up: {error}"))
+                    ui.fail(&tr("update.err.did_not_stay_up", &[("error", &error)]))
                 ));
                 install::restore(&binary, &backup)?;
                 crate::ux::line(format!(
                     "  {}",
-                    ui.warn(&format!("Rolled back to v{current}."))
+                    ui.warn(&tr("update.rolled_back", &[("current", &current)]))
                 ));
                 // Restoring the binary is only half the job: prove the old version
                 // runs again before telling the operator anything reassuring. The
@@ -525,24 +546,24 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
                     Ok(()) => {
                         crate::ux::line(format!(
                             "  {}",
-                            ui.ok(&format!("v{current} is running again"))
+                            ui.ok(&tr("update.restored_running", &[("current", &current)]))
                         ));
-                        crate::ux::line(format!(
-                            "  {}",
-                            ui.dim("Run `nico logs` to see why the update failed.")
-                        ));
+                        crate::ux::line(format!("  {}", ui.dim(&t("update.check_logs_failed"))));
                         Ok(1)
                     }
                     Err(error) => {
                         crate::ux::line(format!(
                             "  {}",
-                            ui.fail(&format!("v{current} did not come back either: {error}"))
+                            ui.fail(&tr(
+                                "update.restore_failed",
+                                &[("current", &current), ("error", &error)]
+                            ))
                         ));
                         crate::ux::line(format!(
                             "  {}",
-                            ui.warn(&format!(
-                                "Check `nico logs`. The previous binary is at {}",
-                                backup.display()
+                            ui.warn(&tr(
+                                "update.backup_location",
+                                &[("backup", &backup.display())]
                             ))
                         ));
                         Ok(1)
@@ -554,16 +575,14 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
     crate::ux::line("");
     crate::ux::line(format!(
         "  {}",
-        ui.dim(&format!(
-            "Previous binary kept at {}. Workspace, credentials and memory are untouched; \
-             v{} reads the same document formats.",
-            backup.display(),
-            release.version
+        ui.dim(&tr(
+            "update.done_note",
+            &[("backup", &backup.display()), ("version", &release.version)]
         ))
     ));
     crate::ux::line(format!(
         "  {}",
-        ui.brand(&format!("Updated to v{}.", release.version))
+        ui.brand(&tr("update.done", &[("version", &release.version)]))
     ));
     Ok(0)
 }
@@ -576,7 +595,8 @@ async fn fetch_tag(client: &reqwest::Client, version: &str) -> Result<Release> {
     };
     let url = format!("{}/releases/tags/{tag}", api_url());
     let body = http_get(client, &url, 1024 * 1024).await?;
-    let value: Value = serde_json::from_slice(&body).context("GitHub returned invalid JSON")?;
+    let value: Value =
+        serde_json::from_slice(&body).with_context(|| t("update.err.invalid_json"))?;
     parse_release(&value)
 }
 

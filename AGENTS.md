@@ -221,6 +221,7 @@ Each development step should leave the project in a coherent, working state.
 - Add tests for meaningful behavior and failure cases.
 - Run relevant checks before considering work complete.
 - Investigate failures rather than hiding or bypassing them.
+- **Internationalization rule**: Whenever adding or modifying user-visible text, maintain translations across all supported languages (`en`, `zh-CN`, `zh-TW`, `ja`) in `locales/*.toml` rather than hardcoding prose in Rust or shell code, run `python3 scripts/sync-installer-i18n.py` when `[installer]` messages change, and verify completeness, placeholder parity, plural pairs, and catalog sync (`cargo test --lib i18n` and `python3 scripts/sync-installer-i18n.py --check`). Never translate workspace documents, system prompts, agent replies, or machine-readable CLI/JSON interfaces.
 
 Use the standard Rust toolchain:
 

@@ -208,6 +208,47 @@ pub fn unicode_ok() -> bool {
     true
 }
 
+/// Terminal columns taken by `text`: East Asian wide and fullwidth characters
+/// count 2, combining marks and zero-width characters 0, the rest 1. Byte
+/// length and `chars().count()` are both wrong for CJK text. ANSI sequences
+/// must be stripped (or not yet applied) by the caller.
+pub fn display_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+/// Pads `text` on the right with ASCII spaces to reach at least `column` display columns.
+pub fn pad_right(text: &str, column: usize) -> String {
+    let pad = column.saturating_sub(display_width(text));
+    format!("{text}{}", " ".repeat(pad))
+}
+
+fn char_width(c: char) -> usize {
+    let cp = c as u32;
+    if c.is_control() {
+        return 0;
+    }
+    match cp {
+        0x0300..=0x036F | 0x200B..=0x200F | 0x2060 | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xFEFF => {
+            0
+        }
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF01..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
 /// The user-facing output channel: colour, width and decoration policy.
 #[derive(Clone, Debug)]
 pub struct Ui {
@@ -322,14 +363,15 @@ impl Ui {
 
     /// One `label   value` row, aligned to `column`.
     pub fn row(&self, label: &str, value: &str, column: usize) -> String {
-        let pad = column.saturating_sub(label.chars().count());
+        let pad = column.saturating_sub(display_width(label));
         format!("  {}{}  {value}", self.dim(label), " ".repeat(pad))
     }
 
     /// A horizontal rule that never exceeds the terminal width.
     pub fn rule(&self) -> String {
         let width = self.width.clamp(8, 64);
-        self.dim(&"─".repeat(width))
+        let ch = if self.unicode { "─" } else { "-" };
+        self.dim(&ch.repeat(width))
     }
 }
 
@@ -494,6 +536,24 @@ mod tests {
     fn rows_align() {
         let ui = Ui::plain();
         assert_eq!(ui.row("Service", "Running", 12), "  Service       Running");
+    }
+
+    #[test]
+    fn cjk_text_is_two_columns_per_character() {
+        assert_eq!(display_width("Nico"), 4);
+        assert_eq!(display_width("服务"), 4);
+        assert_eq!(display_width("サービス"), 8);
+        assert_eq!(display_width("繁體中文 ok"), 11);
+        assert_eq!(display_width("，"), 2);
+        assert_eq!(display_width("·"), 1);
+    }
+
+    #[test]
+    fn rows_align_by_display_width() {
+        let ui = Ui::plain();
+        let wide = ui.row("服务", "x", 8);
+        let narrow = ui.row("Service", "x", 8);
+        assert_eq!(display_width(&wide), display_width(&narrow));
     }
 
     #[test]

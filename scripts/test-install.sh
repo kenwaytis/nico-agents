@@ -25,6 +25,7 @@ if [ ! -x "$BIN" ]; then
     echo "build the binary first: cargo build --release" >&2
     exit 1
 fi
+VER="$("$BIN" --version | awk '{print $2}')"
 
 WORK="$(mktemp -d)"
 ORIG_PATH="$PATH"
@@ -162,8 +163,8 @@ chmod 755 "$WORK/bin/systemctl"
 
 TARGET="x86_64-unknown-linux-musl"
 make_uname Linux x86_64
-make_release v0.4.1 "$TARGET" "$BIN"
-make_api v0.4.1
+make_release "v$VER" "$TARGET" "$BIN"
+make_api "v$VER"
 
 echo "install.sh"
 echo ""
@@ -184,7 +185,7 @@ case "$OUT" in
     *) bad "checksum line missing" ;;
 esac
 case "$OUT" in
-    *"Installed 0.4.1"*) ok "install reported" ;;
+    *"Installed $VER"*) ok "install reported" ;;
     *) bad "install line missing: $OUT" ;;
 esac
 case "$OUT" in
@@ -216,7 +217,7 @@ case "$OUT" in
     *"Upgraded 0.2.0"*) ok "upgrade detected" ;;
     *) bad "upgrade not reported: $OUT" ;;
 esac
-"$WORK/install-b/nico" --version | grep -q "0.4.1" && ok "upgraded binary is the new one" || bad "binary was not replaced"
+"$WORK/install-b/nico" --version | grep -q "$VER" && ok "upgraded binary is the new one" || bad "binary was not replaced"
 if [ -x "$WORK/install-b/nico.prev" ]; then
     if "$WORK/install-b/nico.prev" --version | grep -q "0.2.0"; then
         ok "previous binary kept as nico.prev"
@@ -229,10 +230,10 @@ fi
 
 # --- 4. checksum mismatch --------------------------------------------------
 
-mkdir -p "$WORK/bad-release/v0.4.1"
-cp "$WORK/release/v0.4.1/"*.tar.gz "$WORK/bad-release/v0.4.1/"
+mkdir -p "$WORK/bad-release/v$VER"
+cp "$WORK/release/v$VER/"*.tar.gz "$WORK/bad-release/v$VER/"
 printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" \
-    "nico-agents-$TARGET.tar.gz" >"$WORK/bad-release/v0.4.1/SHA256SUMS"
+    "nico-agents-$TARGET.tar.gz" >"$WORK/bad-release/v$VER/SHA256SUMS"
 mkdir -p "$WORK/install-c"
 OUT="$(PATH="$WORK/bin:$ORIG_PATH" NICO_RELEASE_API="$(file_url "$WORK/api")" \
     NICO_RELEASE_DOWNLOAD="$(file_url "$WORK/bad-release")" HOME="$WORK/home" NO_COLOR=1 \
@@ -291,10 +292,10 @@ chmod 755 "$WORK/evil/stage/nico"
     cd "$WORK/evil/stage"
     tar -czf "$WORK/evil/nico-agents-$TARGET.tar.gz" nico evil.sh
 )
-mkdir -p "$WORK/evil-release/v0.4.1"
-cp "$WORK/evil/nico-agents-$TARGET.tar.gz" "$WORK/evil-release/v0.4.1/"
+mkdir -p "$WORK/evil-release/v$VER"
+cp "$WORK/evil/nico-agents-$TARGET.tar.gz" "$WORK/evil-release/v$VER/"
 (
-    cd "$WORK/evil-release/v0.4.1"
+    cd "$WORK/evil-release/v$VER"
     sha256sum -- *.tar.gz >SHA256SUMS 2>/dev/null ||
         sha256sum ./*.tar.gz | sed 's#\./##' >SHA256SUMS
 )
@@ -305,9 +306,9 @@ OUT="$(PATH="$WORK/bin:$ORIG_PATH" NICO_RELEASE_API="$(file_url "$WORK/api")" \
 
 # --- 9. --version selects a release ---------------------------------------
 
-OUT="$(install_run "$WORK/install-h" --version v0.4.1 2>&1)" && STATUS=0 || STATUS=$?
+OUT="$(install_run "$WORK/install-h" --version "v$VER" 2>&1)" && STATUS=0 || STATUS=$?
 case "$OUT" in
-    *"Release: v0.4.1"*) ok "--version selects the release" ;;
+    *"Release: v$VER"*) ok "--version selects the release" ;;
     *) bad "--version ignored: $OUT" ;;
 esac
 OUT="$(install_run "$WORK/install-h" --version 0.2.0 2>&1)" && STATUS=0 || STATUS=$?
@@ -370,10 +371,10 @@ chmod 755 "$WORK/mismatch/stage/nico"
     cd "$WORK/mismatch/stage"
     tar -czf "$WORK/mismatch/asset.tar.gz" nico
 )
-mkdir -p "$WORK/mismatch-release/v0.4.1"
-cp "$WORK/mismatch/asset.tar.gz" "$WORK/mismatch-release/v0.4.1/nico-agents-$TARGET.tar.gz"
+mkdir -p "$WORK/mismatch-release/v$VER"
+cp "$WORK/mismatch/asset.tar.gz" "$WORK/mismatch-release/v$VER/nico-agents-$TARGET.tar.gz"
 (
-    cd "$WORK/mismatch-release/v0.4.1"
+    cd "$WORK/mismatch-release/v$VER"
     sha256sum -- *.tar.gz >SHA256SUMS 2>/dev/null ||
         sha256sum ./*.tar.gz | sed 's#\./##' >SHA256SUMS
 )
@@ -384,7 +385,7 @@ OUT="$(PATH="$WORK/sbin:$WORK/bin:$ORIG_PATH" NICO_RELEASE_API="$(file_url "$WOR
     sh "$ROOT/install.sh" --dir "$WORK/install-k" --no-setup 2>&1)" && STATUS=0 || STATUS=$?
 [ "$STATUS" != "0" ] && ok "a binary reporting the wrong version is refused" || bad "version mismatch accepted"
 case "$OUT" in
-    *"but the release is 0.4.1"*) ok "version mismatch is explained" ;;
+    *"but the release is $VER"*) ok "version mismatch is explained" ;;
     *) bad "unexpected message: $OUT" ;;
 esac
 [ ! -e "$WORK/install-k/nico" ] && ok "nothing installed after the refusal" || bad "binary installed anyway"
@@ -439,7 +440,7 @@ for candidate in python3 python; do
     fi
 done
 if [ -n "$PYTHON" ]; then
-    mkdir -p "$WORK/link" "$WORK/link-release/v0.4.1" "$WORK/install-l"
+    mkdir -p "$WORK/link" "$WORK/link-release/v$VER" "$WORK/install-l"
     "$PYTHON" - "$WORK/link/asset.tar.gz" <<'PY'
 import sys, tarfile
 with tarfile.open(sys.argv[1], "w:gz") as tar:
@@ -448,9 +449,9 @@ with tarfile.open(sys.argv[1], "w:gz") as tar:
     info.linkname = "/etc/passwd"
     tar.addfile(info)
 PY
-    cp "$WORK/link/asset.tar.gz" "$WORK/link-release/v0.4.1/nico-agents-$TARGET.tar.gz"
+    cp "$WORK/link/asset.tar.gz" "$WORK/link-release/v$VER/nico-agents-$TARGET.tar.gz"
     (
-        cd "$WORK/link-release/v0.4.1"
+        cd "$WORK/link-release/v$VER"
         sha256sum -- *.tar.gz >SHA256SUMS 2>/dev/null ||
             sha256sum ./*.tar.gz | sed 's#\./##' >SHA256SUMS
     )
@@ -573,7 +574,7 @@ make_id 0
 RH="$WORK/root-c"
 make_old "$RH/.local/bin/nico" 0.3.1
 OUT="$(iso "$RH" -- --dir "$WORK/custom-c" 2>&1)" && STATUS=0 || STATUS=$?
-[ "$STATUS" = 0 ] && [ "$(version_of "$WORK/custom-c/nico")" = "0.4.1" ] && ok "--dir wins over an existing install" || bad "--dir not honoured: $OUT"
+[ "$STATUS" = 0 ] && [ "$(version_of "$WORK/custom-c/nico")" = "$VER" ] && ok "--dir wins over an existing install" || bad "--dir not honoured: $OUT"
 [ "$(version_of "$RH/.local/bin/nico")" = "0.3.1" ] && ok "the existing copy is untouched by an explicit --dir" || bad "existing copy was modified"
 OUT="$(iso "$RH" NICO_INSTALL_DIR="$WORK/custom-c2" -- 2>&1)" || true
 [ -x "$WORK/custom-c2/nico" ] && ok "NICO_INSTALL_DIR behaves like --dir" || bad "NICO_INSTALL_DIR ignored"
@@ -591,13 +592,13 @@ printf '{"s":1}\n' >"$RH/.local/state/nico/session.jsonl"
 BEFORE="$(fingerprint "$RH/.local/share"; fingerprint "$RH/.config"; fingerprint "$RH/.local/state")"
 OUT="$(iso "$RH" -- 2>&1)" && STATUS=0 || STATUS=$?
 [ "$STATUS" = 0 ] && ok "legacy root install upgrades without flags" || bad "legacy upgrade failed: $OUT"
-[ "$(version_of "$RH/.local/bin/nico")" = "0.4.1" ] && ok "the existing /root/.local/bin binary was upgraded in place" || bad "existing binary not upgraded"
+[ "$(version_of "$RH/.local/bin/nico")" = "$VER" ] && ok "the existing /root/.local/bin binary was upgraded in place" || bad "existing binary not upgraded"
 [ ! -e "$NICO_SYSTEM_BIN_DIR/nico" ] || [ -L "$NICO_SYSTEM_BIN_DIR/nico" ] && ok "no second copy in the system bin dir" || bad "duplicate regular file in system bin dir"
 [ "$(count_files "$RH" "$NICO_SYSTEM_BIN_DIR")" = "1" ] && ok "exactly one nico binary exists" || bad "more than one nico binary"
 [ -L "$NICO_SYSTEM_BIN_DIR/nico" ] && [ "$(readlink "$NICO_SYSTEM_BIN_DIR/nico")" = "$RH/.local/bin/nico" ] &&
     ok "root gets a /usr/local/bin symlink to the existing binary" || bad "symlink entry missing"
 [ -L "$NICO_SYSTEM_BIN_DIR/nico-agents" ] && ok "nico-agents entry symlinked too" || bad "nico-agents entry missing"
-[ "$(PATH="$DEBIAN_PATH" version_of nico)" = "0.4.1" ] && ok "bare nico works on the minimal root PATH after the install" || bad "nico still not found"
+[ "$(PATH="$DEBIAN_PATH" version_of nico)" = "$VER" ] && ok "bare nico works on the minimal root PATH after the install" || bad "nico still not found"
 case "$OUT" in
     *"Command entry"*) ok "the new command entry is reported" ;;
     *) bad "command entry not reported: $OUT" ;;
@@ -628,7 +629,7 @@ cp -p "$RH/.local/bin/nico.prev" "$RH/.local/bin/.nico.rollback" && mv -f "$RH/.
     ok "restoring nico.prev works through the unchanged symlink" || bad "rollback via symlink broke the entry"
 # Upgrade again from the rolled-back state; the link keeps resolving.
 OUT="$(iso "$RH" -- 2>&1)" || true
-[ "$(PATH="$DEBIAN_PATH" version_of nico)" = "0.4.1" ] && ok "upgrade after a rollback works through the symlink" || bad "upgrade after rollback failed"
+[ "$(PATH="$DEBIAN_PATH" version_of nico)" = "$VER" ] && ok "upgrade after a rollback works through the symlink" || bad "upgrade after rollback failed"
 rm -rf "$RH" "$NICO_SYSTEM_BIN_DIR"/*
 
 # 14g. custom directory found through the service unit; unit and account preserved.
@@ -652,7 +653,7 @@ EOF2
 chmod 755 "$WORK/sbin-g/systemctl"
 : >"$WORK/systemctl-g.log"
 OUT="$(ISO_PATH="$WORK/sbin-g:$DEBIAN_PATH" iso "$RH" -- 2>&1)" && STATUS=0 || STATUS=$?
-[ "$STATUS" = 0 ] && [ "$(version_of "$WORK/opt/nico-g/nico")" = "0.4.1" ] && ok "a custom install dir is found through the service unit" || bad "custom dir upgrade failed: $OUT"
+[ "$STATUS" = 0 ] && [ "$(version_of "$WORK/opt/nico-g/nico")" = "$VER" ] && ok "a custom install dir is found through the service unit" || bad "custom dir upgrade failed: $OUT"
 [ "$(sha256sum "$NICO_SYSTEM_UNIT_DIR/nico.service" | awk '{print $1}')" = "$UNIT_BEFORE" ] && ok "the systemd unit (ExecStart, account) is byte-identical" || bad "the unit file changed"
 grep -q "stop nico.service" "$WORK/systemctl-g.log" && grep -q "start nico.service" "$WORK/systemctl-g.log" &&
     ok "the system service was stopped and started again" || bad "service not cycled"
@@ -669,7 +670,7 @@ printf '#!/bin/sh\necho "foreign"\n' >"$RH/.local/bin/nico-agents"
 chmod 755 "$RH/.local/bin/nico-agents"
 FOREIGN="$(sha256sum "$NICO_SYSTEM_BIN_DIR/nico" | awk '{print $1}')"
 OUT="$(iso "$RH" -- 2>&1)" && STATUS=0 || STATUS=$?
-[ "$STATUS" = 0 ] && [ "$(version_of "$RH/.local/bin/nico")" = "0.4.1" ] && ok "install proceeds next to a foreign nico on PATH" || bad "install failed: $OUT"
+[ "$STATUS" = 0 ] && [ "$(version_of "$RH/.local/bin/nico")" = "$VER" ] && ok "install proceeds next to a foreign nico on PATH" || bad "install failed: $OUT"
 [ "$(sha256sum "$NICO_SYSTEM_BIN_DIR/nico" | awk '{print $1}')" = "$FOREIGN" ] && [ ! -L "$NICO_SYSTEM_BIN_DIR/nico" ] && ok "the foreign program was not overwritten" || bad "foreign program overwritten"
 case "$OUT" in
     *"currently runs"*"$NICO_SYSTEM_BIN_DIR/nico"*"$RH/.local/bin/nico"*) ok "the shadowing program is reported with the absolute path to the new one" ;;
@@ -680,17 +681,17 @@ rm -rf "$RH" "$NICO_SYSTEM_BIN_DIR"/*
 
 # 14i. failure after the swap restores the previous binary.
 FAILDIR="$WORK/fail-release"
-mkdir -p "$WORK/fail-stage" "$FAILDIR/v0.4.1"
-cat >"$WORK/fail-stage/nico" <<'EOF2'
+mkdir -p "$WORK/fail-stage" "$FAILDIR/v$VER"
+cat >"$WORK/fail-stage/nico" <<EOF2
 #!/bin/sh
-# Runs under its temporary name, but refuses to run once installed as `nico`.
-case "$0" in */nico) exit 1 ;; esac
-[ "$1" = "--version" ] && echo "nico 0.4.1"
+# Runs under its temporary name, but refuses to run once installed as \`nico\`.
+case "\$0" in */nico) exit 1 ;; esac
+[ "\$1" = "--version" ] && echo "nico $VER"
 exit 0
 EOF2
 chmod 755 "$WORK/fail-stage/nico"
-(cd "$WORK/fail-stage" && tar -czf "$FAILDIR/v0.4.1/nico-agents-$TARGET.tar.gz" nico)
-(cd "$FAILDIR/v0.4.1" && sha256sum -- *.tar.gz >SHA256SUMS)
+(cd "$WORK/fail-stage" && tar -czf "$FAILDIR/v$VER/nico-agents-$TARGET.tar.gz" nico)
+(cd "$FAILDIR/v$VER" && sha256sum -- *.tar.gz >SHA256SUMS)
 RH="$WORK/root-i"
 make_old "$RH/.local/bin/nico" 0.3.1
 OUT="$(iso "$RH" NICO_RELEASE_DOWNLOAD="$(file_url "$FAILDIR")" -- 2>&1)" && STATUS=0 || STATUS=$?
@@ -705,4 +706,5 @@ rm -f "$WORK/bin/id"
 
 echo ""
 echo "  $PASS passed, $FAIL failed"
-[ "$FAIL" = "0" ]
+[ "$FAIL" = "0" ] || exit 1
+sh "$ROOT/scripts/test-install-i18n.sh"

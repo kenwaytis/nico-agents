@@ -730,7 +730,7 @@ pub async fn execute(
     if let Some((activity, mark)) = cancel
         && activity.mark() != *mark
     {
-        bail!("run cancelled: the user is active");
+        return Err(crate::runtime::RunCancelled.into());
     }
 
     let shell = resolve_shell();
@@ -810,7 +810,7 @@ pub async fn execute(
             if let Some(t) = stderr_task {
                 t.abort();
             }
-            bail!("run cancelled: the user is active");
+            Err(crate::runtime::RunCancelled.into())
         }
         WaitOutcome::TimedOut => {
             guard.kill_now();
@@ -867,7 +867,7 @@ pub async fn execute(
 
             match drain {
                 PipeDrainOutcome::Cancelled => {
-                    bail!("run cancelled: the user is active");
+                    return Err(crate::runtime::RunCancelled.into());
                 }
                 PipeDrainOutcome::TimedOut => {
                     let text = acc

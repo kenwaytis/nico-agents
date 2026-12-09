@@ -1,0 +1,184 @@
+# Nico Agents
+
+[English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | 日本語
+
+**記憶力のよい小さなエージェント。**
+
+1 つのバイナリで動く、あなた専用の常駐パーソナルエージェント。
+
+```text
+
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⡞⠕⣄⠀⠀⠀⠀⠀⠀⠀⠀⢀⡔⠝⣦⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡼⡂⠅⡚⣆⡤⠖⡋⠍⡓⠦⣄⡞⡂⠅⡺⡄⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡇⣿⡕⡊⠝⣆⠅⡂⠅⡂⢅⡞⠍⡒⣽⡇⡇⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣽⠋⢹⡆⠅⡚⡅⡂⠅⡂⡝⡂⠅⣾⠉⢻⣽⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⣗⡋⠅⡂⠅⡂⢵⡂⠅⣲⠅⡂⠅⡂⠍⡓⠿⡀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡜⡟⠟⡂⠅⣂⣅⣂⠭⡇⠅⡯⢅⣂⣅⡂⠅⡂⠅⡟⡄⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⢨⠅⡓⠏⡋⢍⡃⠅⡂⠅⡂⠅⡂⠅⡂⠅⣋⠍⡋⠗⡃⢭⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⡃⠅⡆⠅⡂⠁⠂⠅⡂⠀⠂⠅⠂⠀⡂⠅⠂⠁⡂⠅⡆⠅⡃⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢰⡃⣗⠁⠁⡂⠀⠀⠅⠀⠀⠀⠃⠀⠀⠀⠅⠀⠀⡂⠁⢑⡇⣳⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⣒⢽⠀⡇⠲⠚⠉⠉⠓⠆⠀⠀⠀⠖⠋⠉⠙⠲⠂⡇⢸⢕⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣷⢡⡶⠟⢛⡛⠻⣶⠀⠀⠠⣶⠞⢛⡳⢶⣤⢱⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣿⠀⠑⠢⠿⠷⠚⠁⠀⠀⠀⠈⠑⠿⠗⠋⠀⢸⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣺⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⡂⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⢱⡺⡅⣺⠵⡤⡄⠀⠀⠀⠀⠀⠁⠀⠀⠀⠀⠀⡤⡴⢽⡂⡽⣲⠁
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⡂⡇⡂⡇⣣⡀⠀⠀⠀⠙⠒⠓⠚⠁⠀⠀⠀⣠⡃⡇⡂⡇⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠘⡆⢧⡂⠇⡂⠕⣄⡀⠀⠀⠀⠀⠀⠀⠀⣀⡔⠅⡂⠇⣢⠇⡞⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠱⡍⡂⠅⡂⠅⡂⠍⡓⡖⡒⠖⡒⡖⡋⠅⡂⠅⡂⠅⡊⡵⠁⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠒⠅⢦⣥⠦⡥⣖⢇⡂⡅⣂⢗⡦⡥⢦⣥⠆⠕⠚⠁⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⠤⠒⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠑⠢⢄⡀⠀
+```
+
+Nico はあなた自身のサーバーで動く小さなパーソナルエージェントです。WeChat で会話をし、覚えたことをすべて 1 つのディレクトリ内のファイルとして保管し、あなたが離れているあいだに記憶を自律的に整理します。
+
+Rust ネイティブ · 単一バイナリ · データベース不要 · Docker 不要 · テレメトリなし。
+静的リンクされた軽量 Linux バイナリで、待機時のメモリ使用量はごく小さく、CPU 消費もほぼゼロです。
+
+> いつもそばにいて、ときどき夢を見て記憶を整理する。
+
+## インストール
+
+> このワンライナーは**公開済みリリース**をインストールします。リリースがまだ存在しない場合、インストーラーはその旨を伝えて停止します（[README.md](README.md#releasing) を参照）。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kenwaytis/nico-agents/main/install.sh | bash
+```
+
+環境を自動判定し、対応アーカイブをダウンロードして公開 SHA-256 を検証したうえで `nico` を配置し、対話形式の初期設定ウィザードを起動します。Rust ツールチェインやコンテナランタイム、`sudo` は不要です。
+
+新規の対話インストールでは、最初に表示言語を選択できます（`en`、`zh-CN`、`zh-TW`、`ja`。デフォルトは英語で、OS のロケールによる自動切り替えは行いません）。選択後はその言語でインストールを進め、`nico setup` にも引き継がれます。
+
+インストール先の優先順位は次のとおりです。
+
+| 状況 | インストール先 |
+| --- | --- |
+| `--dir` / `NICO_INSTALL_DIR` を指定 | 指定されたディレクトリ |
+| 既存の Nico を検出（systemd ユニット、`PATH`、`~/.local/bin`、`/usr/local/bin`） | 既存と同じディレクトリを上書き更新 |
+| `root` ユーザーでの新規インストール（実効 UID 0） | `/usr/local/bin` |
+| 一般ユーザーでの新規インストール | `~/.local/bin` |
+
+インストール後、`nico` が新しく入れたバイナリを指しているか確認します。`PATH` に通っていない場合は、絶対パス・現在のシェル用の `export PATH=...` コマンド・設定ファイルへの追記例を表示します（シェル設定を自動で書き換えることはありません）。`root` の既存インストールが `/root/.local/bin` にある場合は、バイナリやサービスの `ExecStart` を動かさずに `/usr/local/bin/nico` へシンボリックリンクを作成します。
+
+```sh
+# 表示言語を指定してインストール
+curl -fsSL .../install.sh | bash -s -- --lang ja
+
+# 初期設定を起動せずインストールのみ実行（自動化向け）
+curl -fsSL .../install.sh | bash -s -- --no-setup
+
+# インストールのみ行い、言語設定を保存
+curl -fsSL .../install.sh | bash -s -- --lang ja --no-setup
+
+# バージョンを指定してインストール
+curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+
+# 指定ディレクトリへインストール
+curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
+```
+
+環境変数 `NICO_LANG` でも表示言語を上書きできますが、`--no-setup` 実行時は現在のインストール出力にのみ適用され、設定ファイルには保存されません。既存の環境をアップグレードする場合は、`config.toml` に保存されている言語がそのまま引き継がれます。
+
+対応プラットフォーム：**Linux x86_64 / aarch64**（静的 musl ビルド、主要検証環境）、および CLI・フォアグラウンド動作向けの **macOS x86_64 / aarch64**。Windows には対応していません。
+
+## 初回セットアップ
+
+`nico setup` は短い対話式のセットアップです。言語がまだ指定・保存されていない場合は最初に言語を選択し、続いてワークスペース、モデルと認証情報、WeChat/ターミナルチャネル、「夢」の整理設定、バックグラウンドサービスを設定します。各項目は検証後に即時かつ原子的に書き込まれます。
+
+途中で Ctrl-C により中断しても既存の設定・認証情報・ワークスペースは壊れません。再実行すると有効な項目は自動的に再利用されます。端末がない環境では現在の構成状況と不足項目を表示し、待機せず終了コード `3` で終了します。
+
+## コマンド一覧
+
+| コマンド | 内容 |
+| --- | --- |
+| `nico setup` | ワークスペース、モデル、チャネル、サービスの設定 |
+| `nico status` | 稼働状況、メモリ使用量、接続状態、「夢」の状態を表示 |
+| `nico doctor` | 環境と設定を診断（`--network` で軽量な接続テストを実行） |
+| `nico config` | 有効な設定の表示と変更（`path`、`edit`、`get`、`set`） |
+| `nico auth` | 認証情報の管理（`deepseek`、`openai`、`ilink`、`status`） |
+| `nico chat` | ターミナルで Nico と対話（対話モードまたは単発メッセージ） |
+| `nico serve` | WeChat 受信ループをフォアグラウンドで実行 |
+| `nico start` / `stop` / `restart` | バックグラウンドサービスの起動・停止・再起動 |
+| `nico logs` | サービスログを表示（`--follow`、`--lines N`） |
+| `nico service` | サービスのインストール・有効化・無効化・削除（`install`、`enable`、`disable`、`uninstall`、`status`、`logs`） |
+| `nico update` | 最新安定リリースへ更新（`--check`、`--version`、`--yes`） |
+| `nico uninstall` | プログラムを削除（データは保持、`--purge` で全削除） |
+| `nico dream` | 「夢」の記憶整理を今すぐ 1 回実行（`--force`） |
+| `nico workspace` | ワークスペースの表示と初期化 |
+| `nico quarantine` | 送信結果が不確かな隔離メッセージを確認 |
+
+すべてのコマンドが `--help` に対応しており、`--lang <code>`、`--no-color`、`--ascii` を共通オプションとして利用できます。`status` と `doctor` は `--json` による機械可読出力にも対応しています。
+終了コード：`0` 成功、`1` 実行時エラー、`2` 使い方エラー、`3` セットアップ必要。
+
+## 言語の優先順位と境界
+
+表示言語は次の優先順位で決まります。
+
+1. CLI オプション `--lang <code>`（このプロセスのみ有効）
+2. 環境変数 `NICO_LANG`（このプロセスのみ有効）
+3. `config.toml` の `language`（永続設定）
+4. デフォルトの英語 `en`（OS ロケールは参照しません）
+
+`nico config set language <en|zh-CN|zh-TW|ja>` で設定を保存すると、直後の確認メッセージから新しい言語で表示されます。設定ファイルが不完全または破損している場合でも、`nico --help`、`config path`、言語修正コマンドは利用可能です。
+
+**言語境界の原則：** 表示言語が切り替わるのは人間が読む CLI、インストーラー、状態表示、エラー、システム通知に限られます。ワークスペース内のドキュメント（`AGENTS.md`、`SOUL.md`、`USER.md`、`MEMORY.md`、`DREAM.md`）、スキル、会話履歴、モデルの応答言語、および JSON スキーマやプロトコル項目が勝手に翻訳・改変されることはありません。
+
+## 設定例
+
+`~/.config/nico-agents/config.toml`（または `$XDG_CONFIG_HOME` / `NICO_CONFIG`）に保存されます。環境変数による上書きが優先されます。
+
+```toml
+language = "ja"                # "en"、"zh-CN"、"zh-TW"、"ja"
+provider = "deepseek"          # または "openai"
+model = "deepseek-chat"
+reasoning_effort = "medium"    # OpenAI モデル専用
+timeout_secs = 120
+
+home = "/home/you/.local/state/nico"                        # 実行時状態ディレクトリ
+workspace = "/home/you/.local/share/nico-agents/workspace"   # ドキュメントディレクトリ
+# sessions = "<workspace>/sessions"                          # デフォルト
+
+[context]
+core_token_budget = 6000
+document_bytes = 12288
+skills_index_bytes = 4000
+
+[dream]
+enabled = true
+interval_secs = 86400
+idle_secs = 300
+timeout_secs = 300
+max_model_calls = 16
+max_tool_calls = 80
+experience_bytes = 65536
+```
+
+`nico config set <key> <value>` は該当行のみを更新し、ファイル内のコメントや未知のキーをそのまま保持します。
+
+## ファイル配置
+
+| パス | 内容 | 権限 |
+| --- | --- | --- |
+| `~/.config/nico-agents/config.toml` | 設定ファイル（秘密情報は含めません） | 0644 |
+| `~/.local/share/nico-agents/workspace/` | 人格、記憶、知識、スキル、`sessions/` | 0700 |
+| `~/.local/share/nico-agents/credentials/` | API キー、OAuth トークン、iLink 状態、隔離データ | 0700 / 0600 |
+| `~/.local/state/nico/` | 夢のチェックポイント、実行記録、ロック、稼働状態 | 0700 |
+
+## 主な特徴とセキュリティ
+
+- **Everything is Doc**：すべての記憶・設定・履歴をオープンな Markdown と JSONL で管理し、Nico を停止した状態でも直接閲覧・編集・バックアップできます。
+- **4 つの汎用ツール（v0.4.0）**：`bash`、`read`（テキストページングおよび画像入力）、`write`（既存ファイルを上書きしない原子的作成）、`edit`（複数箇所の厳密置換、改行コード・BOM・権限を保持）。
+- **OS アカウント単位の明示的な信頼境界**：ツールは実行ユーザーの OS 権限で動作し、認証情報はワークスペース外に分離して子シェルの環境変数から除去されます。各コマンドは独立したプロセスグループで実行し、タイムアウトやキャンセル時に確実に終了させます。
+- **systemd 連携と安全な更新**：Linux では root 用システムユニットと一般ユーザーユニットの双方に対応し、`nico update` は SHA-256 検証・起動テスト・原子的スワップ・失敗時の `nico.prev` への自動ロールバックを備えます。
+
+## 開発と検証
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+python3 scripts/sync-installer-i18n.py --check
+cargo test --all-targets
+cargo build --release
+sh scripts/test-install.sh
+```
+
+アーキテクチャ上の設計判断や変更履歴の詳細は [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md)、および英語版 [README.md](README.md) をご覧ください。

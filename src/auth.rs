@@ -1,3 +1,4 @@
+use crate::i18n::{Lang, t, tr};
 use anyhow::{Context, Result, bail};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -54,9 +55,9 @@ pub fn save(name: &str, value: &[u8]) -> Result<()> {
 }
 
 pub fn set_deepseek() -> Result<()> {
-    let key = rpassword::prompt_password("DeepSeek API key (input hidden): ")?;
+    let key = rpassword::prompt_password(t("auth.deepseek.prompt"))?;
     save_deepseek(&key)?;
-    eprintln!("DeepSeek credential saved in private XDG data directory.");
+    eprintln!("{}", t("auth.deepseek.saved"));
     Ok(())
 }
 
@@ -64,7 +65,7 @@ pub fn set_deepseek() -> Result<()> {
 pub fn save_deepseek(key: &str) -> Result<()> {
     let key = key.trim();
     if key.is_empty() || key.len() > 1024 || key.contains(['\n', '\r']) {
-        bail!("invalid key");
+        bail!("{}", t("auth.deepseek.invalid"));
     }
     write_private(&prepare()?, "deepseek.key", key.as_bytes())
 }
@@ -116,17 +117,25 @@ impl ModelCredential {
     }
     /// One line for `status`/`doctor`; never contains any part of the secret.
     pub fn describe(&self) -> String {
+        self.describe_in(crate::i18n::current())
+    }
+
+    /// English-only description for machine-stable `doctor --json` output.
+    pub fn describe_en(&self) -> String {
+        self.describe_in(Lang::En)
+    }
+
+    fn describe_in(&self, lang: Lang) -> String {
         match self {
-            Self::Missing => "Missing".to_owned(),
-            Self::Stored => "Stored · unverified".to_owned(),
-            Self::AccessToken { expires_in_secs } => {
-                format!(
-                    "Authenticated · access valid {}",
-                    human_secs(*expires_in_secs)
-                )
-            }
-            Self::RefreshOnUse => "Access token expired · refreshes on next use".to_owned(),
-            Self::Reauthorize => "Reauthorization required".to_owned(),
+            Self::Missing => crate::i18n::t_in(lang, "auth.cred.missing"),
+            Self::Stored => crate::i18n::t_in(lang, "auth.cred.stored"),
+            Self::AccessToken { expires_in_secs } => crate::i18n::tr_in(
+                lang,
+                "auth.cred.access_valid",
+                &[("duration", &human_secs(*expires_in_secs))],
+            ),
+            Self::RefreshOnUse => crate::i18n::t_in(lang, "auth.cred.refresh_on_use"),
+            Self::Reauthorize => crate::i18n::t_in(lang, "auth.cred.reauthorize"),
         }
     }
 }
@@ -223,15 +232,15 @@ pub fn deepseek() -> Result<String> {
         return Ok(key);
     }
     let dir = prepare()?;
-    let key = fs::read_to_string(dir.join("deepseek.key"))
-        .context("No DeepSeek key: run nico-agents auth deepseek or set DEEPSEEK_API_KEY")?;
+    let key =
+        fs::read_to_string(dir.join("deepseek.key")).with_context(|| t("auth.deepseek.missing"))?;
     if key.trim().is_empty() {
-        bail!("DeepSeek key is empty");
+        bail!("{}", t("auth.deepseek.empty"));
     }
     Ok(key.trim().to_owned())
 }
 pub fn ensure_separate(docs: &Path) -> Result<()> {
-    ensure_separate_labeled(docs, "document directory")
+    ensure_separate_labeled(docs, &t("auth.doc_dir_label"))
 }
 
 /// Rejects a directory that overlaps the private credential store.
@@ -239,7 +248,7 @@ pub fn ensure_separate_labeled(path: &Path, what: &str) -> Result<()> {
     let secret = prepare()?;
     let path = path.canonicalize()?;
     if secret.starts_with(&path) || path.starts_with(&secret) {
-        bail!("{what} must not overlap the credentials directory");
+        bail!("{}", tr("auth.overlap_err", &[("what", &what)]));
     }
     Ok(())
 }

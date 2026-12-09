@@ -1,5 +1,7 @@
 # Nico Agents
 
+English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
+
 **A little agent with a long memory.**
 
 One binary. One companion.
@@ -70,15 +72,23 @@ gets a `/usr/local/bin/nico` symlink to it; the binary and the service's
 left untouched.
 
 ```sh
-# install without the setup step (for automation)
+# install in a specific language (or without interactive setup)
+curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.4.1
+curl -fsSL .../install.sh | bash -s -- --version v0.4.2
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 ```
+
+In a new interactive install, the installer asks for the interface language first
+(`en`, `zh-CN`, `zh-TW`, or `ja`; default `en`, never auto-detected from OS locale)
+and passes that choice to `nico setup`. Passing `--lang` with `--no-setup`
+persists the language setting via `nico config set language`, while `NICO_LANG`
+only applies to the current process. Upgrades reuse the existing `config.toml`
+language without re-prompting.
 
 The installer never edits your shell configuration, never overwrites an existing
 configuration, credential or workspace, and stops a running service through
@@ -91,13 +101,23 @@ use. Windows is not a supported platform.
 
 ## First run
 
-`nico setup` is a short conversation. It asks six things, and every answer is
-written to the configuration as soon as it has been verified.
+`nico setup` is a short conversation. On a fresh configuration it asks for the
+interface language first (the installer's choice or an existing `language`
+setting is reused, so it is not asked twice), then six more things. Every answer
+is written to the configuration as soon as it has been verified.
 
 ```text
   NICO AGENTS
 
-  Welcome to Nico  v0.4.1
+  LANGUAGE
+  ❯ Choose your language
+
+    1. English (default)
+    2. 简体中文
+    3. 繁體中文
+    4. 日本語
+
+  Welcome to Nico  v0.4.2
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -186,7 +206,7 @@ Rules the wizard follows, so you can trust what it prints:
 | `nico workspace` | Show or initialize the workspace (compatibility) |
 | `nico quarantine` | Inspect messages whose outcome is unknown |
 
-Every command supports `--help`; `--no-color` and `--ascii` are global.
+Every command supports `--help`; `--lang <code>`, `--no-color`, and `--ascii` are global.
 Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
 
 ## Features
@@ -222,6 +242,7 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
 Environment variables override the file.
 
 ```toml
+language = "en"                # "en", "zh-CN", "zh-TW", or "ja"
 provider = "deepseek"          # or "openai"
 model = "deepseek-chat"
 reasoning_effort = "medium"    # OpenAI only
@@ -253,11 +274,17 @@ experience_bytes = 65536
 `nico config set <key> <value>` validates the value through the same code path
 the runtime uses and rewrites only that line, so comments and unknown keys stay
 where they are. `nico config` shows the effective values and resolved paths.
-Environment variables: `NICO_PROVIDER`, `NICO_MODEL`, `NICO_REASONING_EFFORT`,
+Environment variables: `NICO_LANG`, `NICO_PROVIDER`, `NICO_MODEL`, `NICO_REASONING_EFFORT`,
 `NICO_TIMEOUT_SECS`, `NICO_HOME`, `NICO_WORKSPACE`, `NICO_SESSIONS`,
 `NICO_ALLOW_WRITE`, `NICO_DEEPSEEK_BASE`, `NICO_OPENAI_BASE`,
 `NICO_OPENAI_AUTH_BASE`, `NICO_CONTEXT_*`, `NICO_DREAM_*`, `DEEPSEEK_API_KEY`,
 `DEEPSEEK_MODEL`.
+
+Interface language resolution priority: CLI `--lang <code>` > `NICO_LANG` >
+`language` in `config.toml` > `"en"` default (OS locale is never used).
+Changing the UI language never modifies workspace documents (`AGENTS.md`,
+`SOUL.md`, `USER.md`, `MEMORY.md`, `DREAM.md`), sessions, JSON schemas, or the
+agent's conversation language.
 
 Presentation can be forced with `NO_COLOR`, `NICO_COLOR=always|never`,
 `NICO_ASCII=1`, `NICO_ART=full|compact|ascii|none`, `NICO_WIDTH`.
@@ -442,7 +469,7 @@ startup rather than silently enabling `bash`, requiring explicit confirmation
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.4.1`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.4.2`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes
@@ -584,9 +611,10 @@ remaining acceptance step (`python scripts/soak.py`).
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
+python3 scripts/sync-installer-i18n.py --check
 cargo test --all-targets
 cargo build --release
-sh scripts/test-install.sh      # installer behaviour against a local release
+sh scripts/test-install.sh      # installer + i18n behaviour against a local release
 NICO_ACCEPTANCE=1 sh scripts/acceptance-systemd.sh <artifact-dir>
                                  # real systemd, root/user/migration (disposable VM)
 python scripts/brand/gen_art.py # regenerate the character art
@@ -601,8 +629,9 @@ character art is `assets/brand/` (generated, original, no external assets).
 
 ## Verification status
 
-See [reports/v0.3.0/acceptance.md](reports/v0.3.0/acceptance.md) for the exact
-list of what was executed, what was simulated, and what still needs a real
+See [reports/v0.3.0/acceptance.md](reports/v0.3.0/acceptance.md) and
+[reports/v0.4.2/i18n-acceptance.md](reports/v0.4.2/i18n-acceptance.md) for the
+exact list of what was executed, what was simulated, and what still needs a real
 credential or a real Linux host. In short:
 
 - Executed here: full test suite, installer scenarios, configuration editing,

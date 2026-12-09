@@ -7,7 +7,10 @@
 //! terminal the prompt returns an error instead of waiting, so an unattended
 //! run can never hang.
 
-use crate::ux::{Accent, Ui};
+use crate::{
+    i18n::{t, tr},
+    ux::{Accent, Ui},
+};
 use anyhow::{Context, Result, bail};
 use std::io::{self, IsTerminal, Write};
 
@@ -69,10 +72,7 @@ impl Terminal {
         if self.interactive {
             return Ok(());
         }
-        bail!(
-            "{what} needs an interactive terminal, and stdin/stdout are not a terminal.\n\
-             Run it from a terminal, or use the non-interactive flags (`nico --help`)."
-        )
+        bail!("{}", tr("prompt.require_tty", &[("what", &what)]))
     }
 
     /// A blank line, only when the output is decorated.
@@ -89,12 +89,12 @@ impl Terminal {
 
     /// Asks the operator to choose one of `choices`.
     pub fn select(&self, question: &str, choices: &[Choice<'_>], default: usize) -> Result<usize> {
-        self.require("this question")?;
+        self.require(&t("prompt.this_question"))?;
         if choices.is_empty() {
-            bail!("no choices to offer");
+            bail!("{}", t("prompt.no_choices"));
         }
         if default >= choices.len() {
-            bail!("invalid default choice");
+            bail!("{}", t("prompt.invalid_default"));
         }
         self.say("");
         self.say(format!(
@@ -105,7 +105,7 @@ impl Terminal {
         self.say("");
         for (index, choice) in choices.iter().enumerate() {
             let marker = if index == default {
-                self.ui.dim("(default)")
+                self.ui.dim(&t("prompt.default_marker"))
             } else {
                 String::new()
             };
@@ -128,7 +128,7 @@ impl Terminal {
             );
             let answer = match self.read(&prompt) {
                 Ok(answer) => answer,
-                Err(ReadFailure::Closed) => bail!("input ended before an answer was given"),
+                Err(ReadFailure::Closed) => bail!("{}", t("prompt.input_ended")),
                 Err(ReadFailure::Invalid(message)) => {
                     self.say(format!("  {}", self.ui.fail(&message)));
                     continue;
@@ -150,7 +150,7 @@ impl Terminal {
 
     /// A yes/no question. Enter accepts `default`.
     pub fn confirm(&self, question: &str, default: bool) -> Result<bool> {
-        self.require("this question")?;
+        self.require(&t("prompt.this_question"))?;
         self.say("");
         self.say(format!(
             "{} {}",
@@ -165,7 +165,7 @@ impl Terminal {
         loop {
             let answer = match self.read(&format!("  {hint} ")) {
                 Ok(answer) => answer,
-                Err(ReadFailure::Closed) => bail!("input ended before an answer was given"),
+                Err(ReadFailure::Closed) => bail!("{}", t("prompt.input_ended")),
                 Err(ReadFailure::Invalid(message)) => {
                     self.say(format!("  {}", self.ui.fail(&message)));
                     continue;
@@ -180,7 +180,7 @@ impl Terminal {
 
     /// A text answer, with an optional default shown in the prompt.
     pub fn text(&self, question: &str, default: Option<&str>) -> Result<String> {
-        self.require("this question")?;
+        self.require(&t("prompt.this_question"))?;
         self.say("");
         self.say(format!(
             "{} {}",
@@ -190,14 +190,11 @@ impl Terminal {
         if let Some(default) = default {
             self.say(format!("  {}", self.ui.dim(default)));
         }
-        let prompt = match default {
-            Some(_) => "  > ".to_owned(),
-            None => "  > ".to_owned(),
-        };
+        let prompt = "  > ".to_owned();
         loop {
             let answer = match self.read(&prompt) {
                 Ok(answer) => answer,
-                Err(ReadFailure::Closed) => bail!("input ended before an answer was given"),
+                Err(ReadFailure::Closed) => bail!("{}", t("prompt.input_ended")),
                 Err(ReadFailure::Invalid(message)) => {
                     self.say(format!("  {}", self.ui.fail(&message)));
                     continue;
@@ -208,7 +205,7 @@ impl Terminal {
                 if let Some(default) = default {
                     return Ok(default.to_owned());
                 }
-                self.say(format!("  {}", self.ui.fail("an answer is required")));
+                self.say(format!("  {}", self.ui.fail(&t("prompt.answer_required"))));
                 continue;
             }
             return Ok(answer.to_owned());
@@ -217,17 +214,17 @@ impl Terminal {
 
     /// Reads a secret without echoing it.
     pub fn secret(&self, question: &str) -> Result<String> {
-        self.require("this question")?;
+        self.require(&t("prompt.this_question"))?;
         self.say("");
         self.say(format!(
             "{} {}",
             self.ui.accent(Accent::Pink, self.ui.symbol("prompt")),
             self.ui.bold(question)
         ));
-        self.say(format!("  {}", self.ui.dim("input is hidden")));
+        self.say(format!("  {}", self.ui.dim(&t("prompt.input_hidden"))));
         let mut stdout = io::stdout();
         let _ = stdout.flush();
-        let value = rpassword::read_password().context("cannot read the hidden input")?;
+        let value = rpassword::read_password().with_context(|| t("prompt.hidden_read_failed"))?;
         Ok(value.trim().to_owned())
     }
 
@@ -248,7 +245,10 @@ impl Terminal {
         match read {
             Ok(0) => Err(ReadFailure::Closed),
             Ok(_) => Ok(buffer.trim_end_matches(['\r', '\n']).to_owned()),
-            Err(error) => Err(ReadFailure::Invalid(format!("cannot read input: {error}"))),
+            Err(error) => Err(ReadFailure::Invalid(tr(
+                "prompt.cannot_read",
+                &[("error", &error)],
+            ))),
         }
     }
 }
@@ -263,7 +263,7 @@ pub fn parse_choice(input: &str, labels: &[&str], default: usize) -> Result<usiz
         if (1..=labels.len()).contains(&number) {
             return Ok(number - 1);
         }
-        return Err(format!("choose a number between 1 and {}", labels.len()));
+        return Err(tr("prompt.choice_range", &[("max", &labels.len())]));
     }
     let lower = answer.to_lowercase();
     let matches: Vec<usize> = labels
@@ -274,10 +274,8 @@ pub fn parse_choice(input: &str, labels: &[&str], default: usize) -> Result<usiz
         .collect();
     match matches.as_slice() {
         [single] => Ok(*single),
-        [] => Err(format!("`{answer}` does not match any choice")),
-        _ => Err(format!(
-            "`{answer}` matches more than one choice; enter a number"
-        )),
+        [] => Err(tr("prompt.choice_no_match", &[("input", &answer)])),
+        _ => Err(tr("prompt.choice_ambiguous", &[("input", &answer)])),
     }
 }
 
@@ -287,7 +285,7 @@ pub fn parse_confirm(input: &str, default: bool) -> Result<bool, String> {
         "" => Ok(default),
         "y" | "yes" | "1" | "true" | "on" => Ok(true),
         "n" | "no" | "0" | "false" | "off" => Ok(false),
-        other => Err(format!("answer y or n, not `{other}`")),
+        other => Err(tr("prompt.confirm_invalid", &[("input", &other)])),
     }
 }
 

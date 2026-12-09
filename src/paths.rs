@@ -9,6 +9,7 @@
 //! only the base for those defaults. Windows is not a supported service target,
 //! but the binary still runs there for development.
 
+use crate::i18n::{t, tr};
 use anyhow::{Context, Result, bail};
 use std::{
     env,
@@ -21,7 +22,7 @@ pub fn home() -> Result<PathBuf> {
         .or_else(|| env::var_os("USERPROFILE"))
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .context("cannot determine the home directory (HOME is not set)")
+        .with_context(|| t("paths.err.no_home"))
 }
 
 fn xdg(name: &str, fallback: &str) -> Result<PathBuf> {
@@ -130,8 +131,11 @@ fn service_environment_from(
                 continue;
             }
             bail!(
-                "{name} must be an absolute path when installing a service (got `{value}`); \
-                 the service would otherwise resolve it against a different directory than this shell"
+                "{}",
+                tr(
+                    "paths.err.relative_service_var",
+                    &[("name", name), ("value", &value)]
+                )
             );
         }
         vars.push((name.to_string(), value));
@@ -174,7 +178,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .with_context(|| tr("common.err.cannot_create", &[("path", &dir.display())]))?;
     let temp = dir.join(format!(
         ".{}.{}.tmp",
         path.file_name()

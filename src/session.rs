@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use anyhow::{Context, Result, bail};
 use fs2::FileExt;
 use serde_json::Value;
@@ -22,7 +23,7 @@ pub fn validate_name(id: &str) -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        bail!("invalid session name");
+        bail!("{}", t("session.err.invalid_name"));
     }
     Ok(())
 }
@@ -69,7 +70,7 @@ impl Session {
         lock_options.mode(0o600);
         let lock = lock_options.open(root.join(format!("{id}.lock")))?;
         lock.try_lock_exclusive()
-            .context("session is already in use")?;
+            .with_context(|| t("session.err.in_use"))?;
         Ok(Self(root.join(format!("{id}.jsonl")), lock))
     }
     pub fn path(&self) -> &Path {

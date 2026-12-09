@@ -1,3 +1,4 @@
+use crate::i18n::{t, tr};
 use anyhow::{Context, Result, bail};
 use std::{env, path::PathBuf};
 
@@ -60,6 +61,11 @@ impl Default for DreamConfig {
 }
 
 pub struct Config {
+    /// Interface language persisted in the file. The environment never
+    /// overrides this field: `NICO_LANG`/`--lang` choose the *effective*
+    /// language (see `i18n::resolve`), so an invalid stored value is always
+    /// reported instead of being masked.
+    pub language: crate::i18n::Lang,
     pub provider: String,
     pub model: String,
     pub effort: String,
@@ -82,9 +88,9 @@ pub struct Config {
 
 pub fn endpoint(value: Option<String>, default: &str) -> Result<String> {
     let value = value.unwrap_or_else(|| default.to_owned());
-    let url = reqwest::Url::parse(&value).context("invalid endpoint URL")?;
+    let url = reqwest::Url::parse(&value).with_context(|| t("config.err.endpoint_parse"))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        bail!("endpoint must be an absolute http(s) URL");
+        bail!("{}", t("config.err.endpoint_url"));
     }
     Ok(value.trim_end_matches('/').to_owned())
 }
@@ -111,19 +117,16 @@ impl<'a> Reader<'a> {
     }
     fn integer(&self, env_name: &str, field: &str) -> Result<Option<i64>> {
         if let Ok(value) = env::var(env_name) {
-            return Ok(Some(
-                value
-                    .trim()
-                    .parse()
-                    .with_context(|| format!("{env_name} must be an integer"))?,
-            ));
+            return Ok(Some(value.trim().parse().with_context(|| {
+                tr("config.err.env_int", &[("name", &env_name)])
+            })?));
         }
         match self.table.and_then(|t| t.get(field)) {
             None => Ok(None),
             Some(value) => value
                 .as_integer()
                 .map(Some)
-                .with_context(|| format!("configuration value `{field}` must be an integer")),
+                .with_context(|| tr("config.err.field_int", &[("field", &field)])),
         }
     }
     fn boolean(&self, env_name: &str, field: &str) -> Result<Option<bool>> {
@@ -131,7 +134,13 @@ impl<'a> Reader<'a> {
             return match value.trim() {
                 "1" | "true" | "yes" | "on" => Ok(Some(true)),
                 "0" | "false" | "no" | "off" => Ok(Some(false)),
-                other => bail!("{env_name} must be one of 1/0/true/false, got `{other}`"),
+                other => bail!(
+                    "{}",
+                    tr(
+                        "config.err.env_bool",
+                        &[("name", &env_name), ("value", &other)]
+                    )
+                ),
             };
         }
         match self.table.and_then(|t| t.get(field)) {
@@ -139,21 +148,43 @@ impl<'a> Reader<'a> {
             Some(value) => value
                 .as_bool()
                 .map(Some)
-                .with_context(|| format!("configuration value `{field}` must be a boolean")),
+                .with_context(|| tr("config.err.field_bool", &[("field", &field)])),
         }
     }
 }
 
 fn bounded_u64(name: &str, value: u64, min: u64, max: u64) -> Result<u64> {
     if !(min..=max).contains(&value) {
-        bail!("{name} must be {min}..{max}, got {value}");
+        bail!(
+            "{}",
+            tr(
+                "config.err.range",
+                &[
+                    ("name", &name),
+                    ("min", &min),
+                    ("max", &max),
+                    ("value", &value)
+                ]
+            )
+        );
     }
     Ok(value)
 }
 
 fn bounded_usize(name: &str, value: usize, min: usize, max: usize) -> Result<usize> {
     if !(min..=max).contains(&value) {
-        bail!("{name} must be {min}..{max}, got {value}");
+        bail!(
+            "{}",
+            tr(
+                "config.err.range",
+                &[
+                    ("name", &name),
+                    ("min", &min),
+                    ("max", &max),
+                    ("value", &value)
+                ]
+            )
+        );
     }
     Ok(value)
 }
@@ -182,15 +213,27 @@ impl Config {
             toml::Value::Table(Default::default())
         } else {
             text.parse::<toml::Value>()
-                .with_context(|| format!("invalid Nico config: {}", path.display()))?
+                .with_context(|| tr("config.err.invalid_toml", &[("path", &path.display())]))?
         };
         let path = path.to_path_buf();
         let top = Reader::new(Some(&data));
+        let language = match data.get("language") {
+            None => crate::i18n::Lang::En,
+            Some(value) => value
+                .as_str()
+                .and_then(crate::i18n::Lang::parse)
+                .with_context(|| {
+                    tr(
+                        "config.err.language_value",
+                        &[("supported", &crate::i18n::supported())],
+                    )
+                })?,
+        };
         let provider = top
             .text("NICO_PROVIDER", "provider")
             .unwrap_or_else(|| "deepseek".into());
         if !matches!(provider.as_str(), "deepseek" | "openai") {
-            bail!("provider must be deepseek or openai");
+            bail!("{}", t("config.err.provider"));
         }
         let model = top
             .text("NICO_MODEL", "model")
@@ -203,7 +246,7 @@ impl Config {
                     None
                 }
             })
-            .context("OpenAI requires a model (config `model` or NICO_MODEL)")?;
+            .with_context(|| t("config.err.openai_model"))?;
         let effort = top
             .text("NICO_REASONING_EFFORT", "reasoning_effort")
             .unwrap_or_else(|| "medium".into());
@@ -272,7 +315,7 @@ impl Config {
         if let Some(value) = &provider_override
             && !matches!(value.as_str(), "deepseek" | "openai")
         {
-            bail!("dream.provider must be deepseek or openai");
+            bail!("{}", t("config.err.dream_provider"));
         }
         let dream = DreamConfig {
             enabled: dream
@@ -326,6 +369,7 @@ impl Config {
             },
         };
         Ok(Self {
+            language,
             provider,
             model,
             effort,

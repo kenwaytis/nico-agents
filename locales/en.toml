@@ -1,0 +1,1164 @@
+[help]
+main = '''
+nico — a little agent with a long memory
+
+Usage: nico <command> [options]
+
+Commands:
+  setup                 Configure Nico: workspace, model, channel, service
+  status                Show whether Nico is running and what it is doing
+  doctor                Check the installation and configuration
+  config                Show the configuration (also: path, edit, get, set)
+  auth                  Manage credentials (deepseek, openai, ilink, status)
+  chat                  Talk to Nico in the terminal
+  serve                 Run the WeChat receiver in the foreground
+  start|stop|restart    Control the background service
+  logs                  Show the service log (--follow, --lines N)
+  service               Install, enable, disable or remove the service
+  update                Update to the latest release (--check, --yes)
+  uninstall             Remove the program, keeping your data (--purge)
+  dream                 Run one Dreaming pass now (--force)
+  workspace             Show or initialize the workspace (compatibility)
+  quarantine            Inspect messages with an uncertain outcome
+
+Global options:
+  -h, --help            Show this help (also `nico <command> --help`)
+  -V, --version         Show the version
+      --lang <code>     Interface language: en, zh-CN, zh-TW, ja
+      --no-color        Never colour the output
+      --ascii           Plain ASCII output (no Unicode art)
+      --json            Machine-readable output (status, doctor)
+
+Docs and issues: https://github.com/kenwaytis/nico-agents
+
+'''
+setup = '''
+nico setup — configure Nico for the first time
+
+Steps: language, workspace, model provider and credentials, WeChat or terminal,
+Dreaming, background service, review.
+
+Options:
+  --workspace <dir>   use this workspace
+  --provider <name>   deepseek or openai
+  --model <name>      model name
+  --terminal-only     do not configure WeChat
+  --no-service        configure but do not install the service
+  --no-dream          leave Dreaming disabled
+  -h, --help          show this help
+
+Without a terminal, setup prints what is configured and exits ({code}).
+Ctrl-C is safe: everything already written is kept.
+
+'''
+status = '''
+nico status — what Nico is doing
+
+Sources: systemd for the service, the runtime record for the receive
+loop, the credential store for authentication, the Dreaming checkpoint
+and run lock for Dreaming.
+
+Exit codes: 0 running, 1 attention needed, 2 not installed.
+
+'''
+doctor = '''
+nico doctor — check the installation
+
+Options:
+  --network   also send one small model request (uses quota)
+  --json      machine-readable output
+
+Exit codes: 0 healthy, 1 problems found, 2 unusable configuration.
+
+'''
+config = '''
+nico config — show and change the configuration
+
+nico config                     show effective values and paths
+nico config path                print the configuration file path
+nico config edit                open it in $EDITOR
+nico config get <key>           print one effective value
+nico config set <key> <value>   validate and save one value
+
+Edits rewrite only the affected key; comments and unknown keys stay.
+Keys: language, provider, model, reasoning_effort, timeout_secs, home, workspace,
+sessions, allow_write, deepseek_base, openai_base, openai_auth_base,
+context.*, dream.* (see `nico config` for the full list).
+
+'''
+auth = '''
+nico auth — manage credentials
+
+nico auth deepseek   store a DeepSeek API key (hidden input)
+nico auth openai     sign in to a ChatGPT subscription (device code)
+nico auth ilink      scan a WeChat QR code; the scanner becomes owner
+nico auth status     show which credentials exist
+
+Credentials live in a private directory outside the workspace.
+
+'''
+chat = '''
+nico chat — talk to Nico in the terminal
+
+nico chat                     interactive session (name: terminal)
+nico chat <session>           interactive, named session
+nico chat <session> <text>    one message, streamed answer
+echo <text> | nico chat <s>   read one message from stdin
+
+'''
+serve = '''
+nico serve — run the WeChat receiver in the foreground
+
+Requires WeChat authorization (`nico auth ilink`). Stops on SIGTERM or
+Ctrl-C. Journald-friendly: no art, no colour, no spinner.
+For a background service use `nico service install && nico start`.
+
+'''
+service = '''
+nico service — background service lifecycle
+
+nico service install     write the systemd unit for this user
+nico service enable      start at boot
+nico service start       start now (alias: nico start)
+nico service stop        stop now (alias: nico stop)
+nico service restart     restart (alias: nico restart)
+nico service uninstall   stop, disable and remove the unit
+nico service status      systemd state
+nico service logs        recent journal entries (alias: nico logs)
+
+A non-root user service needs lingering to run without a login session:
+`loginctl enable-linger $USER`.
+
+'''
+logs = '''
+nico logs — service log
+
+nico logs                last 40 lines
+nico logs --lines 200    more history
+nico logs --follow       follow new lines
+
+'''
+update = '''
+nico update — update to the latest stable release
+
+Downloads the release for this platform, checks it against the
+published SHA256SUMS, verifies the new binary runs, keeps the previous
+one, and restarts the service if it was running.
+
+Options:
+  --check             report whether an update exists
+  --version <tag>     install one specific release
+  --yes               do not ask for confirmation
+
+Updating never touches the workspace, credentials or memories.
+A binary installed with cargo or a package manager is not replaced.
+
+'''
+uninstall = '''
+nico uninstall — remove the program
+
+Removes the service unit, the binary and the `nico-agents` link.
+Keeps the configuration, credentials, workspace and memories.
+
+Options:
+  --purge   also delete the data directories (asks for `delete`)
+  --yes     do not ask for confirmation
+
+'''
+dream = '''
+nico dream — run one Dreaming pass now
+
+nico dream            consolidate experience added since the last run
+nico dream --force    run even when there is nothing new
+
+'''
+quarantine = '''
+nico quarantine — messages with an uncertain outcome
+
+nico quarantine list                     pending records
+nico quarantine show <name>              full record (JSON)
+nico quarantine discard <name>           delete a record
+nico quarantine retry <name> [--force-unsafe]
+
+'''
+no_topic = "no help for `{topic}`"
+
+[common]
+tagline = "A little agent with a long memory."
+error = "error"
+yes = "yes"
+no = "no"
+enabled = "enabled"
+disabled = "disabled"
+never = "never"
+unset = "(unset)"
+interrupted = "interrupted"
+
+[common.err]
+cannot_create = "cannot create {path}"
+cannot_write = "cannot write {path}"
+
+[cli.err]
+needs_value = "{flag} needs a value"
+bad_lang = "unsupported language `{value}`; supported: {supported}"
+config_get_usage = "usage: nico config get <key>"
+config_set_usage = "usage: nico config set <key> <value>   (see `nico config` for keys)"
+config_unknown = "unknown config command `{cmd}`; usage: nico config [path|edit|get <key>|set <key> <value>]"
+lines_number = "--lines needs a number"
+dream_extra = "unexpected argument `{arg}`; usage: nico dream [--force]"
+workspace_unknown = "unknown workspace command `{cmd}`; usage: nico workspace [init|status]"
+service_unknown = "unknown service action `{action}`; usage: nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
+auth_unknown = "unknown auth target `{target}`; usage: nico auth [deepseek|openai|ilink|status]"
+quarantine_unknown = "unknown quarantine action `{action}`; usage: nico quarantine [list|show|discard|retry] [name] [--force-unsafe]"
+unknown_command = '''
+unknown command `{cmd}`
+
+Run `nico --help` to see the commands.
+'''
+
+[config]
+title = "Nico config"
+not_created = " (not created yet)"
+seconds = "{n} s"
+permissions.trust = "OS-account trust boundary (bash/read/write/edit)"
+permissions.blocked = "blocked (legacy allow_write = false; confirm v0.4.0 model)"
+context_value = "{tokens} tokens · {doc} bytes/doc · {skills} bytes skills"
+dreaming_value = "{state} · every {interval} s · idle {idle} s · {model_calls} model / {tool_calls} tool calls"
+footer = "Environment variables override these values; secrets are never stored here."
+saved_label = "Saved:"
+saved = "{saved} {key} updated in {path}"
+service_old = "A background service is running with the old configuration."
+service_restart = "Restart it to apply the change: `nico restart`"
+language_invalid = "unsupported language `{value}`; supported: {supported}"
+language_stored_invalid = "invalid configured language `{value}`; supported: {supported}"
+no_editor = "no editor configured: set $EDITOR (for example `export EDITOR=vim`)"
+editor_empty = "$EDITOR is empty"
+editor_run = "cannot run {program}"
+editor_exit = "the editor exited with {status}"
+edited_invalid = "the edited configuration is not usable"
+valid = "configuration is valid"
+
+[config.row]
+file = "File"
+state = "State"
+workspace = "Workspace"
+sessions = "Sessions"
+language = "Language"
+provider = "Provider"
+effort = "Effort"
+timeout = "Timeout"
+permissions = "Permissions"
+context = "Context"
+dreaming = "Dreaming"
+dream_model = "Dream model"
+
+[config.err]
+endpoint_parse = "invalid endpoint URL"
+endpoint_url = "endpoint must be an absolute http(s) URL"
+env_int = "{name} must be an integer"
+field_int = "configuration value `{field}` must be an integer"
+env_bool = "{name} must be one of 1/0/true/false, got `{value}`"
+field_bool = "configuration value `{field}` must be a boolean"
+range = "{name} must be {min}..{max}, got {value}"
+invalid_toml = "invalid Nico config: {path}"
+language_value = "language must be one of {supported}"
+provider = "provider must be deepseek or openai"
+openai_model = "OpenAI requires a model (config `model` or NICO_MODEL)"
+dream_provider = "dream.provider must be deepseek or openai"
+integer = "{name} must be a whole number"
+boolean = "{name} must be true or false"
+url = "{name} must be an absolute http(s) URL"
+url_scheme = "{name} must be an http or https URL"
+choice = "{name} must be one of {choices}"
+unknown = "unknown setting `{name}`; run `nico config` to see the supported keys"
+unknown_plan = "unknown setting `{name}` in the setup plan"
+unknown_short = "unknown setting `{name}`"
+rejected = "`{name} = {literal}` was rejected"
+plan_rejected = "the new configuration was rejected"
+unset_breaks = "removing `{name}` would break the configuration"
+
+[prompt]
+require_tty = '''
+{what} needs an interactive terminal, and stdin/stdout are not a terminal.
+Run it from a terminal, or use the non-interactive flags (`nico --help`).
+'''
+this_question = "this question"
+no_choices = "no choices to offer"
+invalid_default = "invalid default choice"
+default_marker = "(default)"
+input_ended = "input ended before an answer was given"
+answer_required = "an answer is required"
+input_hidden = "input is hidden"
+hidden_read_failed = "cannot read the hidden input"
+cannot_read = "cannot read input: {error}"
+choice_range = "choose a number between 1 and {max}"
+choice_no_match = "`{input}` does not match any choice"
+choice_ambiguous = "`{input}` matches more than one choice; enter a number"
+confirm_invalid = "answer y or n, not `{input}`"
+
+[auth.deepseek]
+prompt = "DeepSeek API key (input hidden): "
+saved = "DeepSeek credential saved in private XDG data directory."
+invalid = "invalid key"
+missing = "No DeepSeek key: run nico-agents auth deepseek or set DEEPSEEK_API_KEY"
+empty = "DeepSeek key is empty"
+
+[auth]
+doc_dir_label = "document directory"
+session_dir_label = "session directory"
+overlap_err = "{what} must not overlap the credentials directory"
+
+[auth.cred]
+missing = "Missing"
+stored = "Stored · unverified"
+access_valid = "Authenticated · access valid {duration}"
+refresh_on_use = "Access token expired · refreshes on next use"
+reauthorize = "Reauthorization required"
+
+[auth.status]
+title = "Nico credentials"
+row_model = "Model"
+row_wechat = "WeChat"
+missing_hint = "missing — {hint}"
+wechat_bound = "Bound · owner recorded"
+
+[status]
+title = "Nico status"
+
+[status.row]
+service = "Service"
+uptime = "Uptime"
+pid = "PID"
+rss = "Memory RSS"
+cgroup = "Service cgroup"
+provider = "Provider"
+model = "Model"
+credentials = "Credentials"
+wechat = "WeChat"
+owner = "Owner"
+dreaming = "Dreaming"
+last_dream = "Last dream"
+next_dream = "Next dream"
+workspace = "Workspace"
+config = "Config"
+
+[status.service]
+running = "Running"
+foreground = "Running (foreground)"
+stopped = "Stopped"
+failed = "Failed"
+not_installed = "Not installed"
+unsupported = "Not available"
+
+[status.channel]
+not_configured = "Not configured"
+configured = "Configured"
+connected = "Connected"
+last_known = "Last known"
+expired = "Authorization expired"
+
+[status.owner]
+not_bound = "Not bound"
+authorized = "Authorized"
+expired = "Authorization expired"
+unknown = "Bound · unverified"
+
+[status.provider]
+openai = "OpenAI Subscription"
+deepseek = "DeepSeek API"
+
+[status.duration]
+days = "{d}d {h}h {m}m"
+hours = "{h}h {m}m"
+minutes = "{m}m {s}s"
+seconds = "{s}s"
+
+[status.dream]
+disabled = "Disabled"
+running = "Dreaming now"
+idle = "Idle · Enabled"
+after_run = "after this run"
+when_idle = "when idle (no run yet)"
+
+[status.workspace]
+ready = "Ready"
+uninitialized = "Not initialized"
+
+[status.verdict]
+needs_setup = "Nico needs setup. Run `nico setup`."
+purring = "All systems purring."
+failed = "Nico failed to start. Try `nico logs`."
+unsupported = "No service manager here. Run `nico serve` in the foreground."
+not_installed = "Configured but not running. Try `nico service install`."
+stopped = "Configured but stopped. Try `nico start`."
+
+[doctor]
+title = "Nico doctor"
+
+[doctor.section]
+host = "host"
+binary = "binary"
+config = "config"
+state = "state"
+workspace = "workspace"
+credentials = "credentials"
+model = "model"
+channel = "channel"
+dreaming = "dreaming"
+service = "service"
+runtime = "runtime"
+
+[doctor.check]
+platform = "Platform"
+libc = "libc"
+account = "Account"
+path = "Path"
+in_path = "In PATH"
+version = "Version"
+file = "File"
+provider = "Provider"
+permissions = "Permissions"
+state_dir = "State directory"
+workspace = "Workspace"
+cred_dir = "Credential directory"
+directory = "Directory"
+core_docs = "Core documents"
+tool_guidance = "Tool guidance"
+sessions = "Sessions"
+credential = "Credential"
+live_request = "Live request"
+wechat_cred = "WeChat credential"
+owner_binding = "Owner binding"
+wechat = "WeChat"
+configuration = "Configuration"
+last_run = "Last run"
+systemd = "systemd"
+unit = "Unit"
+enabled_at_boot = "Enabled at boot"
+lingering = "Lingering"
+channel = "Channel"
+process = "Process"
+dir_perms = "Directory permissions"
+file_perms = "File permissions"
+
+[doctor.detail]
+libc_musl = "static (musl): no runtime dependency"
+libc_dynamic = "dynamic; the release build is static for Linux"
+root = "running as root: Nico's bash tool executes commands with root privileges"
+not_in_path = "{dir} is not on PATH"
+no_binary_path = "cannot determine the binary path"
+missing_file = "{path} does not exist"
+allow_write_false = "legacy allow_write = false blocks startup in v0.4.0 (bash runs with OS-account privileges)"
+all_docs = "all five present"
+missing_docs = "missing: {docs}"
+answered = "answered in {secs} s"
+live_skipped = "skipped (pass --network to send one small request)"
+present = "present"
+bound = "bound"
+wechat_unconfigured = "not configured (terminal only)"
+dream_incomplete = "a previous run did not finish; the next run re-processes that experience"
+unit_active = "active (running), pid {pid}"
+unknown_reason = "unknown reason"
+unit_failed = "failed ({result}), exit status {code}"
+unit_inactive = "installed but {state}"
+linger_off = "off: the service stops when the last session ends"
+linger_unknown = "unknown (loginctl unavailable)"
+not_installed = "not installed"
+channel_connected = "connected"
+channel_configured = "configured, no live connection"
+channel_last_known = "last known (stale heartbeat)"
+channel_expired = "authorization expired"
+channel_not_configured = "not configured"
+process_unmanaged = "unmanaged (no service manager)"
+dir_missing = "{path} does not exist"
+dir_not_dir = "{path} is not a directory"
+dir_writable = "{path} (writable)"
+dir_not_writable = "{path} is not writable: {error}"
+perms_open = "{mode} on {path} (group/other can read)"
+
+[doctor.advice]
+root = "Use a dedicated non-root account if you want OS-level privilege isolation"
+not_in_path = "Run `export PATH=\"{dir}:$PATH\"` (add it to your shell profile to keep it), or use {bin}"
+run_setup = "Run `nico setup`"
+allow_write_false = "Confirm the v0.4.0 OS-account model with `nico config set allow_write true` (or remove allow_write), or stay on v0.3.1"
+config_edit = "Fix the file with `nico config edit`"
+workspace_init = "Run `nico workspace init` (it never overwrites an existing document)"
+legacy_docs = "Optional: review those user-owned docs at your convenience; Nico never overwrites them"
+run_auth = "Run `nico auth {provider}`"
+live_request = "Check the key and the model name, then retry `nico auth`"
+wechat_setup = "Run `nico setup` and choose WeChat if you want a channel"
+serve_foreground = "Run `nico serve` in the foreground, or use your own supervisor"
+unit_failed = "Run `nico logs --lines 50` to see why it exited"
+unit_start = "Start it with `nico start`"
+service_enable = "Run `nico service enable`"
+linger_enable = "Run `loginctl enable-linger $USER`"
+service_install = "Run `nico service install`"
+perms_open = "chmod it to 700 (directories) or 600 (files)"
+
+[doctor.detail.legacy_docs]
+one = "{docs} still mentions removed v0.3 document tools (runtime prompt overrides them with bash/read/write/edit)"
+other = "{docs} still mention removed v0.3 document tools (runtime prompt overrides them with bash/read/write/edit)"
+
+[doctor.detail.sessions]
+one = "{count} record, {size}"
+other = "{count} records, {size}"
+
+[doctor.spinner]
+asking_model = "asking the model"
+
+[doctor.plural.problems]
+one = "{count} problem"
+other = "{count} problems"
+
+[doctor.plural.warnings]
+one = "{count} warning"
+other = "{count} warnings"
+
+[doctor.summary]
+problems_and_warnings = "{problems} and {warnings} found."
+warnings_only = "No problems, {warnings}."
+ok = "Everything checks out."
+
+[setup.allow_write]
+warning = "This configuration has legacy `allow_write = false` from v0.3.x. In v0.4.0, Nico introduces a general-purpose `bash` tool that runs with the deploying OS account's privileges, so `allow_write = false` can no longer enforce read-only operation."
+confirm = "Adopt the v0.4.0 OS-account permission model and enable tools?"
+cancelled = "setup cancelled: legacy `allow_write = false` was kept. Stay on v0.3.1 if you require a read-only document agent."
+
+[setup.welcome]
+title = "Welcome to Nico"
+intro = "Let's get to know each other."
+ctrl_c = "Ctrl-C at any point keeps what is already configured."
+root_warn = "Running as root: Nico's bash tool executes commands with root privileges. Use a dedicated non-root account if you want OS-level isolation."
+
+[setup.non_tty]
+title = "Nico setup"
+note = "stdin/stdout is not a terminal, so nothing can be asked."
+permissions_blocked = "blocked (legacy allow_write = false; confirm v0.4.0 OS-account model)"
+ready = "ready"
+missing = "missing"
+already_running = "Nico is already running; nothing to do."
+needs_tty = "Setup needs a terminal for model keys and the WeChat QR code."
+run_tty = "Run this on a TTY, for example over SSH:"
+or_parts = "Or configure the parts separately:"
+
+[setup.non_tty.row]
+permissions = "Permissions"
+workspace = "Workspace"
+credentials = "Model credentials"
+owner = "WeChat owner"
+service = "Service"
+
+[setup.workspace]
+title = "Workspace"
+desc = "Everything Nico remembers lives in documents in one directory: identity, memory, knowledge, skills and the raw conversation log."
+question = "Where should Nico live?"
+keep = "Keep this directory"
+choose_other = "Choose another directory"
+prompt_dir = "Workspace directory"
+must_be_abs = "workspace must be an absolute path (got {path})"
+existing = "Existing workspace, nothing overwritten."
+ready = "Workspace ready"
+created = "created: {items}"
+not_writable = "{path} is not writable"
+
+[setup.model]
+title = "Model"
+provider_question = "Choose your model provider"
+unsupported_provider = "unsupported provider {provider}"
+name_openai = "Model name available to your ChatGPT account"
+name_default = "Model name"
+verify_confirm = "Send one tiny request now to check the credentials? (uses a little quota)"
+verify_skipped = "Skipped: credentials are stored but unverified."
+spinner = "asking the model"
+answered = "{model} answered in {secs} s"
+fail_retry = "Try again"
+fail_reenter = "Enter the credentials again"
+fail_keep = "Keep the configuration unverified"
+fail_stop = "Stop here (configuration is kept)"
+stopped = "setup stopped before verification; run `nico setup` again when the credentials work"
+
+[setup.provider]
+deepseek = "DeepSeek — API key"
+deepseek_hint = "deepseek-chat and friends"
+openai = "OpenAI — ChatGPT subscription"
+openai_hint = "OAuth device login"
+
+[setup]
+what_now = "What now?"
+
+[setup.deepseek]
+already_stored = "A DeepSeek key is already stored"
+keep = "Keep the stored key"
+enter_new = "Enter a new key"
+secret_prompt = "Paste your DeepSeek API key (it is not echoed)"
+saved = "DeepSeek key stored in the private credential directory"
+
+[setup.openai]
+already_stored = "An OpenAI ChatGPT login is already stored"
+keep = "Keep the stored login"
+sign_in_again = "Sign in again"
+device_note = "No browser is needed: open the address below on any device and enter the code."
+failed = "OpenAI login did not complete"
+authorized = "OpenAI subscription authorized"
+
+[setup.channel]
+title = "Channel"
+question = "How shall we talk?"
+wechat = "WeChat (iLink)"
+wechat_hint = "scan a QR code once; owner only"
+terminal = "Terminal only"
+terminal_hint = "`nico chat`, no channels"
+terminal_note = "Terminal only: start `nico serve` only if you want a channel later."
+
+[setup.wechat]
+already_bound = "A WeChat account is already bound to Nico"
+keep = "Keep the bound account"
+scan_new = "Scan a new QR code"
+kept = "Existing WeChat authorization kept"
+scan_note = "Scan this QR code with the WeChat account that should own Nico."
+authorized = "WeChat authorized and owner bound"
+owner_changed = "This is a different WeChat account: it is now the only one who can talk to Nico."
+no_owner_binding = "WeChat login did not produce an owner binding"
+fail_retry = "Show a new QR code"
+fail_terminal = "Terminal only for now"
+stopped = "setup stopped during channel setup; run `nico setup` again when ready"
+
+[setup.dream]
+title = "Memory and dreaming"
+desc_1 = "Nico can organize memories while you're away."
+desc_2 = "Dreaming uses your configured model and may consume model quota."
+confirm = "May Nico dream?"
+inherit_confirm = "Use the same model as conversation?"
+provider_question = "Which provider should dream?"
+model_prompt = "Dreaming model name"
+enabled_msg = "Dreaming enabled"
+disabled_msg = "Dreaming disabled"
+
+[setup.service]
+title = "Background service"
+unsupported_hint = "You can start Nico in the foreground with `nico serve`."
+desc = "A background service keeps Nico awake after you close SSH, and can start at boot."
+already_running = "A service is already running with the previous configuration."
+question = "Shall Nico stay awake in the background?"
+choice_restart = "Keep it running (restart with the new configuration)"
+choice_install = "Install and start now"
+choice_hint = "systemd service"
+choice_configure_only = "Configure only, start later"
+choice_foreground = "Foreground only"
+later_configure = "Start it later with `nico service install && nico start`."
+later_foreground = "Start it with `nico serve` when you want it."
+restart_required = "The running process still uses the old configuration; `nico restart` applies it."
+no_binary = "cannot locate the running binary"
+spinner = "installing the service"
+installed_running = "Service installed and running"
+installed_starting = "Service installed and starting"
+install_failed_hint = "Configuration is kept. Diagnose with `nico doctor` and `nico logs`."
+linger_off = "Lingering is off: the service stops when your last session ends."
+linger_confirm = "Enable lingering for this user so Nico starts at boot? (`loginctl enable-linger`)"
+linger_enabled = "Lingering enabled"
+linger_note_enabled = "linger enabled"
+linger_note_manual = "run `loginctl enable-linger $USER` to start at boot"
+linger_note_unknown = "lingering state unknown"
+not_stayed_active = "the service did not stay active (state: {active}/{sub})"
+unit_missing = "systemd did not report the unit"
+
+[setup.service_plan]
+install = "Installed and started"
+configure_only = "Not started (configured only)"
+foreground = "Foreground (`nico serve`)"
+
+[setup.summary]
+title = "Nico setup complete"
+cred_verified = "Verified"
+cred_unverified = "Stored, unverified"
+wechat_terminal = "Terminal only"
+wechat_bound = "Authorized · owner bound"
+wechat_none = "Not configured"
+dream_custom = "Enabled · {provider} / {model}"
+dream_same = "Enabled · same model"
+service_restart_req = "Running · restart required"
+owner_changed = "Changed to the account that just scanned"
+awake = "Nico is awake."
+not_running = "Nico is configured, but not running yet."
+wechat_hello = "Send a message from the owner's WeChat to say hello."
+next = "Next: `nico status`, `nico chat`, `nico logs`, `nico doctor`."
+farewell = "See you on the other side."
+
+[setup.summary.row]
+language = "Language"
+workspace = "Workspace"
+provider = "Provider"
+model = "Model"
+credentials = "Credentials"
+wechat = "WeChat"
+dreaming = "Dreaming"
+service = "Service"
+owner = "Owner"
+boot = "Boot"
+config = "Config"
+
+[setup.dream_summary]
+disabled = "disabled"
+running = "running now"
+never = "enabled, never run"
+last = "enabled, last {time}"
+
+[chat]
+greeting_hint = "Type a message and press Enter. `/exit` or Ctrl-D ends the session."
+goodbye = "Goodbye."
+no_message = "no message: pass it as an argument or on stdin"
+
+[serve]
+wechat_not_configured = "WeChat is not configured; run `nico setup` or `nico auth ilink` (for a terminal-only setup use `nico chat`)"
+not_started_label = "not started:"
+already_running = "{prefix} another Nico receiver is already running for this credential store"
+stop_other = "Stop the other instance first (`nico stop`, or the foreground `nico serve`)."
+
+[service]
+installed = "Installed"
+installed_running_note = "Running; it will also start at boot."
+installed_start_note = "Start it with `nico start`; it will also start at boot."
+none_to_remove = "No unit installed; nothing to remove."
+unit_removed = "Service unit removed"
+not_installed_err = "the service is not installed; run `nico service install` first (or use `nico serve` in the foreground)"
+fg_running_start = "a foreground receiver is already running (pid {pid})"
+fg_stop_first = "Stop it first, or use `nico serve` without the service."
+started = "Service started"
+watch_logs = "Watch it with `nico logs --follow`."
+stopped = "Service stopped (memory and sessions are untouched)"
+fg_still_running = "a foreground receiver (pid {pid}) is still running; systemd does not manage it"
+fg_holds_lock = "a foreground receiver (pid {pid}) is still running and holds the channel lock"
+restarted = "Service restarted"
+enabled = "Enabled at boot"
+disabled = "Disabled at boot"
+unknown_action = "unknown service action `{action}`"
+none_installed = "No unit installed."
+status_label = "service"
+status_line = "{label} {active} ({active}/{sub}) pid {pid}"
+
+[service.unavailable]
+no_systemd = "this platform has no systemd services"
+no_systemctl = "systemctl was not found; use your own supervisor if you want a service"
+unreachable = "no systemd manager is reachable (is systemd running?)"
+
+[service.err]
+unavailable = '''
+{reason}
+Foreground alternative: `nico serve`
+'''
+home_relative = "HOME must be an absolute path when installing a service (got `{path}`)"
+config_relative = "NICO_CONFIG must be an absolute path when installing a service (got `{path}`)"
+relative_config_path = "configuration `{label}` is `{value}`, a relative path. A service runs in its WorkingDirectory, so the CLI and the service could use different data. Make `{label}` absolute in {path}, then retry."
+not_ours = "{path} was not written by Nico; leaving it in place"
+root_user_manager_unreachable = "the root user systemd manager is not reachable, so the legacy service cannot be stopped safely. Log in once (or start a user manager) and retry; nothing was changed."
+rollback_complete = '''
+{error}
+The previous deployment was restored (unit files, enabled state and running state); no user data was touched.
+'''
+rollback_partial = '''
+{error}
+Rollback did not finish completely: {notes}
+Check what runs with `systemctl status {unit}` and `systemctl --user status {unit}`.
+Manual recovery:
+  systemctl {flag} stop {unit}
+  systemctl {flag} disable {unit}
+  systemctl {flag} daemon-reload
+{user_commands}
+'''
+legacy_user_unreachable = "the user systemd manager is not reachable, so the legacy service in {path} cannot be stopped. Run `systemctl --user stop {unit}` once a user manager is available, then retry; nothing was removed."
+legacy_still_running = "the legacy user service is still running; stop it with `systemctl --user stop {unit}` and retry"
+failed_exit = "the service failed with exit status {code}: `nico logs` shows why"
+not_running = "the service is not running ({state})"
+unit_disappeared = "the unit disappeared from systemd"
+no_process = "the service never produced a process"
+pid_changed = "the service process changed during the check ({state})"
+linger_failed = "`loginctl enable-linger {user}` failed{detail}; run it yourself if you want Nico to start at boot"
+no_journalctl = "cannot run journalctl (is systemd-journald available?)"
+journalctl_exit = "journalctl exited with {status}"
+
+[service.err.restarted]
+one = "the service restarted {count} time: `nico logs` shows why"
+other = "the service restarted {count} times: `nico logs` shows why"
+
+[install.method]
+managed = "installed by install.sh"
+cargo = "installed with cargo"
+system = "installed by a package manager"
+other = "installed manually"
+
+[install.explain]
+managed = "Nico manages this installation and can update it."
+cargo = "This copy was installed with cargo; update it with `cargo install nico-agents --force` instead of `nico update`."
+system = "This copy belongs to a package manager; update it with that package manager instead of `nico update`."
+other = "This copy was installed manually."
+
+[install.err]
+no_exe = "cannot determine the running binary path"
+no_parent = "the installed binary has no parent directory"
+dir_not_writable = "{dir} is not writable; reinstall with the installer or use sudo yourself"
+cannot_exec = "cannot execute {path}"
+version_exit = "`--version` exited with {status}"
+version_mismatch = "the new binary reports `{got}`, expected version {expected}"
+cannot_backup = "cannot back up {target} to {backup}"
+cannot_replace = "cannot replace {target} (the previous binary is still at {backup})"
+cannot_copy_back = "cannot copy {backup} back"
+cannot_restore = "cannot restore {target}"
+
+[install.confirm]
+needs_tty = "confirming an update needs a terminal; pass --yes to run unattended"
+will_replace = "{path} will be replaced by v{version}."
+prompt = "Install this update now?"
+
+[update]
+spinner.checking = "asking GitHub for the latest release"
+prerelease_warn = "{tag} is a pre-release version; it is installed only when you name it explicitly."
+up_to_date = "Nico is already up to date (v{current})."
+newer_local = "v{current} is newer than the published v{published}; not downgrading."
+current_label = "current"
+from_line = "from {url} ({size})"
+available = "An update is available; run `nico update` to install it."
+cancelled = "Cancelled; nothing changed."
+spinner.downloading = "downloading the release"
+untouched = "The installed version was not touched."
+checksum_verified = "Checksum verified"
+new_binary_runs = "New binary runs"
+service_stopped = "Service stopped"
+installed_to = "Installed v{version} to {path}"
+service_restarted = "Service restarted and stayed up"
+rolled_back = "Rolled back to v{current}."
+restored_running = "v{current} is running again"
+check_logs_failed = "Run `nico logs` to see why the update failed."
+restore_failed = "v{current} did not come back either: {error}"
+backup_location = "Check `nico logs`. The previous binary is at {backup}"
+done_note = "Previous binary kept at {backup}. Workspace, credentials and memory are untouched; v{version} reads the same document formats."
+done = "Updated to v{version}."
+
+[update.err]
+request_failed = "request to {url} failed"
+rate_limit = "GitHub refused the request (HTTP 403, probably rate limited); try again later"
+http = "{url} returned HTTP {status}"
+too_large_len = "{url} is {length} bytes, more than the {limit}-byte limit"
+read_failed = "cannot read the response from {url}"
+too_large = "{url} returned more than {limit} bytes"
+invalid_json = "GitHub returned invalid JSON"
+prerelease_latest = "the latest release is marked as a pre-release; refusing to install it automatically"
+archive_too_large = "archive is larger than the {mib} MiB limit"
+invalid_gzip = "the release archive is not valid gzip"
+archive_expands = "the release archive expands beyond {mib} MiB"
+too_many_entries = "the release archive has too many entries"
+tar_size = "invalid tar entry size"
+tar_truncated = "truncated tar entry"
+unsafe_path = "the release archive contains an unsafe path: {name}"
+binary_too_large = "the binary in the archive is larger than {limit} bytes"
+entry_type = "the release archive contains an unsupported entry type `{kind}` ({name})"
+missing_member = "the release archive does not contain `{member}`"
+no_platform = "this platform has no published release"
+no_asset = "release {tag} has no asset `{name}`; published assets: {published}"
+no_checksums = "the release has no SHA256SUMS asset"
+checksum_missing = "SHA256SUMS does not list {name}"
+checksum_mismatch = "checksum mismatch: expected {expected}, got {actual}; nothing was installed"
+did_not_run = "the downloaded binary did not run: {error}"
+cannot_stop_service = "cannot stop the service before updating"
+did_not_stay_up = "the new version did not stay up: {error}"
+
+[uninstall]
+title = "Nico uninstall"
+intro_1 = "This removes the service, the program and the compatibility link."
+intro_2 = "Your configuration, credentials, workspace and memories are kept."
+nothing_removed = "Nothing was removed."
+no_systemd = "No systemd service on this platform; nothing to stop."
+removed_path = "Removed {path}"
+leaving_in_place = "leaving the file in place."
+deleted_target = "Deleted {label}: {path}"
+could_not_delete = "could not delete {path}: {error}"
+done_purge = "Nico and all of its memories are gone."
+done_keep = "Nico is gone; the memories stay."
+reinstall_hint = "Install again any time; setup will reuse everything above."
+linger_untouched = "Lingering was left untouched (other user services may rely on it)."
+
+[uninstall.row]
+configuration = "Configuration"
+credentials = "Credentials"
+workspace = "Workspace"
+runtime_state = "Runtime state"
+
+[uninstall.purge]
+warning = "--purge deletes these directories and everything in them:"
+
+[uninstall.err]
+not_dedicated = "{label} {path} is not a dedicated Nico directory; refusing to delete it. Remove it yourself if it is really not needed."
+needs_confirmation = "uninstall needs confirmation; re-run with --yes on a non-interactive shell"
+cannot_remove = "cannot remove {path}"
+not_managed = "{path} is not a Nico-managed directory"
+cannot_delete = "cannot delete {path}"
+
+[uninstall.confirm]
+purge = "Type `delete` to remove the program and every Nico directory above"
+keep = "Type `uninstall` to remove the program (your data stays)"
+
+[agent.err]
+overlap = "runtime state and workspace must not overlap"
+invalid_message = "invalid message: {bytes} bytes, limit {limit}"
+model_budget = "model-call budget ({limit}) exhausted before the turn finished; the turn was not recorded"
+turn_budget = "this turn grew past the request budget (~{cost} tokens, ceiling {ceiling}); it was not recorded — continue in a new message"
+empty_response = "model returned an empty final response"
+tool_budget = "tool-call budget ({limit}) exhausted before the turn finished; the turn was not recorded"
+run_cancelled = "run cancelled: the user is active"
+
+[agent.note]
+context_budget = "Context budget: {note}"
+context_trimmed = "Context: sending the last {kept} of {total} messages to stay within the request budget."
+
+[dream.note]
+warning = "Dreaming: {warning}"
+backlog = "Dreaming: more experience is waiting; the next run continues from here."
+
+[dream.reason]
+no_new = "no new experience to consolidate"
+no_new_warnings = "no new experience to consolidate ({warnings})"
+user_active = "the user is active"
+
+[dream.plural.records]
+one = "{count} record"
+other = "{count} records"
+
+[dream.plural.sessions]
+one = "{count} conversation"
+other = "{count} conversations"
+
+[dream.plural.model_calls]
+one = "{count} model call"
+other = "{count} model calls"
+
+[dream.plural.tool_calls]
+one = "{count} tool call"
+other = "{count} tool calls"
+
+[dream.cli]
+completed = "Dreaming {run_id} completed: {records} from {sessions}; {model_calls}, {tool_calls}."
+skipped = "Dreaming skipped: {reason}"
+cancelled = "Dreaming was cancelled: {reason}"
+failed = "Dreaming failed: {reason}"
+
+[dream.sched]
+unreadable = "Dreaming state unreadable ({error}); retrying later."
+completed = "Dreaming completed: {records} from {sessions}, {model_calls}, {tool_calls}."
+skipped = "Dreaming skipped: {reason}"
+yielded = "Dreaming yielded to the user: {reason}"
+failed = "Dreaming failed: {error}"
+
+[workspace]
+already_init = "Workspace already initialized; nothing created."
+created = "Created: {items}"
+context_header = "{mode} context: ~{tokens} tokens of {budget} budget"
+dream_summary = "{state} (every {interval} s, idle {idle} s)"
+last_row = "last success {success}   last status {status}"
+next_due_immediately = "immediately (no run recorded yet)"
+next_due_row = "next due     {when}"
+positions_row = "positions    {count} (now {now})"
+sessions_summary = "{records}, {bytes} bytes"
+
+[workspace.row]
+workspace = "workspace"
+sessions = "sessions"
+state = "state"
+skills = "skills"
+dreaming = "dreaming"
+sessions_count = "sessions"
+
+[workspace.mode]
+awake = "awake"
+dreaming = "dreaming"
+
+[workspace.doc]
+ok = "ok"
+truncated = "truncated"
+omitted = "not loaded"
+
+[workspace.skills_entries]
+one = "{count} entry"
+other = "{count} entries"
+
+[workspace.plural.records]
+one = "{count} record"
+other = "{count} records"
+
+[ilink.login]
+scan_prompt = "Scan using WeChat. Do not share this QR code."
+verify_code = "Enter the digits shown in WeChat: "
+saved = "WeChat credentials saved privately."
+scanned = "QR scanned; confirm in WeChat."
+stopped = "QR login stopped: {status}; retry login if needed"
+timeout = "QR login timed out"
+
+[ilink.err]
+need_login = "run nico-agents auth ilink first"
+already_running = "another WeChat receiver is already running"
+poll_auth = "{message}; run nico auth ilink"
+
+[ilink.quarantine]
+isolated = "Unresolved WeChat message isolated for inspection; continuing."
+
+[ilink.poll]
+backoff = "WeChat polling failed ({message}); reconnecting with backoff."
+
+[ilink.serve]
+started = "Nico WeChat receiver started (Ctrl-C or SIGTERM stops it)."
+
+[quarantine]
+empty = "No quarantined messages."
+removed = "Quarantine record removed."
+requeued_process = "Requeued for processing. Start or restart the receiver to execute it."
+requeued_send = "Requeued for sending. Start or restart the receiver to deliver it."
+
+[quarantine.err]
+missing_name = "missing quarantine name"
+invalid_name = "invalid quarantine name (expected 64 hex characters)"
+unknown = "unknown quarantine record"
+invalid = "invalid quarantine record"
+force_needed = "phase {phase} may have executed tools or sent the reply; stop, inspect with `quarantine show`, then rerun with --force-unsafe only if you accept duplicate side effects"
+unretryable = "phase {phase} cannot be retried"
+receiver_running = "stop the running receiver before requeueing a message"
+pending_exists = "another pending message exists; resolve it before requeueing"
+
+[openai.err]
+device_auth = "OpenAI device authorization failed: HTTP {status}"
+auth_failed = "OpenAI authorization failed: HTTP {status}"
+token_exchange = "OpenAI token exchange failed: HTTP {status}"
+token_fields = "OpenAI token response missing fields"
+timeout = "OpenAI device authorization timed out"
+need_login = "run nico-agents auth openai first"
+invalid_cred_file = "invalid OpenAI credential file"
+reauth_required = "OpenAI authentication requires login again: run nico-agents auth openai"
+refresh_in_flight = "OpenAI refresh outcome is uncertain (possible rotated token); run nico-agents auth openai"
+missing_refresh = "missing refresh token; run nico-agents auth openai"
+refresh_network = "OpenAI refresh network failure; outcome uncertain, run nico-agents auth openai"
+refresh_rejected = "OpenAI refresh rejected (HTTP {status}); run nico-agents auth openai"
+refresh_unreadable = "OpenAI refresh response unreadable; outcome uncertain, run nico-agents auth openai"
+refresh_missing_tokens = "OpenAI refresh response missing tokens; run nico-agents auth openai"
+persist_rotated = "failed to persist rotated OpenAI credential; reauthenticate"
+auth_after_refresh = "OpenAI authentication failed after refresh; run nico-agents auth openai"
+
+[openai.login]
+instructions = '''
+Open https://auth.openai.com/codex/device and enter this code: {code}
+Do not share the code.
+'''
+saved = "OpenAI subscription credentials saved privately."
+
+[openai]
+refresh_ok = "OpenAI access token refreshed."
+
+[paths.err]
+no_home = "cannot determine the home directory (HOME is not set)"
+relative_service_var = "{name} must be an absolute path when installing a service (got `{value}`); the service would otherwise resolve it against a different directory than this shell"
+
+[runtime.err]
+lock_open = "cannot open the workspace lock"
+lock_busy = "workspace is locked by another Nico process; retry shortly"
+
+[session.err]
+invalid_name = "invalid session name"
+in_use = "session is already in use"
+
+[tools]
+legacy_allow_write = '''
+`allow_write = false` is incompatible with Nico v0.4.0's execution model.
+In v0.3.x, `allow_write = false` enforced a read-only document agent; v0.4.0 adds general-purpose `bash` execution running with the deploying OS account's privileges, so `allow_write = false` can no longer guarantee read-only operation.
+Rather than silently enabling `bash`, Nico refuses to run.
+To confirm the v0.4.0 OS-account permission model, run `nico config set allow_write true` (or remove `allow_write = false` / unset `NICO_ALLOW_WRITE`). If you require a read-only document agent, stay on v0.3.1.
+'''
+
+[installer]
+usage = '''
+Nico Agents installer
+
+Usage: install.sh [options]
+
+Options:
+  --lang <code>      interface language: en, zh-CN, zh-TW, ja
+  --version <tag>    install a specific release (for example v0.4.2)
+  --no-setup         install only; do not start the interactive setup
+  --dir <path>       install into <path> instead of the default directory
+  -h, --help         show this help
+
+The installer downloads a prebuilt binary, verifies the published SHA-256 and
+installs it. Install directory: --dir, else the directory of an existing Nico,
+else /usr/local/bin for root and ~/.local/bin for other users. It never needs
+sudo, never edits your shell configuration and never overwrites configuration,
+credentials or memories.
+'''
+err_needs_value = "{flag} needs a value"
+err_unknown_option = "unknown option: {opt} (try --help)"
+err_bad_lang = "unsupported language `{value}`; supported: en, zh-CN, zh-TW, ja"
+tagline = "A little agent with a long memory."
+root_warn = "Running as root: Nico's bash tool executes commands with root privileges."
+root_hint = "Use a dedicated non-root account if you want OS-level isolation."
+dir_requested = "requested"
+dir_existing = "existing installation"
+dir_default_root = "default for root"
+dir_default = "default"
+install_dir = "Install directory: {dir} {reason}"
+err_no_home = "HOME is not set; use --dir to choose an install directory"
+err_missing_tool = "{tool} is required but was not found"
+err_missing_checksum_tool = "sha256sum or shasum is required to verify the download"
+err_unsupported_os = "unsupported operating system: {os} (Nico supports Linux and macOS)"
+err_unsupported_arch = "unsupported CPU architecture: {arch} (Nico supports x86_64 and aarch64)"
+platform = "Platform: {os} {arch}"
+err_resolve_version = "cannot determine the latest release from {api} (network, proxy or rate limit?). Pass --version v0.4.2 to choose one."
+prerelease_warn = "{version} looks like a pre-release. It is installed only because you named it."
+release = "Release: {version}"
+err_mktemp = "cannot create a temporary directory"
+warn_legacy_reenable = "the legacy user service could not be re-enabled"
+prev_service_restarted = "Previous service started again"
+warn_legacy_fallback = "the system service did not start; the previous user service is running again"
+warn_service_not_restarted = "the service could not be restarted; run `nico status` and `nico logs`"
+err_download_asset = "download failed: {url} (no release asset for {target} in {version}?)"
+downloaded = "Downloaded {asset}"
+err_download_sums = "download failed: {url} (the release is missing its checksum file)"
+err_sums_missing = "SHA256SUMS does not list {asset}"
+err_checksum_mismatch = "checksum mismatch for {asset} (expected {expected}, got {actual}); nothing was installed"
+checksum_verified = "Checksum verified"
+err_archive_unreadable = "the downloaded archive is not readable"
+err_unexpected_type = "the archive contains an unexpected entry type: {entry}"
+err_unsafe_path = "the archive contains an unsafe path: {member}"
+err_unexpected_entry = "the archive contains an unexpected entry: {member}"
+err_cannot_unpack = "cannot unpack {asset}"
+err_missing_binary = "the archive does not contain a regular file named `{name}`"
+unpacked = "Unpacked"
+err_mkdir = "cannot create {dir}"
+err_not_writable = "{dir} is not writable (use --dir with a directory you own)"
+err_cannot_write = "cannot write to {dir}"
+err_candidate_no_run = "the downloaded binary does not run; nothing was installed"
+err_version_mismatch = "the downloaded binary reports {got} but the release is {expected}; nothing was installed"
+stopping_service = "Stopping the running service"
+err_cannot_stop_service = "cannot stop nico.service; stop it yourself or use `nico update`"
+stopping_legacy = "Stopping the legacy user service"
+err_cannot_stop_legacy = "cannot stop the legacy user service; stop it with `systemctl --user stop nico.service`"
+warn_legacy_disable = "could not disable the legacy user service; it may start at boot"
+warn_backup = "could not keep a copy of the previous binary"
+err_cannot_install = "cannot install the binary into {dir}"
+warn_compat_create = "could not create the {name} compatibility link (existing commands keep working as {bin})"
+warn_compat_refresh = "could not refresh the {name} compatibility link (existing commands keep working as {bin})"
+warn_compat_untouched = "{path} is not Nico; left untouched"
+err_restored = "the installed binary does not run; the previous version {prev} was restored"
+err_removed_broken = "the installed binary does not run; it was removed"
+upgraded = "Upgraded {prev} → {new} in {path}"
+reinstalled = "Reinstalled {new} in {path}"
+installed = "Installed {new} to {path}"
+service_restarted = "Service restarted"
+warn_service_did_not_restart = "the service did not restart; run `nico logs` or `nico status`"
+warn_entry_exists = "{entry} already exists and is not this installation; left untouched"
+command_entry = "Command entry: {link}"
+warn_other_copy = "another Nico copy exists at {path}; it was not touched"
+warn_shadowed = "`{bin}` currently runs {found}, not the copy just installed"
+run_new_with = "Run the new one with: {path}"
+warn_not_on_path = "`{bin}` is not on your PATH yet ({dir} is missing from it)"
+path_cannot_modify = "This script cannot change your current shell. Run, in that shell:"
+path_permanent = "To make it permanent (nothing was written for you):"
+summary_installed = "Nico Agents v{version} installed successfully."
+summary_binary = "Binary:    {path}"
+summary_get_started = "Get started:"
+no_terminal = "No terminal, so setup was skipped."
+lets_meet = "Let's get to know each other."
+warn_lang_unsupported_old = "The installed version ({version}) does not support language settings; continuing without --lang."

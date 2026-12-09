@@ -34,7 +34,8 @@ Modules:
 | --- | --- |
 | `src/main.rs` | Process entry: build the runtime, call `cli::main`, set the exit code |
 | `src/cli.rs` | Command line surface: parser, help, exit codes, dispatch, compatibility commands |
-| `src/setup.rs` | The six-step wizard: an orchestrator over workspace, auth, service and status |
+| `src/i18n.rs` | Supported languages (`en`, `zh-CN`, `zh-TW`, `ja`), compile-time `locales/*.toml` catalogs, priority & fallback resolution |
+| `src/setup.rs` | The wizard: language first on a fresh configuration, then six steps orchestrating workspace, auth, service and status |
 | `src/configure.rs` | Surgical TOML editing with validation through the runtime parser |
 | `src/prompt.rs` | Line-based menus, confirmations, hidden input, non-TTY refusal |
 | `src/ux.rs` | The only place with ANSI sequences: palette, symbols, width, spinner |
@@ -414,6 +415,14 @@ workspace of its own.
 
 **Rejected:** a bash setup wizard, editing shell profiles, using `sudo`, or a
 second copy of the binary under the old name.
+
+### D17 — Compile-time TOML catalogs and strict UI/agent language boundary (v0.4.2)
+
+**Requirement:** support `en`, `zh-CN`, `zh-TW`, and `ja` across the installer and the binary without external locale directories, heavy i18n crates, runtime translation APIs, or altering agent conversation behavior or JSON schemas.
+
+**Decision:** embed `locales/{en,zh-CN,zh-TW,ja}.toml` directly into the binary via `include_str!` in `src/i18n.rs` using the existing `toml` dependency, resolve process language cleanly as `--lang` > `NICO_LANG` > `config.toml` (`language`) > `en` (never OS locale), calculate terminal columns by Unicode/CJK display width (`src/ux.rs`), and sync the installer's `[installer]` keys from the same TOML source into `install.sh` via `scripts/sync-installer-i18n.py`. Leave workspace documents, system prompts, model replies, `state.json`, and `--json` schemas invariant in English.
+
+**Rejected:** Fluent/GNU gettext runtime frameworks, external locale asset directories (would violate single-binary portability), reading `LANG`/`LC_*` automatically, and prompting the LLM to reply in the UI language.
 
 ## Workspace after a first run
 

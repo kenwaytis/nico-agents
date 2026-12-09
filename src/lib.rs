@@ -14,6 +14,7 @@ pub mod config;
 pub mod configure;
 pub mod doctor;
 pub mod dream;
+pub mod i18n;
 pub mod ilink;
 pub mod install;
 pub mod model;

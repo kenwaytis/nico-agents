@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use anyhow::{Context, Result, bail};
 use fs2::FileExt;
 #[cfg(unix)]
@@ -137,6 +138,22 @@ pub struct WriteLock {
     _file: std::fs::File,
 }
 
+/// Typed cancellation error so callers never rely on localized error text.
+#[derive(Debug)]
+pub struct RunCancelled;
+
+impl std::fmt::Display for RunCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&t("agent.err.run_cancelled"))
+    }
+}
+
+impl std::error::Error for RunCancelled {}
+
+pub fn is_cancelled(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RunCancelled>().is_some() || error.to_string().contains("run cancelled")
+}
+
 /// Waits up to 60 s for the workspace write lock.
 pub async fn lock_workspace(home: &Path) -> Result<WriteLock> {
     let process = PROCESS_LOCK.lock().await;
@@ -147,7 +164,7 @@ pub async fn lock_workspace(home: &Path) -> Result<WriteLock> {
     options.mode(0o600);
     let file = options
         .open(home.join("workspace.lock"))
-        .context("cannot open the workspace lock")?;
+        .with_context(|| t("runtime.err.lock_open"))?;
     for _ in 0..600 {
         if file.try_lock_exclusive().is_ok() {
             return Ok(WriteLock {
@@ -157,7 +174,7 @@ pub async fn lock_workspace(home: &Path) -> Result<WriteLock> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    bail!("workspace is locked by another Nico process; retry shortly")
+    bail!("{}", t("runtime.err.lock_busy"))
 }
 
 #[cfg(test)]

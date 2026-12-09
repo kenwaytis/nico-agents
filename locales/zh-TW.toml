@@ -1,0 +1,1160 @@
+[help]
+main = '''
+nico — 一隻記性很好的小助手
+
+用法：nico <指令> [選項]
+
+指令：
+  setup                 設定 Nico：工作區、模型、通訊管道、服務
+  status                查看 Nico 是否正在執行、正在做什麼
+  doctor                檢查安裝與設定
+  config                檢視設定（另有：path、edit、get、set）
+  auth                  管理憑證（deepseek、openai、ilink、status）
+  chat                  在終端機與 Nico 聊天
+  serve                 在前景執行微信接收器
+  start|stop|restart    控制背景服務
+  logs                  檢視服務記錄（--follow、--lines N）
+  service               安裝、啟用、停用或移除服務
+  update                更新至最新版本（--check、--yes）
+  uninstall             解除安裝程式，保留你的資料（--purge）
+  dream                 立即執行一次「做夢」整理（--force）
+  workspace             檢視或初始化工作區（相容舊指令）
+  quarantine            檢視結果不確定的訊息
+
+全域選項：
+  -h, --help            顯示此說明（也可使用 `nico <指令> --help`）
+  -V, --version         顯示版本
+      --lang <code>     介面語言：en、zh-CN、zh-TW、ja
+      --no-color        不使用顏色
+      --ascii           純 ASCII 輸出（不使用 Unicode 圖樣）
+      --json            機器可讀輸出（status、doctor）
+
+文件與回報問題：https://github.com/kenwaytis/nico-agents
+
+'''
+setup = '''
+nico setup — 首次設定 Nico
+
+步驟：語言、工作區、模型供應商與憑證、微信或僅終端機、做夢、背景服務、確認。
+
+選項：
+  --workspace <dir>   使用指定的工作區
+  --provider <name>   deepseek 或 openai
+  --model <name>      模型名稱
+  --terminal-only     不設定微信
+  --no-service        只設定，不安裝背景服務
+  --no-dream          維持「做夢」關閉
+  -h, --help          顯示此說明
+
+沒有終端機時，setup 只會列出目前的設定並結束（結束碼 {code}）。
+可以放心按 Ctrl-C：已寫入的內容都會保留。
+
+'''
+status = '''
+nico status — Nico 目前的狀態
+
+資料來源：systemd（服務）、執行記錄（訊息接收迴圈）、憑證儲存區（驗證）、
+做夢檢查點與執行鎖（做夢）。
+
+結束碼：0 執行中，1 需要處理，2 尚未安裝。
+
+'''
+doctor = '''
+nico doctor — 檢查安裝狀況
+
+選項：
+  --network   額外送出一個很小的模型請求（會消耗額度）
+  --json      機器可讀輸出
+
+結束碼：0 正常，1 發現問題，2 設定無法使用。
+
+'''
+config = '''
+nico config — 檢視並修改設定
+
+nico config                     顯示生效的設定值與路徑
+nico config path                印出設定檔路徑
+nico config edit                以 $EDITOR 開啟設定檔
+nico config get <key>           印出單一項目的生效值
+nico config set <key> <value>   驗證並儲存單一項目
+
+修改只會改寫對應的鍵；註解與未知的鍵都會保留。
+可用的鍵：language、provider、model、reasoning_effort、timeout_secs、home、
+workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
+context.*、dream.*（完整清單請見 `nico config`）。
+
+'''
+auth = '''
+nico auth — 管理憑證
+
+nico auth deepseek   儲存 DeepSeek API 金鑰（隱藏輸入）
+nico auth openai     登入 ChatGPT 訂閱（裝置碼）
+nico auth ilink      掃描微信 QR Code；掃碼的人會成為主人
+nico auth status     顯示目前有哪些憑證
+
+憑證存放在工作區之外的私有目錄。
+
+'''
+chat = '''
+nico chat — 在終端機與 Nico 聊天
+
+nico chat                     互動式工作階段（名稱：terminal）
+nico chat <session>           互動式的具名工作階段
+nico chat <session> <text>    傳送一則訊息，串流顯示回覆
+echo <text> | nico chat <s>   從標準輸入讀取一則訊息
+
+'''
+serve = '''
+nico serve — 在前景執行微信接收器
+
+需要先完成微信授權（`nico auth ilink`）。收到 SIGTERM 或 Ctrl-C 即停止。
+適合 journald：無圖樣、無顏色、無動畫。
+若要在背景執行，請使用 `nico service install && nico start`。
+
+'''
+service = '''
+nico service — 背景服務管理
+
+nico service install     為目前使用者寫入 systemd 單元
+nico service enable      開機時自動啟動
+nico service start       立即啟動（別名：nico start）
+nico service stop        立即停止（別名：nico stop）
+nico service restart     重新啟動（別名：nico restart）
+nico service uninstall   停止、停用並移除單元
+nico service status      systemd 狀態
+nico service logs        最近的日誌（別名：nico logs）
+
+非 root 使用者的服務需要啟用 linger，才能在沒有登入工作階段時執行：
+`loginctl enable-linger $USER`。
+
+'''
+logs = '''
+nico logs — 服務記錄
+
+nico logs                最近 40 行
+nico logs --lines 200    檢視更多歷史記錄
+nico logs --follow       持續追蹤新記錄
+
+'''
+update = '''
+nico update — 更新至最新的穩定版本
+
+下載適用於本平台的版本，比對已發布的 SHA256SUMS 進行驗證，確認新程式能執行，
+保留舊版本，並在服務原本執行時將它重新啟動。
+
+選項：
+  --check             只回報是否有可用更新
+  --version <tag>     安裝指定的版本
+  --yes               不再詢問確認
+
+更新不會動到工作區、憑證或記憶。
+以 cargo 或套件管理員安裝的程式不會被取代。
+
+'''
+uninstall = '''
+nico uninstall — 解除安裝程式
+
+移除服務單元、程式本體與 `nico-agents` 連結。
+設定、憑證、工作區與記憶都會保留。
+
+選項：
+  --purge   同時刪除資料目錄（需輸入 `delete` 確認）
+  --yes     不再詢問確認
+
+'''
+dream = '''
+nico dream — 立即執行一次「做夢」
+
+nico dream            整理上次執行後新增的經歷
+nico dream --force    即使沒有新內容也執行
+
+'''
+quarantine = '''
+nico quarantine — 結果不確定的訊息
+
+nico quarantine list                     待處理的記錄
+nico quarantine show <name>              完整記錄（JSON）
+nico quarantine discard <name>           刪除一筆記錄
+nico quarantine retry <name> [--force-unsafe]
+
+'''
+no_topic = "沒有關於 `{topic}` 的說明"
+
+[common]
+tagline = "一隻記性很好的小助手。"
+error = "錯誤"
+yes = "是"
+no = "否"
+enabled = "已啟用"
+disabled = "已停用"
+never = "從未"
+unset = "（未設定）"
+interrupted = "已中斷"
+
+[common.err]
+cannot_create = "無法建立 {path}"
+cannot_write = "無法寫入 {path}"
+
+[cli.err]
+needs_value = "{flag} 需要一個值"
+bad_lang = "不支援的語言 `{value}`；支援的語言：{supported}"
+config_get_usage = "用法：nico config get <key>"
+config_set_usage = "用法：nico config set <key> <value>   （可用鍵見 `nico config`）"
+config_unknown = "未知的 config 子指令 `{cmd}`；用法：nico config [path|edit|get <key>|set <key> <value>]"
+lines_number = "--lines 需要一個數字"
+dream_extra = "多餘的參數 `{arg}`；用法：nico dream [--force]"
+workspace_unknown = "未知的 workspace 子指令 `{cmd}`；用法：nico workspace [init|status]"
+service_unknown = "未知的 service 操作 `{action}`；用法：nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
+auth_unknown = "未知的 auth 目標 `{target}`；用法：nico auth [deepseek|openai|ilink|status]"
+quarantine_unknown = "未知的 quarantine 操作 `{action}`；用法：nico quarantine [list|show|discard|retry] [name] [--force-unsafe]"
+unknown_command = '''
+未知指令 `{cmd}`
+
+執行 `nico --help` 查看可用指令。
+'''
+
+[config]
+title = "Nico 設定"
+not_created = "（尚未建立）"
+seconds = "{n} 秒"
+permissions.trust = "OS 帳戶信任邊界（bash/read/write/edit）"
+permissions.blocked = "已阻擋（舊版 allow_write = false；請確認 v0.4.0 權限模型）"
+context_value = "{tokens} tokens · 每份文件 {doc} 位元組 · 技能索引 {skills} 位元組"
+dreaming_value = "{state} · 每 {interval} 秒 · 閒置 {idle} 秒 · {model_calls} 次模型 / {tool_calls} 次工具呼叫"
+footer = "環境變數會覆蓋以上設定值；憑證絕不會儲存在此處。"
+saved_label = "已儲存："
+saved = "{saved} 已於 {path} 更新 {key}"
+service_old = "背景服務仍在使用舊設定執行。"
+service_restart = "重新啟動服務以套用變更：`nico restart`"
+language_invalid = "不支援的語言 `{value}`；支援：{supported}"
+language_stored_invalid = "設定檔中的語言 `{value}` 無效；支援：{supported}"
+no_editor = "未設定編輯器：請設定 $EDITOR（例如 `export EDITOR=vim`）"
+editor_empty = "$EDITOR 為空"
+editor_run = "無法執行 {program}"
+editor_exit = "編輯器結束狀態異常：{status}"
+edited_invalid = "編輯後的設定無法使用"
+valid = "設定有效"
+
+[config.row]
+file = "設定檔"
+state = "狀態目錄"
+workspace = "工作區"
+sessions = "工作階段記錄"
+language = "介面語言"
+provider = "模型供應商"
+effort = "推理強度"
+timeout = "逾時時間"
+permissions = "執行權限"
+context = "上下文預算"
+dreaming = "做夢整理"
+dream_model = "做夢模型"
+
+[config.err]
+endpoint_parse = "端點 URL 無效"
+endpoint_url = "端點必須是完整的 http(s) URL"
+env_int = "{name} 必須是整數"
+field_int = "設定項目 `{field}` 必須是整數"
+env_bool = "{name} 必須是 1/0/true/false 之一，實際為 `{value}`"
+field_bool = "設定項目 `{field}` 必須是布林值"
+range = "{name} 必須在 {min}..{max} 範圍內，實際為 {value}"
+invalid_toml = "Nico 設定檔格式無效：{path}"
+language_value = "language 必須是 {supported} 之一"
+provider = "provider 必須是 deepseek 或 openai"
+openai_model = "OpenAI 需要指定模型（設定項目 `model` 或 NICO_MODEL）"
+dream_provider = "dream.provider 必須是 deepseek 或 openai"
+integer = "{name} 必須是整數"
+boolean = "{name} 必須是 true 或 false"
+url = "{name} 必須是完整的 http(s) URL"
+url_scheme = "{name} 必須是 http 或 https URL"
+choice = "{name} 必須是 {choices} 之一"
+unknown = "未知設定項目 `{name}`；執行 `nico config` 查看支援的鍵"
+unknown_plan = "設定計畫中包含未知設定項目 `{name}`"
+unknown_short = "未知設定項目 `{name}`"
+rejected = "`{name} = {literal}` 遭到拒絕"
+plan_rejected = "新設定遭到拒絕"
+unset_breaks = "移除 `{name}` 會導致設定無法使用"
+
+[prompt]
+require_tty = '''
+{what}需要互動式終端機，但目前的標準輸入/輸出並非終端機。
+請在終端機中執行，或使用非互動式參數（`nico --help`）。
+'''
+this_question = "此操作"
+no_choices = "沒有可供選擇的項目"
+invalid_default = "預設選項無效"
+default_marker = "（預設）"
+input_ended = "在輸入回答前輸入串流已結束"
+answer_required = "請輸入內容"
+input_hidden = "輸入內容已隱藏"
+hidden_read_failed = "無法讀取隱藏輸入"
+cannot_read = "無法讀取輸入：{error}"
+choice_range = "請選擇 1 到 {max} 之間的數字"
+choice_no_match = "`{input}` 不符合任何選項"
+choice_ambiguous = "`{input}` 符合多個選項，請輸入數字"
+confirm_invalid = "請輸入 y 或 n，而不是 `{input}`"
+
+[auth.deepseek]
+prompt = "DeepSeek API 金鑰（輸入已隱藏）："
+saved = "DeepSeek 憑證已儲存在私有資料目錄中。"
+invalid = "金鑰無效"
+missing = "找不到 DeepSeek 金鑰：請執行 nico auth deepseek 或設定 DEEPSEEK_API_KEY"
+empty = "DeepSeek 金鑰為空"
+
+[auth]
+doc_dir_label = "文件目錄"
+session_dir_label = "工作階段目錄"
+overlap_err = "{what}不得與憑證目錄重疊"
+
+[auth.cred]
+missing = "缺少"
+stored = "已儲存 · 未驗證"
+access_valid = "已驗證 · 存取權杖剩餘有效期 {duration}"
+refresh_on_use = "存取權杖已過期 · 下次使用時重新整理"
+reauthorize = "需要重新授權"
+
+[auth.status]
+title = "Nico 憑證"
+row_model = "模型"
+row_wechat = "微信"
+missing_hint = "缺少 — {hint}"
+wechat_bound = "已綁定 · 已記錄主人"
+
+[status]
+title = "Nico 狀態"
+
+[status.row]
+service = "服務"
+uptime = "執行時間"
+pid = "PID"
+rss = "記憶體 RSS"
+cgroup = "服務 cgroup"
+provider = "供應商"
+model = "模型"
+credentials = "憑證"
+wechat = "微信"
+owner = "主人綁定"
+dreaming = "做夢"
+last_dream = "上次做夢"
+next_dream = "下次做夢"
+workspace = "工作區"
+config = "設定檔"
+
+[status.service]
+running = "執行中"
+foreground = "執行中（前景）"
+stopped = "已停止"
+failed = "啟動失敗"
+not_installed = "未安裝"
+unsupported = "無法使用"
+
+[status.channel]
+not_configured = "未設定"
+configured = "已設定"
+connected = "已連線"
+last_known = "上次已知（心跳已過期）"
+expired = "授權已過期"
+
+[status.owner]
+not_bound = "未綁定"
+authorized = "已授權"
+expired = "授權已過期"
+unknown = "已綁定 · 未驗證"
+
+[status.provider]
+openai = "OpenAI 訂閱"
+deepseek = "DeepSeek API"
+
+[status.duration]
+days = "{d}天 {h}小時 {m}分"
+hours = "{h}小時 {m}分"
+minutes = "{m}分 {s}秒"
+seconds = "{s}秒"
+
+[status.dream]
+disabled = "已停用"
+running = "正在做夢"
+idle = "閒置 · 已啟用"
+after_run = "本次整理完成後"
+when_idle = "閒置時（尚未執行過）"
+
+[status.workspace]
+ready = "已就緒"
+uninitialized = "尚未初始化"
+
+[status.verdict]
+needs_setup = "Nico 需要初始化設定。請執行 `nico setup`。"
+purring = "系統運作順暢，一切正常。"
+failed = "Nico 啟動失敗。請執行 `nico logs` 查看記錄。"
+unsupported = "目前環境沒有支援的服務管理員。請執行 `nico serve` 於前景啟動。"
+not_installed = "已設定但尚未執行。可執行 `nico service install` 安裝服務。"
+stopped = "已設定但服務已停止。可執行 `nico start` 啟動。"
+
+[doctor]
+title = "Nico 診斷"
+
+[doctor.section]
+host = "主機環境"
+binary = "執行檔"
+config = "設定檔"
+state = "狀態目錄"
+workspace = "工作區"
+credentials = "憑證目錄"
+model = "模型"
+channel = "通訊管道"
+dreaming = "做夢整理"
+service = "背景服務"
+runtime = "執行狀態"
+
+[doctor.check]
+platform = "執行平台"
+libc = "C 執行庫"
+account = "執行帳戶"
+path = "程式路徑"
+in_path = "於 PATH 中"
+version = "版本"
+file = "設定檔"
+provider = "模型供應商"
+permissions = "權限模型"
+state_dir = "狀態目錄"
+workspace = "工作區"
+cred_dir = "憑證目錄"
+directory = "目錄"
+core_docs = "核心文件"
+tool_guidance = "工具說明"
+sessions = "工作階段記錄"
+credential = "模型憑證"
+live_request = "即時連線測試"
+wechat_cred = "微信憑證"
+owner_binding = "主人綁定"
+wechat = "微信"
+configuration = "設定狀態"
+last_run = "上次執行"
+systemd = "systemd"
+unit = "服務單元"
+enabled_at_boot = "開機自動啟動"
+lingering = "使用者駐留 (Linger)"
+channel = "管道狀態"
+process = "程序狀態"
+dir_perms = "目錄權限"
+file_perms = "檔案權限"
+
+[doctor.detail]
+libc_musl = "靜態連結 (musl)：無外部執行庫相依性"
+libc_dynamic = "動態連結；正式發布的 Linux 版本為靜態建置"
+root = "目前以 root 執行：Nico 的 bash 工具將以 root 權限執行指令"
+not_in_path = "{dir} 不在 PATH 中"
+no_binary_path = "無法判斷目前的程式路徑"
+missing_file = "{path} 不存在"
+allow_write_false = "舊版 allow_write = false 在 v0.4.0 中會阻擋啟動（bash 以 OS 帳戶權限執行）"
+all_docs = "五份核心文件均已存在"
+missing_docs = "缺少：{docs}"
+answered = "已回應（耗時 {secs} 秒）"
+live_skipped = "已略過（傳入 --network 可送出一次輕量測試請求）"
+present = "已存在"
+bound = "已綁定"
+wechat_unconfigured = "未設定（僅終端機模式）"
+dream_incomplete = "上次做夢執行未完成；下次執行將重新整理該段經歷"
+unit_active = "已啟用（執行中），PID {pid}"
+unknown_reason = "未知原因"
+unit_failed = "已失敗（{result}），結束碼 {code}"
+unit_inactive = "已安裝，目前狀態：{state}"
+linger_off = "未開啟：最後一個登入工作階段結束時服務會停止"
+linger_unknown = "未知（loginctl 無法使用）"
+not_installed = "未安裝"
+channel_connected = "已連線"
+channel_configured = "已設定，目前無即時連線"
+channel_last_known = "上次已知（心跳已過期）"
+channel_expired = "授權已過期"
+channel_not_configured = "未設定"
+process_unmanaged = "未受託管（無服務管理員）"
+dir_missing = "{path} 不存在"
+dir_not_dir = "{path} 不是目錄"
+dir_writable = "{path}（可寫入）"
+dir_not_writable = "{path} 無法寫入：{error}"
+perms_open = "{path} 權限為 {mode}（同群組或其他使用者可讀取）"
+
+[doctor.advice]
+root = "若需作業系統層級的權限隔離，請使用專用的非 root 帳戶"
+not_in_path = "執行 `export PATH=\"{dir}:$PATH\"`（可寫入 shell 設定檔以永久生效），或直接使用 {bin}"
+run_setup = "請執行 `nico setup`"
+allow_write_false = "執行 `nico config set allow_write true`（或移除 allow_write）以確認 v0.4.0 權限模型，或繼續使用 v0.3.1"
+config_edit = "請使用 `nico config edit` 修復設定檔"
+workspace_init = "執行 `nico workspace init`（絕不會覆寫現有文件）"
+legacy_docs = "可選：方便時可自行檢視這些使用者文件；Nico 絕不會自動覆寫它們"
+run_auth = "請執行 `nico auth {provider}`"
+live_request = "請檢查金鑰與模型名稱，然後重新執行 `nico auth`"
+wechat_setup = "若需接入微信管道，請執行 `nico setup` 並選擇微信"
+serve_foreground = "請使用 `nico serve` 於前景執行，或使用你自己的行程管理工具"
+unit_failed = "執行 `nico logs --lines 50` 查看結束原因"
+unit_start = "執行 `nico start` 啟動服務"
+service_enable = "執行 `nico service enable` 啟用開機自動啟動"
+linger_enable = "執行 `loginctl enable-linger $USER`"
+service_install = "執行 `nico service install`"
+perms_open = "請使用 chmod 將目錄權限設為 700、檔案設為 600"
+
+[doctor.detail.legacy_docs]
+one = "{docs} 中仍提及已移除的 v0.3 文件工具（執行期提示詞已將其取代為 bash/read/write/edit）"
+other = "{docs} 中仍提及已移除的 v0.3 文件工具（執行期提示詞已將其取代為 bash/read/write/edit）"
+
+[doctor.detail.sessions]
+one = "{count} 筆工作階段記錄，共 {size}"
+other = "{count} 筆工作階段記錄，共 {size}"
+
+[doctor.spinner]
+asking_model = "正在請求模型"
+
+[doctor.plural.problems]
+one = "{count} 個問題"
+other = "{count} 個問題"
+
+[doctor.plural.warnings]
+one = "{count} 則警告"
+other = "{count} 則警告"
+
+[doctor.summary]
+problems_and_warnings = "發現 {problems}與 {warnings}。"
+warnings_only = "沒有嚴重問題，有 {warnings}。"
+ok = "所有檢查均正常。"
+
+[setup.allow_write]
+warning = "目前設定含有來自 v0.3.x 的舊設定 `allow_write = false`。自 v0.4.0 起，Nico 引入了以部署帳戶 OS 權限執行的通用 `bash` 工具，`allow_write = false` 已無法繼續保證唯讀運作。"
+confirm = "確認採用 v0.4.0 的 OS 帳戶權限模型並啟用工具嗎？"
+cancelled = "已取消設定：保留了舊版 `allow_write = false`。若需要唯讀文件助手，請維持使用 v0.3.1。"
+
+[setup.welcome]
+title = "歡迎使用 Nico"
+intro = "讓我們先互相認識一下吧。"
+ctrl_c = "隨時按 Ctrl-C 中斷，已設定的內容都會妥善保留。"
+root_warn = "目前以 root 執行：Nico 的 bash 工具會以 root 權限執行指令。若需系統層級的權限隔離，請改用專用的非 root 帳戶。"
+
+[setup.non_tty]
+title = "Nico 初始化設定"
+note = "標準輸入/輸出並非終端機，因此無法進行互動式提問。"
+permissions_blocked = "已阻擋（舊版 allow_write = false；請確認 v0.4.0 權限模型）"
+ready = "已就緒"
+missing = "尚未設定"
+already_running = "Nico 已在執行中，無需其他操作。"
+needs_tty = "初始化需要終端機來輸入模型金鑰並掃描微信 QR Code。"
+run_tty = "請在終端機（例如透過 SSH）執行："
+or_parts = "或分步單獨設定："
+
+[setup.non_tty.row]
+permissions = "執行權限"
+workspace = "工作區"
+credentials = "模型憑證"
+owner = "微信主人"
+service = "背景服務"
+
+[setup.workspace]
+title = "工作區"
+desc = "Nico 記住的一切都以文件形式存放在同一個目錄中：人格、記憶、知識、技能與原始對話記錄。"
+question = "希望將 Nico 的工作區設在哪裡？"
+keep = "使用此目錄"
+choose_other = "選擇其他目錄"
+prompt_dir = "工作區目錄路徑"
+must_be_abs = "工作區路徑必須是絕對路徑（目前為 {path}）"
+existing = "偵測到現有工作區，未覆寫任何檔案。"
+ready = "工作區已就緒"
+created = "已建立：{items}"
+not_writable = "{path} 無法寫入"
+
+[setup.model]
+title = "模型"
+provider_question = "選擇模型供應商"
+unsupported_provider = "不支援的模型供應商：{provider}"
+name_openai = "你的 ChatGPT 帳戶可用的模型名稱"
+name_default = "模型名稱"
+verify_confirm = "現在傳送一次極小的測試請求來驗證憑證嗎？（會消耗少量額度）"
+verify_skipped = "已略過：憑證已儲存，但尚未驗證。"
+spinner = "正在測試模型連線"
+answered = "{model} 已回應（耗時 {secs} 秒）"
+fail_retry = "重試"
+fail_reenter = "重新輸入憑證"
+fail_keep = "保留設定，暫不驗證"
+fail_stop = "先停在這裡（已寫入設定會保留）"
+stopped = "設定在驗證前停止；憑證就緒後再次執行 `nico setup` 即可"
+
+[setup.provider]
+deepseek = "DeepSeek — API 金鑰"
+deepseek_hint = "deepseek-chat 及其他模型"
+openai = "OpenAI — ChatGPT 訂閱"
+openai_hint = "OAuth 裝置碼登入"
+
+[setup]
+what_now = "接下來要如何處理？"
+
+[setup.deepseek]
+already_stored = "已存有 DeepSeek 金鑰"
+keep = "保留現有金鑰"
+enter_new = "輸入新金鑰"
+secret_prompt = "請貼上你的 DeepSeek API 金鑰（輸入不會顯示）"
+saved = "DeepSeek 金鑰已儲存在私有憑證目錄"
+
+[setup.openai]
+already_stored = "已存有 OpenAI ChatGPT 登入憑證"
+keep = "保留現有登入"
+sign_in_again = "重新登入"
+device_note = "無需本機瀏覽器：在任一裝置開啟下方網址並輸入裝置碼即可。"
+failed = "OpenAI 登入未完成"
+authorized = "OpenAI 訂閱已授權"
+
+[setup.channel]
+title = "通訊管道"
+question = "平時要透過哪種方式交流？"
+wechat = "微信（iLink）"
+wechat_hint = "掃碼綁定一次即可；僅限主人對話"
+terminal = "僅終端機對話"
+terminal_hint = "`nico chat`，不接入外部管道"
+terminal_note = "已選擇僅終端機模式：日後如需接入管道，再啟動 `nico serve` 即可。"
+
+[setup.wechat]
+already_bound = "Nico 已綁定一個微信帳號"
+keep = "保留目前綁定的帳號"
+scan_new = "掃描新的 QR Code"
+kept = "已保留現有微信授權"
+scan_note = "請使用要作為 Nico 主人的微信帳號掃描下方 QR Code。"
+authorized = "微信已授權並綁定主人"
+owner_changed = "這是一個新的微信帳號：今後只有該帳號能與 Nico 對話。"
+no_owner_binding = "微信登入未產生主人綁定資訊"
+fail_retry = "重新產生 QR Code"
+fail_terminal = "暫時只使用終端機模式"
+stopped = "設定在管道設定階段停止；準備好後再次執行 `nico setup` 即可"
+
+[setup.dream]
+title = "記憶與做夢"
+desc_1 = "在你離開時，Nico 可以自行整理最近的對話與記憶。"
+desc_2 = "做夢會呼叫你設定的模型，並可能消耗模型額度。"
+confirm = "允許 Nico 定期做夢整理記憶嗎？"
+inherit_confirm = "做夢時使用與對話相同的模型嗎？"
+provider_question = "做夢要使用哪個模型供應商？"
+model_prompt = "做夢使用的模型名稱"
+enabled_msg = "已啟用做夢"
+disabled_msg = "已停用做夢"
+
+[setup.service]
+title = "背景服務"
+unsupported_hint = "你隨時可以透過 `nico serve` 在前景啟動 Nico。"
+desc = "背景服務可讓 Nico 在關閉 SSH 後繼續保持在線，並支援開機自動啟動。"
+already_running = "已有背景服務正以舊設定執行。"
+question = "要讓 Nico 在背景持續保持清醒嗎？"
+choice_restart = "繼續執行（以新設定重新啟動）"
+choice_install = "立即安裝並啟動"
+choice_hint = "systemd 服務"
+choice_configure_only = "僅完成設定，稍後手動啟動"
+choice_foreground = "僅前景執行"
+later_configure = "稍後可透過 `nico service install && nico start` 安裝並啟動。"
+later_foreground = "需要時執行 `nico serve` 即可啟動。"
+restart_required = "正在執行的服務仍使用舊設定；執行 `nico restart` 可套用新設定。"
+no_binary = "無法定位目前執行的執行檔"
+spinner = "正在安裝並啟動服務"
+installed_running = "服務已安裝並正在執行"
+installed_starting = "服務已安裝，正在啟動中"
+install_failed_hint = "設定已保留。可執行 `nico doctor` 與 `nico logs` 排查問題。"
+linger_off = "目前未開啟使用者駐留 (Linger)：登出最後一個工作階段後，服務將會停止。"
+linger_confirm = "要為目前使用者開啟駐留（Linger），讓 Nico 隨系統啟動嗎？（`loginctl enable-linger`）"
+linger_enabled = "已開啟使用者駐留"
+linger_note_enabled = "已開啟駐留 (linger)"
+linger_note_manual = "執行 `loginctl enable-linger $USER` 可支援開機自動啟動"
+linger_note_unknown = "駐留狀態未知"
+not_stayed_active = "服務未能維持運作（狀態：{active}/{sub}）"
+unit_missing = "systemd 未回報此服務單元"
+
+[setup.service_plan]
+install = "已安裝並啟動"
+configure_only = "尚未啟動（僅完成設定）"
+foreground = "前景執行（`nico serve`）"
+
+[setup.summary]
+title = "Nico 設定完成"
+cred_verified = "已驗證"
+cred_unverified = "已儲存，未驗證"
+wechat_terminal = "僅終端機"
+wechat_bound = "已授權 · 主人已綁定"
+wechat_none = "未設定"
+dream_custom = "已啟用 · {provider} / {model}"
+dream_same = "已啟用 · 與對話相同模型"
+service_restart_req = "執行中 · 需要重新啟動以套用新設定"
+owner_changed = "已切換為剛剛掃碼的帳號"
+awake = "Nico 已經醒來囉。"
+not_running = "Nico 已設定完成，但尚未開始執行。"
+wechat_hello = "現在可以用主人微信傳送訊息打聲招呼了。"
+next = "常用指令：`nico status`、`nico chat`、`nico logs`、`nico doctor`。"
+farewell = "我們待會見。"
+
+[setup.summary.row]
+language = "介面語言"
+workspace = "工作區"
+provider = "供應商"
+model = "模型"
+credentials = "憑證"
+wechat = "微信"
+dreaming = "做夢"
+service = "服務"
+owner = "主人"
+boot = "開機啟動"
+config = "設定檔"
+
+[setup.dream_summary]
+disabled = "已停用"
+running = "正在執行"
+never = "已啟用，尚未執行過"
+last = "已啟用，上次成功 {time}"
+
+[chat]
+greeting_hint = "輸入訊息並按 Enter 傳送；輸入 `/exit` 或按 Ctrl-D 結束對話。"
+goodbye = "再見。"
+no_message = "沒有輸入訊息：請透過命令列參數或標準輸入傳入"
+
+[serve]
+wechat_not_configured = "尚未設定微信；請執行 `nico setup` 或 `nico auth ilink`（若僅於終端機使用，請執行 `nico chat`）"
+not_started_label = "未啟動："
+already_running = "{prefix} 目前憑證目錄已有另一個 Nico 接收器正在執行"
+stop_other = "請先停止另一個執行個體（`nico stop` 或前景的 `nico serve`）。"
+
+[service]
+installed = "已安裝服務單元："
+installed_running_note = "服務正在執行，且已設為開機自動啟動。"
+installed_start_note = "請用 `nico start` 啟動；同時也已設為開機自動啟動。"
+none_to_remove = "未安裝服務單元，無需移除。"
+unit_removed = "已移除服務單元"
+not_installed_err = "服務尚未安裝；請先執行 `nico service install`（或使用 `nico serve` 於前景執行）"
+fg_running_start = "前景接收器已經在執行中（PID {pid}）"
+fg_stop_first = "請先停止它，或繼續直接使用前景 `nico serve`。"
+started = "服務已啟動"
+watch_logs = "可用 `nico logs --follow` 即時檢視記錄。"
+stopped = "服務已停止（記憶與工作階段記錄保持不變）"
+fg_still_running = "前景接收器（PID {pid}）仍在執行；它不受 systemd 管理"
+fg_holds_lock = "前景接收器（PID {pid}）仍在執行並持有管道鎖定"
+restarted = "服務已重新啟動"
+enabled = "已啟用開機自動啟動"
+disabled = "已關閉開機自動啟動"
+unknown_action = "未知的 service 操作 `{action}`"
+none_installed = "未安裝服務單元。"
+status_label = "服務"
+status_line = "{label} {active} ({active}/{sub}) PID {pid}"
+
+[service.unavailable]
+no_systemd = "目前平台不支援 systemd 服務"
+no_systemctl = "找不到 systemctl；若需背景守護執行，請使用你自己的行程管理工具"
+unreachable = "無法連線至 systemd 管理員（systemd 是否正在執行？）"
+
+[service.err]
+unavailable = '''
+{reason}
+前景替代方案：`nico serve`
+'''
+home_relative = "安裝服務時 HOME 必須是絕對路徑（目前為 `{path}`）"
+config_relative = "安裝服務時 NICO_CONFIG 必須是絕對路徑（目前為 `{path}`）"
+relative_config_path = "設定項目 `{label}` 目前是相對路徑 `{value}`。服務會在自己的 WorkingDirectory 中執行，這會導致 CLI 與服務存取到不同目錄的資料。請在 {path} 中將 `{label}` 改為絕對路徑後重試。"
+not_ours = "{path} 並非由 Nico 建立的檔案；已保留原樣"
+root_user_manager_unreachable = "無法存取 root 的使用者層級 systemd 管理員，因此無法安全停止舊服務。請先登入一次（或啟動 user manager）後重試；本次未做任何變更。"
+rollback_complete = '''
+{error}
+已還原先前的部署狀態（服務單元檔、開機啟用與執行狀態）；未更動任何使用者資料。
+'''
+rollback_partial = '''
+{error}
+回復作業未能完全完成：{notes}
+請用 `systemctl status {unit}` 與 `systemctl --user status {unit}` 檢查執行狀況。
+手動復原指令：
+  systemctl {flag} stop {unit}
+  systemctl {flag} disable {unit}
+  systemctl {flag} daemon-reload
+{user_commands}
+'''
+legacy_user_unreachable = "無法存取使用者層級 systemd 管理員，因此無法停止位於 {path} 的舊服務。請在使用者管理員可用後執行 `systemctl --user stop {unit}` 再重試；本次未移除任何檔案。"
+legacy_still_running = "舊的使用者層級服務仍在執行；請先執行 `systemctl --user stop {unit}` 後重試"
+failed_exit = "服務失敗並結束（狀態碼 {code}）：請執行 `nico logs` 查看原因"
+not_running = "服務未在執行（{state}）"
+unit_disappeared = "systemd 中的服務單元已消失"
+no_process = "服務未能啟動任何程序"
+pid_changed = "檢查期間服務程序發生了變化（{state}）"
+linger_failed = "`loginctl enable-linger {user}` 執行失敗{detail}；若需開機自動啟動，請手動執行該指令"
+no_journalctl = "無法執行 journalctl（系統是否已啟用 systemd-journald？）"
+journalctl_exit = "journalctl 結束異常：{status}"
+
+[service.err.restarted]
+one = "服務重新啟動了 {count} 次：請執行 `nico logs` 查看原因"
+other = "服務重新啟動了 {count} 次：請執行 `nico logs` 查看原因"
+
+[install.method]
+managed = "由 install.sh 安裝"
+cargo = "透過 cargo 安裝"
+system = "由系統套件管理員安裝"
+other = "手動安裝"
+
+[install.explain]
+managed = "此安裝由 Nico 管理，可直接更新。"
+cargo = "此副本是透過 cargo 安裝的；請使用 `cargo install nico-agents --force` 更新，而非 `nico update`。"
+system = "此副本由套件管理員管理；請透過對應的套件管理員更新，而非 `nico update`。"
+other = "此副本為手動安裝。"
+
+[install.err]
+no_exe = "無法判斷目前執行的執行檔路徑"
+no_parent = "已安裝的執行檔沒有上層目錄"
+dir_not_writable = "{dir} 無法寫入；請使用安裝指令碼重裝或自行使用 sudo"
+cannot_exec = "無法執行 {path}"
+version_exit = "`--version` 結束異常：{status}"
+version_mismatch = "新程式回報的版本為 `{got}`，預期應為 {expected}"
+cannot_backup = "無法將 {target} 備份至 {backup}"
+cannot_replace = "無法取代 {target}（舊版本仍保存在 {backup}）"
+cannot_copy_back = "無法還原備份 {backup}"
+cannot_restore = "無法復原 {target}"
+
+[install.confirm]
+needs_tty = "確認更新需要互動式終端機；無人值守請傳入 --yes"
+will_replace = "將把 {path} 取代為 v{version}。"
+prompt = "現在安裝此更新嗎？"
+
+[update]
+spinner.checking = "正在向 GitHub 查詢最新版本"
+prerelease_warn = "{tag} 是預發行版本；僅在明確指定時才會安裝。"
+up_to_date = "Nico 已是最新版本（v{current}）。"
+newer_local = "目前版本 v{current} 比已發布的 v{published} 更新；不會降級。"
+current_label = "目前版本"
+from_line = "來源：{url}（{size}）"
+available = "發現新版本；執行 `nico update` 即可安裝。"
+cancelled = "已取消；未做任何變更。"
+spinner.downloading = "正在下載發行套件"
+untouched = "已安裝的版本未被更動。"
+checksum_verified = "校驗碼已通過驗證"
+new_binary_runs = "新版本程式執行正常"
+service_stopped = "服務已停止"
+installed_to = "已安裝 v{version} 至 {path}"
+service_restarted = "服務已重新啟動並維持正常運作"
+rolled_back = "已回復至 v{current}。"
+restored_running = "v{current} 已恢復執行"
+check_logs_failed = "請執行 `nico logs` 查看更新失敗的原因。"
+restore_failed = "v{current} 也未能恢復執行：{error}"
+backup_location = "請檢查 `nico logs`。舊版本程式位於 {backup}"
+done_note = "舊版本已保留於 {backup}。工作區、憑證與記憶均未被更動；v{version} 使用相同的文件格式。"
+done = "已更新至 v{version}。"
+
+[update.err]
+request_failed = "請求 {url} 失敗"
+rate_limit = "GitHub 拒絕了請求（HTTP 403，可能觸發了速率限制）；請稍後再試"
+http = "{url} 回傳了 HTTP {status}"
+too_large_len = "{url} 大小為 {length} 位元組，超出 {limit} 位元組限制"
+read_failed = "無法讀取來自 {url} 的回應"
+too_large = "{url} 回傳的資料超出了 {limit} 位元組限制"
+invalid_json = "GitHub 回傳了無效的 JSON"
+prerelease_latest = "最新版本標記為預發行版本，拒絕自動安裝"
+archive_too_large = "壓縮檔超過 {mib} MiB 大小限制"
+invalid_gzip = "發行套件不是有效的 gzip 檔案"
+archive_expands = "發行套件解壓縮後超過 {mib} MiB 限制"
+too_many_entries = "發行套件內包含過多項目"
+tar_size = "tar 項目大小無效"
+tar_truncated = "tar 項目遭到截斷"
+unsafe_path = "發行套件包含不安全的路徑：{name}"
+binary_too_large = "壓縮檔中的程式超過 {limit} 位元組限制"
+entry_type = "發行套件包含不支援的項目類型 `{kind}`（{name}）"
+missing_member = "發行套件中不包含 `{member}`"
+no_platform = "目前平台沒有對應的發行套件"
+no_asset = "版本 {tag} 中沒有 `{name}`；已發布的資源：{published}"
+no_checksums = "該版本缺少 SHA256SUMS 校驗檔"
+checksum_missing = "SHA256SUMS 中未列出 {name}"
+checksum_mismatch = "校驗碼不符：預期 {expected}，實際 {actual}；未安裝任何內容"
+did_not_run = "下載的程式無法執行：{error}"
+cannot_stop_service = "更新前無法停止背景服務"
+did_not_stay_up = "新版本未能維持運作：{error}"
+
+[uninstall]
+title = "解除安裝 Nico"
+intro_1 = "此操作將移除背景服務、程式本體與相容連結。"
+intro_2 = "你的設定、憑證、工作區與記憶都會完整保留。"
+nothing_removed = "未刪除任何內容。"
+no_systemd = "此平台沒有 systemd 服務，無需停止。"
+removed_path = "已移除 {path}"
+leaving_in_place = "保留原檔案不動。"
+deleted_target = "已刪除 {label}：{path}"
+could_not_delete = "無法刪除 {path}：{error}"
+done_purge = "Nico 及其全部記憶均已清除。"
+done_keep = "Nico 已離開；記憶依然留在原地。"
+reinstall_hint = "隨時可以重新安裝；再次設定時會自動沿用以上資料。"
+linger_untouched = "未更動使用者駐留 (Linger) 設定（其他使用者服務可能正依賴它）。"
+
+[uninstall.row]
+configuration = "設定檔"
+credentials = "憑證目錄"
+workspace = "工作區"
+runtime_state = "執行狀態"
+
+[uninstall.purge]
+warning = "--purge 將永久刪除以下目錄及其中的所有內容："
+
+[uninstall.err]
+not_dedicated = "{label} {path} 並非 Nico 專用目錄；已拒絕刪除。若確認不再需要，請自行手動清理。"
+needs_confirmation = "解除安裝需要確認；在非互動式環境下請傳入 --yes"
+cannot_remove = "無法移除 {path}"
+not_managed = "{path} 並非 Nico 管理的目錄"
+cannot_delete = "無法刪除 {path}"
+
+[uninstall.confirm]
+purge = "請輸入 `delete` 以確認刪除程式及上述全部 Nico 目錄"
+keep = "請輸入 `uninstall` 以確認移除程式（你的資料會保留）"
+
+[agent.err]
+overlap = "執行狀態目錄與工作區不得重疊"
+invalid_message = "訊息無效：{bytes} 位元組，上限為 {limit} 位元組"
+model_budget = "單輪模型呼叫次數已達上限（{limit}），本輪未記錄"
+turn_budget = "本輪上下文超出請求預算（約 {cost} tokens，上限 {ceiling}），本次未記錄 — 請傳送新訊息繼續"
+empty_response = "模型回傳了空的最終回覆"
+tool_budget = "單輪工具呼叫次數已達上限（{limit}），本輪未記錄"
+run_cancelled = "執行已取消：使用者正在活躍對話"
+
+[agent.note]
+context_budget = "上下文預算：{note}"
+context_trimmed = "上下文：為控制單次請求大小，僅傳送最近 {kept}/{total} 則訊息。"
+
+[dream.note]
+warning = "做夢：{warning}"
+backlog = "做夢：還有更多經歷待整理；下次執行會從此處繼續。"
+
+[dream.reason]
+no_new = "沒有需要整理的新經歷"
+no_new_warnings = "沒有需要整理的新經歷（{warnings}）"
+user_active = "使用者正在對話中"
+
+[dream.plural.records]
+one = "{count} 筆記錄"
+other = "{count} 筆記錄"
+
+[dream.plural.sessions]
+one = "{count} 個對話"
+other = "{count} 個對話"
+
+[dream.plural.model_calls]
+one = "{count} 次模型呼叫"
+other = "{count} 次模型呼叫"
+
+[dream.plural.tool_calls]
+one = "{count} 次工具呼叫"
+other = "{count} 次工具呼叫"
+
+[dream.cli]
+completed = "做夢 {run_id} 完成：從 {sessions}整理了 {records}；{model_calls}、{tool_calls}。"
+skipped = "已略過做夢：{reason}"
+cancelled = "做夢已取消：{reason}"
+failed = "做夢失敗：{reason}"
+
+[dream.sched]
+unreadable = "無法讀取做夢狀態（{error}）；稍後重試。"
+completed = "做夢完成：從 {sessions}整理了 {records}，{model_calls}，{tool_calls}。"
+skipped = "已略過做夢：{reason}"
+yielded = "做夢已禮讓使用者對話：{reason}"
+failed = "做夢失敗：{error}"
+
+[workspace]
+already_init = "工作區已初始化，未建立新檔案。"
+created = "已建立：{items}"
+context_header = "{mode} 上下文：約 {tokens} / {budget} tokens 預算"
+dream_summary = "{state}（每 {interval} 秒，閒置 {idle} 秒）"
+last_row = "上次成功 {success}   上次狀態 {status}"
+next_due_immediately = "立即可執行（尚無執行記錄）"
+next_due_row = "下次排程     {when}"
+positions_row = "已記錄位置   {count}（目前 {now}）"
+sessions_summary = "{records}，共 {bytes} 位元組"
+
+[workspace.row]
+workspace = "工作區"
+sessions = "工作階段目錄"
+state = "狀態目錄"
+skills = "skills"
+dreaming = "做夢"
+sessions_count = "工作階段記錄"
+
+[workspace.mode]
+awake = "清醒"
+dreaming = "做夢"
+
+[workspace.doc]
+ok = "正常"
+truncated = "已截斷"
+omitted = "未載入"
+
+[workspace.skills_entries]
+one = "{count} 項"
+other = "{count} 項"
+
+[workspace.plural.records]
+one = "{count} 筆記錄"
+other = "{count} 筆記錄"
+
+[ilink.login]
+scan_prompt = "請使用微信掃碼，切勿與他人分享此 QR Code。"
+verify_code = "請輸入微信中顯示的數字驗證碼："
+saved = "微信憑證已私有儲存。"
+scanned = "已掃碼，請在微信中確認登入。"
+stopped = "QR Code 登入已停止（{status}）；如需登入請重試"
+timeout = "QR Code 登入逾時"
+
+[ilink.err]
+need_login = "請先執行 nico auth ilink 完成微信授權"
+already_running = "另一個微信接收器已經在執行中"
+poll_auth = "{message}；請執行 nico auth ilink 重新授權"
+
+[ilink.quarantine]
+isolated = "已將未完成的微信訊息隔離儲存以便排查；接收器繼續執行。"
+
+[ilink.poll]
+backoff = "微信輪詢失敗（{message}）；正在退避重連。"
+
+[ilink.serve]
+started = "Nico 微信接收器已啟動（按 Ctrl-C 或傳送 SIGTERM 停止）。"
+
+[quarantine]
+empty = "目前沒有被隔離的訊息。"
+removed = "已刪除該隔離記錄。"
+requeued_process = "已重新加入處理佇列。請啟動或重新啟動接收器以執行。"
+requeued_send = "已重新加入傳送佇列。請啟動或重新啟動接收器以投遞。"
+
+[quarantine.err]
+missing_name = "缺少隔離記錄名稱"
+invalid_name = "隔離記錄名稱無效（應為 64 位十六進位字元）"
+unknown = "找不到該隔離記錄"
+invalid = "隔離記錄格式無效"
+force_needed = "狀態 {phase} 可能已經執行過工具或傳送過回覆；請先用 `quarantine show` 檢視詳情，僅在確認可接受重複副作用時再加 --force-unsafe 重試"
+unretryable = "狀態 {phase} 無法重試"
+receiver_running = "重新排入佇列前請先停止正在執行的接收器"
+pending_exists = "目前已有另一則待處理訊息；請先處理完再重新排入佇列"
+
+[openai.err]
+device_auth = "OpenAI 裝置授權請求失敗：HTTP {status}"
+auth_failed = "OpenAI 授權失敗：HTTP {status}"
+token_exchange = "OpenAI 權杖交換失敗：HTTP {status}"
+token_fields = "OpenAI 權杖回應缺少必要欄位"
+timeout = "OpenAI 裝置授權逾時"
+need_login = "請先執行 nico auth openai 登入"
+invalid_cred_file = "OpenAI 憑證檔案格式無效"
+reauth_required = "OpenAI 驗證已失效，需要重新登入：請執行 nico auth openai"
+refresh_in_flight = "OpenAI 權杖重新整理結果不確定（權杖可能已輪替）；請執行 nico auth openai"
+missing_refresh = "缺少 refresh token；請執行 nico auth openai"
+refresh_network = "OpenAI 重新整理請求網路異常，結果不確定；請執行 nico auth openai"
+refresh_rejected = "OpenAI 重新整理遭到拒絕（HTTP {status}）；請執行 nico auth openai"
+refresh_unreadable = "無法讀取 OpenAI 重新整理回應，結果不確定；請執行 nico auth openai"
+refresh_missing_tokens = "OpenAI 重新整理回應缺少權杖；請執行 nico auth openai"
+persist_rotated = "無法持久化輪替後的 OpenAI 憑證；請重新授權"
+auth_after_refresh = "重新整理權杖後 OpenAI 驗證仍失敗；請執行 nico auth openai"
+
+[openai.login]
+instructions = '''
+請開啟 https://auth.openai.com/codex/device 並輸入授權碼：{code}
+切勿外洩此授權碼。
+'''
+saved = "OpenAI 訂閱憑證已私有儲存。"
+
+[openai]
+refresh_ok = "OpenAI 存取權杖已重新整理。"
+
+[paths.err]
+no_home = "無法判斷家目錄（未設定 HOME）"
+relative_service_var = "安裝服務時 {name} 必須是絕對路徑（目前為 `{value}`），否則服務會相對於不同目錄解析它"
+
+[runtime.err]
+lock_open = "無法開啟工作區鎖定檔"
+lock_busy = "工作區正被另一個 Nico 程序鎖定，請稍後再試"
+
+[session.err]
+invalid_name = "工作階段名稱無效"
+in_use = "該工作階段正在使用中"
+
+[tools]
+legacy_allow_write = '''
+`allow_write = false` 與 Nico v0.4.0 的執行模型不相容。
+在 v0.3.x 中，`allow_write = false` 用於強制唯讀文件模式；v0.4.0 新增了以部署帳戶 OS 權限執行的通用 `bash` 工具，因此 `allow_write = false` 已無法繼續保證唯讀。
+為避免靜默放行 `bash` 權限，Nico 拒絕啟動。
+若要確認採用 v0.4.0 的 OS 帳戶權限模型，請執行 `nico config set allow_write true`（或移除 `allow_write = false` / 取消設定 `NICO_ALLOW_WRITE`）。若需要唯讀文件助手，請維持使用 v0.3.1。
+'''
+
+[installer]
+usage = '''
+Nico Agents 安裝程式
+
+用法：install.sh [選項]
+
+選項：
+  --lang <code>      介面語言：en、zh-CN、zh-TW、ja
+  --version <tag>    安裝指定版本（例如 v0.4.2）
+  --no-setup         僅安裝程式，不啟動互動式設定精靈
+  --dir <path>       安裝至指定目錄 <path>
+  -h, --help         顯示此說明
+
+安裝程式會下載預編譯執行檔，驗證官方發布的 SHA-256 後進行安裝。
+安裝目錄優先順序：--dir > 現有 Nico 所在目錄 > root 預設 /usr/local/bin、
+一般使用者預設 ~/.local/bin。不需 sudo，絕不修改 shell 設定檔，也絕不會覆寫
+現有設定、憑證或記憶。
+'''
+err_needs_value = "{flag} 需要一個值"
+err_unknown_option = "未知選項：{opt}（請查看 --help）"
+err_bad_lang = "不支援的語言 `{value}`；支援：en、zh-CN、zh-TW、ja"
+tagline = "一隻記性很好的小助手。"
+root_warn = "目前以 root 執行：Nico 的 bash 工具會以 root 權限執行指令。"
+root_hint = "若需系統層級的權限隔離，請改用專用的非 root 帳戶。"
+dir_requested = "已指定"
+dir_existing = "現有安裝位置"
+dir_default_root = "root 預設路徑"
+dir_default = "預設路徑"
+install_dir = "安裝目錄：{dir} {reason}"
+err_no_home = "未設定 HOME；請使用 --dir 指定安裝目錄"
+err_missing_tool = "需要 {tool}，但找不到該指令"
+err_missing_checksum_tool = "需要 sha256sum 或 shasum 來驗證下載檔案"
+err_unsupported_os = "不支援的作業系統：{os}（Nico 支援 Linux 與 macOS）"
+err_unsupported_arch = "不支援的 CPU 架構：{arch}（Nico 支援 x86_64 與 aarch64）"
+platform = "平台：{os} {arch}"
+err_resolve_version = "無法從 {api} 取得最新版本（可能是網路、代理或限流問題）。可傳入 --version v0.4.2 指定版本。"
+prerelease_warn = "{version} 為預發行版本，僅因你明確指定而安裝。"
+release = "版本：{version}"
+err_mktemp = "無法建立暫存目錄"
+warn_legacy_reenable = "無法重新啟用舊的使用者層級服務"
+prev_service_restarted = "已重新啟動原本的服務"
+warn_legacy_fallback = "系統服務未能啟動；已重新拉起原本的使用者層級服務"
+warn_service_not_restarted = "服務未能重新啟動；請執行 `nico status` 與 `nico logs`"
+err_download_asset = "下載失敗：{url}（{version} 中可能沒有 {target} 對應的檔案？）"
+downloaded = "已下載 {asset}"
+err_download_sums = "下載失敗：{url}（該版本缺少校驗碼檔案）"
+err_sums_missing = "SHA256SUMS 中未列出 {asset}"
+err_checksum_mismatch = "{asset} 校驗碼不符（預期 {expected}，實際 {actual}）；未安裝任何內容"
+checksum_verified = "校驗碼已驗證"
+err_archive_unreadable = "無法讀取下載的壓縮檔"
+err_unexpected_type = "壓縮檔包含異常的項目類型：{entry}"
+err_unsafe_path = "壓縮檔包含不安全路徑：{member}"
+err_unexpected_entry = "壓縮檔包含未預期的項目：{member}"
+err_cannot_unpack = "無法解壓縮 {asset}"
+err_missing_binary = "壓縮檔中缺少名為 `{name}` 的常規檔案"
+unpacked = "已解壓縮"
+err_mkdir = "無法建立 {dir}"
+err_not_writable = "{dir} 無法寫入（請用 --dir 指定你有權限的目錄）"
+err_cannot_write = "無法寫入 {dir}"
+err_candidate_no_run = "下載的程式無法執行；未安裝任何內容"
+err_version_mismatch = "下載的程式回報版本為 {got}，但發行版本為 {expected}；未安裝任何內容"
+stopping_service = "正在停止執行中的服務"
+err_cannot_stop_service = "無法停止 nico.service；請手動停止或使用 `nico update`"
+stopping_legacy = "正在停止舊的使用者層級服務"
+err_cannot_stop_legacy = "無法停止舊的使用者層級服務；請先執行 `systemctl --user stop nico.service`"
+warn_legacy_disable = "未能停用舊的使用者層級服務；開機時它可能仍會啟動"
+warn_backup = "未能保留舊版本程式的備份"
+err_cannot_install = "無法將程式安裝至 {dir}"
+warn_compat_create = "未能建立相容連結 {name}（仍可直接使用 {bin}）"
+warn_compat_refresh = "未能重新整理相容連結 {name}（仍可直接使用 {bin}）"
+warn_compat_untouched = "{path} 並非 Nico 程式；已保持原樣"
+err_restored = "新安裝的程式無法執行；已自動復原為上一版本 {prev}"
+err_removed_broken = "新安裝的程式無法執行；已將其移除"
+upgraded = "已將 {path} 從 {prev} 升級至 {new}"
+reinstalled = "已在 {path} 重新安裝 {new}"
+installed = "已安裝 {new} 至 {path}"
+service_restarted = "服務已重新啟動"
+warn_service_did_not_restart = "服務未能重新啟動；請執行 `nico logs` 或 `nico status`"
+warn_entry_exists = "{entry} 已存在且不屬於目前安裝；已保持原樣"
+command_entry = "指令入口：{link}"
+warn_other_copy = "{path} 處存在另一個 Nico 副本；未做更動"
+warn_shadowed = "目前 `{bin}` 指向 {found}，而非剛剛安裝的版本"
+run_new_with = "請用此路徑執行新版本：{path}"
+warn_not_on_path = "`{bin}` 尚未加入你的 PATH（缺少 {dir}）"
+path_cannot_modify = "安裝指令碼無法修改目前 shell 的環境。請在該 shell 中執行："
+path_permanent = "若需永久生效（本指令碼不會自動更動你的設定檔）："
+summary_installed = "Nico Agents v{version} 安裝成功。"
+summary_binary = "程式路徑：{path}"
+summary_get_started = "開始使用："
+no_terminal = "未偵測到終端機，已略過互動式設定。"
+lets_meet = "讓我們先互相認識一下吧。"
+warn_lang_unsupported_old = "目前安裝的版本（{version}）不支援介面語言參數；將以預設方式繼續。"

@@ -14,6 +14,7 @@ use crate::{
     auth::{self, ModelCredential},
     config::Config,
     dream,
+    i18n::{Lang, t, tr},
     service::{self, Availability},
     state::{self, RuntimeState},
     ux::{Accent, Ui},
@@ -43,6 +44,21 @@ impl ServiceView {
             Self::Unsupported => "Not available",
         }
     }
+
+    pub fn localized(self) -> String {
+        self.localized_in(crate::i18n::current())
+    }
+
+    pub fn localized_in(self, lang: Lang) -> String {
+        match self {
+            Self::Running => crate::i18n::t_in(lang, "status.service.running"),
+            Self::Foreground => crate::i18n::t_in(lang, "status.service.foreground"),
+            Self::Stopped => crate::i18n::t_in(lang, "status.service.stopped"),
+            Self::Failed => crate::i18n::t_in(lang, "status.service.failed"),
+            Self::NotInstalled => crate::i18n::t_in(lang, "status.service.not_installed"),
+            Self::Unsupported => crate::i18n::t_in(lang, "status.service.unsupported"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +78,16 @@ impl ChannelView {
             Self::Connected => "Connected",
             Self::LastKnown => "Last known",
             Self::Expired => "Authorization expired",
+        }
+    }
+
+    pub fn localized(self) -> String {
+        match self {
+            Self::NotConfigured => t("status.channel.not_configured"),
+            Self::Configured => t("status.channel.configured"),
+            Self::Connected => t("status.channel.connected"),
+            Self::LastKnown => t("status.channel.last_known"),
+            Self::Expired => t("status.channel.expired"),
         }
     }
 }
@@ -86,6 +112,15 @@ impl OwnerView {
             Self::Authorized => "Authorized",
             Self::Expired => "Authorization expired",
             Self::Unknown => "Bound · unverified",
+        }
+    }
+
+    pub fn localized(self) -> String {
+        match self {
+            Self::NotBound => t("status.owner.not_bound"),
+            Self::Authorized => t("status.owner.authorized"),
+            Self::Expired => t("status.owner.expired"),
+            Self::Unknown => t("status.owner.unknown"),
         }
     }
 }
@@ -253,6 +288,14 @@ pub fn provider_name(provider: &str) -> &str {
     }
 }
 
+pub fn provider_name_localized(provider: &str) -> String {
+    match provider {
+        "openai" | "OpenAI Subscription" => t("status.provider.openai"),
+        "deepseek" | "DeepSeek API" => t("status.provider.deepseek"),
+        other => other.to_owned(),
+    }
+}
+
 /// Human-readable duration: `2d 14h 36m`, `14m 8s`, `42s`.
 pub fn duration(seconds: u64) -> String {
     if seconds >= 86_400 {
@@ -268,6 +311,31 @@ pub fn duration(seconds: u64) -> String {
         format!("{}m {}s", seconds / 60, seconds % 60)
     } else {
         format!("{seconds}s")
+    }
+}
+
+pub fn duration_localized(seconds: u64) -> String {
+    if seconds >= 86_400 {
+        tr(
+            "status.duration.days",
+            &[
+                ("d", &(seconds / 86_400)),
+                ("h", &((seconds % 86_400) / 3600)),
+                ("m", &((seconds % 3600) / 60)),
+            ],
+        )
+    } else if seconds >= 3600 {
+        tr(
+            "status.duration.hours",
+            &[("h", &(seconds / 3600)), ("m", &((seconds % 3600) / 60))],
+        )
+    } else if seconds >= 60 {
+        tr(
+            "status.duration.minutes",
+            &[("m", &(seconds / 60)), ("s", &(seconds % 60))],
+        )
+    } else {
+        tr("status.duration.seconds", &[("s", &seconds)])
     }
 }
 
@@ -301,9 +369,30 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         lines.extend(art.iter().cloned());
         lines.push(String::new());
     }
-    lines.push(format!("  {}", ui.title("Nico status")));
+    lines.push(format!("  {}", ui.title(&t("status.title"))));
     lines.push(String::new());
-    let column = 14;
+    let column = [
+        t("status.row.service"),
+        t("status.row.uptime"),
+        t("status.row.pid"),
+        t("status.row.rss"),
+        t("status.row.cgroup"),
+        t("status.row.provider"),
+        t("status.row.model"),
+        t("status.row.credentials"),
+        t("status.row.wechat"),
+        t("status.row.owner"),
+        t("status.row.dreaming"),
+        t("status.row.last_dream"),
+        t("status.row.next_dream"),
+        t("status.row.workspace"),
+        t("status.row.config"),
+    ]
+    .iter()
+    .map(|text| crate::ux::display_width(text))
+    .max()
+    .unwrap_or(14)
+    .max(14);
     let label = |ui: &Ui, name: &str, value: String, accent: Accent| {
         ui.row(name, &ui.accent(accent, &value), column)
     };
@@ -315,30 +404,50 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     };
     lines.push(label(
         ui,
-        "Service",
-        snapshot.service.label().to_owned(),
+        &t("status.row.service"),
+        snapshot.service.localized(),
         service_accent,
     ));
     if let Some(uptime) = snapshot.uptime_secs {
-        lines.push(label(ui, "Uptime", duration(uptime), Accent::Bold));
+        lines.push(label(
+            ui,
+            &t("status.row.uptime"),
+            duration_localized(uptime),
+            Accent::Bold,
+        ));
     }
     if snapshot.pid > 0 {
-        lines.push(label(ui, "PID", snapshot.pid.to_string(), Accent::Bold));
+        lines.push(label(
+            ui,
+            &t("status.row.pid"),
+            snapshot.pid.to_string(),
+            Accent::Bold,
+        ));
     }
     if let Some(rss) = snapshot.rss_bytes {
-        lines.push(label(ui, "Memory RSS", bytes(rss), Accent::Bold));
+        lines.push(label(ui, &t("status.row.rss"), bytes(rss), Accent::Bold));
     }
     if let Some(cgroup) = snapshot.cgroup_bytes {
-        lines.push(label(ui, "Service cgroup", bytes(cgroup), Accent::Bold));
+        lines.push(label(
+            ui,
+            &t("status.row.cgroup"),
+            bytes(cgroup),
+            Accent::Bold,
+        ));
     }
     lines.push(String::new());
     lines.push(label(
         ui,
-        "Provider",
-        snapshot.provider.clone(),
+        &t("status.row.provider"),
+        provider_name_localized(&snapshot.provider),
         Accent::Bold,
     ));
-    lines.push(label(ui, "Model", snapshot.model.clone(), Accent::Bold));
+    let model_text = if snapshot.model == "(unset)" {
+        t("common.unset")
+    } else {
+        snapshot.model.clone()
+    };
+    lines.push(label(ui, &t("status.row.model"), model_text, Accent::Bold));
     // A stored key is not an authenticated one: only an unexpired access token is
     // evidence by itself, and even that is labelled as what it is.
     let credential_accent = match snapshot.credentials {
@@ -348,7 +457,7 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     };
     lines.push(label(
         ui,
-        "Credentials",
+        &t("status.row.credentials"),
         snapshot.credentials.describe(),
         credential_accent,
     ));
@@ -360,8 +469,8 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     };
     lines.push(label(
         ui,
-        "WeChat",
-        snapshot.channel.label().to_owned(),
+        &t("status.row.wechat"),
+        snapshot.channel.localized(),
         channel_accent,
     ));
     let owner_accent = match snapshot.owner {
@@ -372,20 +481,20 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     };
     lines.push(label(
         ui,
-        "Owner",
-        snapshot.owner.label().to_owned(),
+        &t("status.row.owner"),
+        snapshot.owner.localized(),
         owner_accent,
     ));
     let dreaming = if !snapshot.dreaming_enabled {
-        "Disabled".to_owned()
+        t("status.dream.disabled")
     } else if snapshot.dreaming_running {
-        "Dreaming now".to_owned()
+        t("status.dream.running")
     } else {
-        "Idle · Enabled".to_owned()
+        t("status.dream.idle")
     };
     lines.push(label(
         ui,
-        "Dreaming",
+        &t("status.row.dreaming"),
         dreaming,
         if snapshot.dreaming_running {
             Accent::Purple
@@ -395,9 +504,9 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     ));
     lines.push(label(
         ui,
-        "Last dream",
+        &t("status.row.last_dream"),
         if snapshot.last_dream_ms == 0 {
-            "never".to_owned()
+            t("common.never")
         } else {
             crate::runtime::format_utc(snapshot.last_dream_ms)
         },
@@ -406,18 +515,18 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     if snapshot.dreaming_enabled && snapshot.dreaming_running {
         lines.push(label(
             ui,
-            "Next dream",
-            "after this run".to_owned(),
+            &t("status.row.next_dream"),
+            t("status.dream.after_run"),
             Accent::Dim,
         ));
     } else if snapshot.dreaming_enabled {
         lines.push(label(
             ui,
-            "Next dream",
+            &t("status.row.next_dream"),
             if snapshot.dream_attempted {
                 crate::runtime::format_utc(snapshot.next_dream_ms)
             } else {
-                "when idle (no run yet)".to_owned()
+                t("status.dream.when_idle")
             },
             Accent::Dim,
         ));
@@ -425,11 +534,11 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     lines.push(String::new());
     lines.push(label(
         ui,
-        "Workspace",
+        &t("status.row.workspace"),
         if snapshot.workspace_ready {
-            "Ready".to_owned()
+            t("status.workspace.ready")
         } else {
-            "Not initialized".to_owned()
+            t("status.workspace.uninitialized")
         },
         if snapshot.workspace_ready {
             Accent::Green
@@ -439,7 +548,7 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     ));
     lines.push(label(
         ui,
-        "Config",
+        &t("status.row.config"),
         snapshot.config_path.display().to_string(),
         Accent::Dim,
     ));
@@ -447,26 +556,21 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
     // Setup comes first: on a fresh host, the missing pieces matter more than
     // the service manager, which is only worth mentioning once Nico is running
     // somewhere.
-    let verdict = if !snapshot.workspace_ready || snapshot.credentials.needs_login() {
-        ("Nico needs setup. Run `nico setup`.", Accent::Yellow)
-    } else {
-        match snapshot.service {
-            ServiceView::Running | ServiceView::Foreground => {
-                ("All systems purring.", Accent::Green)
+    let (verdict_text, verdict_accent) =
+        if !snapshot.workspace_ready || snapshot.credentials.needs_login() {
+            (t("status.verdict.needs_setup"), Accent::Yellow)
+        } else {
+            match snapshot.service {
+                ServiceView::Running | ServiceView::Foreground => {
+                    (t("status.verdict.purring"), Accent::Green)
+                }
+                ServiceView::Failed => (t("status.verdict.failed"), Accent::Red),
+                ServiceView::Unsupported => (t("status.verdict.unsupported"), Accent::Yellow),
+                ServiceView::NotInstalled => (t("status.verdict.not_installed"), Accent::Yellow),
+                ServiceView::Stopped => (t("status.verdict.stopped"), Accent::Yellow),
             }
-            ServiceView::Failed => ("Nico failed to start. Try `nico logs`.", Accent::Red),
-            ServiceView::Unsupported => (
-                "No service manager here. Run `nico serve` in the foreground.",
-                Accent::Yellow,
-            ),
-            ServiceView::NotInstalled => (
-                "Configured but not running. Try `nico service install`.",
-                Accent::Yellow,
-            ),
-            ServiceView::Stopped => ("Configured but stopped. Try `nico start`.", Accent::Yellow),
-        }
-    };
-    lines.push(format!("  {}", ui.accent(verdict.1, verdict.0)));
+        };
+    lines.push(format!("  {}", ui.accent(verdict_accent, &verdict_text)));
     lines.push(String::new());
     lines
 }

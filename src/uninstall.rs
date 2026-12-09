@@ -12,6 +12,7 @@
 
 use crate::{
     config::Config,
+    i18n::{t, tr},
     install, paths,
     prompt::Terminal,
     service,
@@ -57,63 +58,73 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
         .map(|config| absolute(config.home.clone()))
         .or_else(|| paths::default_state_dir().ok());
 
-    crate::ux::line(format!("  {}", ui.title("Nico uninstall")));
+    crate::ux::line(format!("  {}", ui.title(&t("uninstall.title"))));
     crate::ux::line("");
-    crate::ux::line(format!(
-        "  {}",
-        ui.dim("This removes the service, the program and the compatibility link.")
-    ));
-    crate::ux::line(format!(
-        "  {}",
-        ui.dim("Your configuration, credentials, workspace and memories are kept.")
-    ));
+    crate::ux::line(format!("  {}", ui.dim(&t("uninstall.intro_1"))));
+    crate::ux::line(format!("  {}", ui.dim(&t("uninstall.intro_2"))));
     crate::ux::line("");
+    let row_col = [
+        t("uninstall.row.configuration"),
+        t("uninstall.row.credentials"),
+        t("uninstall.row.workspace"),
+        t("uninstall.row.runtime_state"),
+    ]
+    .iter()
+    .map(|text| crate::ux::display_width(text))
+    .max()
+    .unwrap_or(14)
+    .max(14);
     let mut kept = Vec::new();
+    let mut kept_display = Vec::new();
     if let Some(path) = config.as_ref().map(|config| config.path.clone()) {
-        kept.push(("Configuration", path));
+        kept.push(("Configuration", path.clone()));
+        kept_display.push((t("uninstall.row.configuration"), path));
     }
     if let Ok(dir) = paths::credentials_dir() {
-        kept.push(("Credentials", dir));
+        kept.push(("Credentials", dir.clone()));
+        kept_display.push((t("uninstall.row.credentials"), dir));
     }
     if let Some(path) = &workspace {
         kept.push(("Workspace", path.clone()));
+        kept_display.push((t("uninstall.row.workspace"), path.clone()));
     }
     if let Some(path) = &state {
         kept.push(("Runtime state", path.clone()));
+        kept_display.push((t("uninstall.row.runtime_state"), path.clone()));
     }
-    for (label, path) in &kept {
-        crate::ux::line(ui.row(label, &path.display().to_string(), 14));
+    for (label, path) in &kept_display {
+        crate::ux::line(ui.row(label, &path.display().to_string(), row_col));
     }
     crate::ux::line("");
 
     // A plan the operator can read before anything is deleted.
     let mut purge_targets = Vec::new();
     if options.purge {
-        for (label, path) in &kept {
+        for (idx, (label, path)) in kept.iter().enumerate() {
+            let disp_label = kept_display[idx].0.clone();
             if *label == "Configuration" {
                 let dir = path
                     .parent()
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| path.clone());
-                purge_targets.push(("Configuration", dir));
+                purge_targets.push((disp_label, dir));
             } else {
-                purge_targets.push((label, path.clone()));
+                purge_targets.push((disp_label, path.clone()));
             }
         }
-        crate::ux::line(format!(
-            "  {}",
-            ui.fail("--purge deletes these directories and everything in them:")
-        ));
+        crate::ux::line(format!("  {}", ui.fail(&t("uninstall.purge.warning"))));
         for (label, path) in &purge_targets {
-            crate::ux::line(ui.row(label, &path.display().to_string(), 14));
+            crate::ux::line(ui.row(label, &path.display().to_string(), row_col));
         }
         crate::ux::line("");
         for (label, path) in &purge_targets {
             if !purge_allowed(path) {
                 bail!(
-                    "{label} {} is not a dedicated Nico directory; refusing to delete it. \
-                     Remove it yourself if it is really not needed.",
-                    path.display()
+                    "{}",
+                    tr(
+                        "uninstall.err.not_dedicated",
+                        &[("label", label), ("path", &path.display())]
+                    )
                 );
             }
         }
@@ -121,17 +132,17 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
 
     if !options.yes {
         if !terminal.is_interactive() {
-            bail!("uninstall needs confirmation; re-run with --yes on a non-interactive shell");
+            bail!("{}", t("uninstall.err.needs_confirmation"));
         }
         let question = if options.purge {
-            "Type `delete` to remove the program and every Nico directory above"
+            t("uninstall.confirm.purge")
         } else {
-            "Type `uninstall` to remove the program (your data stays)"
+            t("uninstall.confirm.keep")
         };
         let expected = if options.purge { "delete" } else { "uninstall" };
-        let answer = terminal.text(question, None)?;
+        let answer = terminal.text(&question, None)?;
         if answer.trim() != expected {
-            crate::ux::line(format!("  {}", ui.dim("Nothing was removed.")));
+            crate::ux::line(format!("  {}", ui.dim(&t("uninstall.nothing_removed"))));
             return Ok(1);
         }
     }
@@ -151,14 +162,11 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
             if service::remove_unit()? {
                 let _ = service::daemon_reload();
                 outcome.removed_service = true;
-                crate::ux::line(format!("  {}", ui.ok("Service unit removed")));
+                crate::ux::line(format!("  {}", ui.ok(&t("service.unit_removed"))));
             }
         }
     } else {
-        crate::ux::line(format!(
-            "  {}",
-            ui.dim("No systemd service on this platform; nothing to stop.")
-        ));
+        crate::ux::line(format!("  {}", ui.dim(&t("uninstall.no_systemd"))));
     }
 
     // --- binary and link --------------------------------------------------
@@ -167,26 +175,34 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
             && install::is_our_link(&link, &binary)
         {
             std::fs::remove_file(&link)
-                .with_context(|| format!("cannot remove {}", link.display()))?;
+                .with_context(|| tr("uninstall.err.cannot_remove", &[("path", &link.display())]))?;
             crate::ux::line(format!(
                 "  {}",
-                ui.ok(&format!("Removed {}", link.display()))
+                ui.ok(&tr("uninstall.removed_path", &[("path", &link.display())]))
             ));
         }
-        std::fs::remove_file(&binary)
-            .with_context(|| format!("cannot remove {}", binary.display()))?;
+        std::fs::remove_file(&binary).with_context(|| {
+            tr(
+                "uninstall.err.cannot_remove",
+                &[("path", &binary.display())],
+            )
+        })?;
         outcome.removed_binary = Some(binary.clone());
         crate::ux::line(format!(
             "  {}",
-            ui.ok(&format!("Removed {}", binary.display()))
+            ui.ok(&tr(
+                "uninstall.removed_path",
+                &[("path", &binary.display())]
+            ))
         ));
     } else {
         crate::ux::line(format!(
             "  {}",
             ui.warn(&format!(
-                "{}: {} — leaving the file in place.",
+                "{}: {} — {}",
                 method.label(),
-                method.explanation()
+                method.explanation(),
+                t("uninstall.leaving_in_place")
             ))
         ));
     }
@@ -199,13 +215,19 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
                     outcome.purged.push(path.clone());
                     crate::ux::line(format!(
                         "  {}",
-                        ui.ok(&format!("Deleted {label}: {}", path.display()))
+                        ui.ok(&tr(
+                            "uninstall.deleted_target",
+                            &[("label", label), ("path", &path.display())]
+                        ))
                     ));
                 }
                 Err(error) => {
                     crate::ux::line(format!(
                         "  {}",
-                        ui.warn(&format!("could not delete {}: {error}", path.display()))
+                        ui.warn(&tr(
+                            "uninstall.could_not_delete",
+                            &[("path", &path.display()), ("error", &error)]
+                        ))
                     ));
                 }
             }
@@ -214,29 +236,17 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
 
     crate::ux::line("");
     if options.purge {
-        crate::ux::line(format!(
-            "  {}",
-            ui.brand("Nico and all of its memories are gone.")
-        ));
+        crate::ux::line(format!("  {}", ui.brand(&t("uninstall.done_purge"))));
     } else {
         crate::art::print(ui, crate::art::Mood::Sleeping, false);
-        crate::ux::line(format!(
-            "  {}",
-            ui.brand("Nico is gone; the memories stay.")
-        ));
-        for (label, path) in &outcome.kept {
-            crate::ux::line(ui.row(label, &path.display().to_string(), 14));
+        crate::ux::line(format!("  {}", ui.brand(&t("uninstall.done_keep"))));
+        for (label, path) in &kept_display {
+            crate::ux::line(ui.row(label, &path.display().to_string(), row_col));
         }
         crate::ux::line("");
-        crate::ux::line(format!(
-            "  {}",
-            ui.dim("Install again any time; setup will reuse everything above.")
-        ));
+        crate::ux::line(format!("  {}", ui.dim(&t("uninstall.reinstall_hint"))));
         if !cfg!(target_os = "linux") {
-            crate::ux::line(format!(
-                "  {}",
-                ui.dim("Lingering was left untouched (other user services may rely on it).")
-            ));
+            crate::ux::line(format!("  {}", ui.dim(&t("uninstall.linger_untouched"))));
         }
     }
     crate::ux::line("");
@@ -278,9 +288,13 @@ fn remove_tree(path: &Path) -> Result<()> {
         return Ok(());
     }
     if !purge_allowed(path) {
-        bail!("{} is not a Nico-managed directory", path.display());
+        bail!(
+            "{}",
+            tr("uninstall.err.not_managed", &[("path", &path.display())])
+        );
     }
-    std::fs::remove_dir_all(path).with_context(|| format!("cannot delete {}", path.display()))
+    std::fs::remove_dir_all(path)
+        .with_context(|| tr("uninstall.err.cannot_delete", &[("path", &path.display())]))
 }
 
 /// The paths `--purge` would delete, for the confirmation screen and tests.

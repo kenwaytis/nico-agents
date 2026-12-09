@@ -1,0 +1,184 @@
+# Nico Agents
+
+[English](README.md) | 简体中文 | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
+
+**一只记性很好的小助手。**
+
+单一二进制文件，一个长期陪伴你的个人助手。
+
+```text
+
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⡞⠕⣄⠀⠀⠀⠀⠀⠀⠀⠀⢀⡔⠝⣦⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡼⡂⠅⡚⣆⡤⠖⡋⠍⡓⠦⣄⡞⡂⠅⡺⡄⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡇⣿⡕⡊⠝⣆⠅⡂⠅⡂⢅⡞⠍⡒⣽⡇⡇⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣽⠋⢹⡆⠅⡚⡅⡂⠅⡂⡝⡂⠅⣾⠉⢻⣽⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⣗⡋⠅⡂⠅⡂⢵⡂⠅⣲⠅⡂⠅⡂⠍⡓⠿⡀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡜⡟⠟⡂⠅⣂⣅⣂⠭⡇⠅⡯⢅⣂⣅⡂⠅⡂⠅⡟⡄⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⢨⠅⡓⠏⡋⢍⡃⠅⡂⠅⡂⠅⡂⠅⡂⠅⣋⠍⡋⠗⡃⢭⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⡃⠅⡆⠅⡂⠁⠂⠅⡂⠀⠂⠅⠂⠀⡂⠅⠂⠁⡂⠅⡆⠅⡃⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢰⡃⣗⠁⠁⡂⠀⠀⠅⠀⠀⠀⠃⠀⠀⠀⠅⠀⠀⡂⠁⢑⡇⣳⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⣒⢽⠀⡇⠲⠚⠉⠉⠓⠆⠀⠀⠀⠖⠋⠉⠙⠲⠂⡇⢸⢕⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣷⢡⡶⠟⢛⡛⠻⣶⠀⠀⠠⣶⠞⢛⡳⢶⣤⢱⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣿⠀⠑⠢⠿⠷⠚⠁⠀⠀⠀⠈⠑⠿⠗⠋⠀⢸⡇⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⡇⣺⠅⣺⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⡂⢽⡂⡇
+⠀⠀⠀⠀⠀⠀⠀⠀⢱⡺⡅⣺⠵⡤⡄⠀⠀⠀⠀⠀⠁⠀⠀⠀⠀⠀⡤⡴⢽⡂⡽⣲⠁
+⠀⠀⠀⠀⠀⠀⠀⠀⢸⡂⡇⡂⡇⣣⡀⠀⠀⠀⠙⠒⠓⠚⠁⠀⠀⠀⣠⡃⡇⡂⡇⣺⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠘⡆⢧⡂⠇⡂⠕⣄⡀⠀⠀⠀⠀⠀⠀⠀⣀⡔⠅⡂⠇⣢⠇⡞⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠱⡍⡂⠅⡂⠅⡂⠍⡓⡖⡒⠖⡒⡖⡋⠅⡂⠅⡂⠅⡊⡵⠁⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠒⠅⢦⣥⠦⡥⣖⢇⡂⡅⣂⢗⡦⡥⢦⣥⠆⠕⠚⠁⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⠤⠒⠉⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠑⠢⢄⡀⠀
+```
+
+Nico 是运行在你自己服务器上的个人智能助手。你通过微信与它对话，它将自己记住的一切都作为文件保存在同一个工作区目录中，并在你离开期间自主整理这些记忆。
+
+Rust 原生实现 · 单一二进制 · 无需数据库 · 无需 Docker · 无任何遥测。
+静态链接的轻量 Linux 二进制文件，空闲内存极低，空闲 CPU 占用接近于零。
+
+> 始终在线，偶尔做梦整理记忆。
+
+## 安装
+
+> 该一键命令用于安装**已发布的版本**。如果本仓库尚未发布版本，安装脚本会提示并停止（参见 [README.md](README.md#releasing) 的发布流程）。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kenwaytis/nico-agents/main/install.sh | bash
+```
+
+这一条命令会自动识别运行平台、下载对应版本、校验官方发布的 SHA-256、安装 `nico` 并启动交互式初始化向导。无需 Rust 工具链、容器运行时或 `sudo`。
+
+全新交互式安装时，安装器会首先询问界面语言（支持 `en`、`zh-CN`、`zh-TW`、`ja`，默认英语，绝不根据系统 Locale 自动切换），随后全程使用所选语言，并将其传递给 `nico setup`。
+
+安装目录按以下优先级确定：
+
+| 场景 | 安装目录 |
+| --- | --- |
+| 指定了 `--dir` / `NICO_INSTALL_DIR` | 使用指定目录 |
+| 已有安装（通过 systemd 单元、`PATH`、`~/.local/bin`、`/usr/local/bin` 检测） | 原地升级，不产生第二份副本 |
+| `root` 用户全新安装（有效 UID 0） | `/usr/local/bin` |
+| 普通用户全新安装 | `~/.local/bin` |
+
+安装完成后，脚本会检查 `nico` 是否已正确解析到新二进制文件。如果尚未在 `PATH` 中，会打印完整绝对路径、当前 shell 可用的 `export PATH=...` 命令以及一条配置文件建议，绝不擅自修改你的 shell 配置文件。若 `root` 用户的旧版安装位于 `/root/.local/bin`，脚本会在 `/usr/local/bin` 创建软链接，原二进制与服务 `ExecStart` 路径保持不变，且绝不覆盖已有的其他程序。
+
+```sh
+# 指定界面语言安装
+curl -fsSL .../install.sh | bash -s -- --lang zh-CN
+
+# 仅安装二进制，不启动交互式配置（适合自动化）
+curl -fsSL .../install.sh | bash -s -- --no-setup
+
+# 仅安装且持久化界面语言
+curl -fsSL .../install.sh | bash -s -- --lang zh-CN --no-setup
+
+# 安装指定版本
+curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+
+# 安装到自定义目录
+curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
+```
+
+`NICO_LANG` 环境变量同样可在安装或运行命令时临时指定语言，但 `--no-setup` 时仅作用于当次安装过程，不写入持久化配置。升级已有安装时会自动沿用 `config.toml` 中已保存的语言设置。
+
+支持平台：**Linux x86_64 与 aarch64**（静态 musl 构建，主要验证目标），以及用于命令行和前台运行的 **macOS x86_64 / aarch64**。暂不支持 Windows。
+
+## 首次运行
+
+`nico setup` 是一段简短的对话式配置。若安装器未预先传入语言且尚未存在配置，会先询问界面语言，随后完成工作区、模型与凭据、微信/终端渠道、做梦整理及后台服务配置；每项配置在校验通过后立即原子写入。
+
+中断配置（Ctrl-C）不会损坏已有配置、凭据或工作区，重新运行会自动复用已验证的有效项。无交互终端时，`setup` 会打印当前配置情况、缺少项与手动命令提示，并以退出码 `3` 退出，绝不挂起等待。
+
+## 常用命令
+
+| 命令 | 用途 |
+| --- | --- |
+| `nico setup` | 交互式配置工作区、模型、渠道与服务 |
+| `nico status` | 查看运行状态、内存占用、渠道及做梦整理情况 |
+| `nico doctor` | 检查安装与配置；传入 `--network` 发送一次轻量实时测试请求 |
+| `nico config` | 查看生效配置（另有 `path`、`edit`、`get`、`set`） |
+| `nico auth` | 管理模型与渠道凭据（`deepseek`、`openai`、`ilink`、`status`） |
+| `nico chat` | 在终端与 Nico 对话（交互模式或单条消息） |
+| `nico serve` | 在前台运行微信消息接收循环 |
+| `nico start` / `stop` / `restart` | 控制后台服务 |
+| `nico logs` | 查看服务日志（`--follow`、`--lines N`） |
+| `nico service` | 安装、启用、停用或卸载 systemd 服务（`install`、`enable`、`disable`、`uninstall`、`status`、`logs`） |
+| `nico update` | 更新到最新稳定版（`--check`、`--version`、`--yes`） |
+| `nico uninstall` | 卸载程序但保留数据（`--purge` 一并清除所有数据） |
+| `nico dream` | 立即手动执行一次“做梦”记忆整理（`--force`） |
+| `nico workspace` | 查看或初始化工作区 |
+| `nico quarantine` | 查看发送结果不确定的隔离消息 |
+
+所有命令均支持 `--help`；`--lang <code>`、`--no-color` 与 `--ascii` 为全局选项；`status` 和 `doctor` 支持 `--json` 机器可读输出。
+退出码：`0` 成功，`1` 运行错误，`2` 用法错误，`3` 需要初始化配置。
+
+## 语言与边界
+
+软件界面语言优先级：
+
+1. CLI 参数 `--lang <code>`（仅当前进程有效）
+2. 环境变量 `NICO_LANG`（仅当前进程有效）
+3. `config.toml` 中的 `language`（持久化设置）
+4. 默认英语 `en`（不随操作系统 Locale 自动变化）
+
+使用 `nico config set language <en|zh-CN|zh-TW|ja>` 修改持久化界面语言后，确认提示会立即以新语言显示；`nico --help`、`config path` 及修复性命令即使在配置文件不完整或损坏时依然可用。
+
+**严格边界：** 界面语言**只控制人类可见的 CLI、安装器、状态输出、错误与系统提示**。它绝不会改写或翻译工作区文档（`AGENTS.md`、`SOUL.md`、`USER.md`、`MEMORY.md`、`DREAM.md`）、技能（Skills）、历史会话、模型回复内容或 JSON 字段与机器协议。
+
+## 配置说明
+
+配置文件位于 `~/.config/nico-agents/config.toml`（或 `$XDG_CONFIG_HOME` / `NICO_CONFIG`），环境变量可覆盖文件配置。
+
+```toml
+language = "zh-CN"             # "en"、"zh-CN"、"zh-TW" 或 "ja"
+provider = "deepseek"          # 或 "openai"
+model = "deepseek-chat"
+reasoning_effort = "medium"    # 仅 OpenAI 模型使用
+timeout_secs = 120
+
+home = "/home/you/.local/state/nico"                        # 运行时状态目录
+workspace = "/home/you/.local/share/nico-agents/workspace"   # 工作区文档目录
+# sessions = "<workspace>/sessions"                          # 默认位置
+
+[context]
+core_token_budget = 6000
+document_bytes = 12288
+skills_index_bytes = 4000
+
+[dream]
+enabled = true
+interval_secs = 86400
+idle_secs = 300
+timeout_secs = 300
+max_model_calls = 16
+max_tool_calls = 80
+experience_bytes = 65536
+```
+
+通过 `nico config set <key> <value>` 修改时仅原地更新对应键值，保留文件中已有注释与未知字段。
+
+## 目录结构
+
+| 路径 | 内容 | 权限 |
+| --- | --- | --- |
+| `~/.config/nico-agents/config.toml` | 配置文件（绝不存储密钥） | 0644 |
+| `~/.local/share/nico-agents/workspace/` | 人格、记忆、知识、技能与 `sessions/` | 0700 |
+| `~/.local/share/nico-agents/credentials/` | 模型密钥、OAuth 令牌、iLink 状态、隔离消息 | 0700 / 0600 |
+| `~/.local/state/nico/` | 做梦整理检查点、运行记录、锁与实时运行状态 | 0700 |
+
+## 核心特性与安全模型
+
+- **Everything is Doc（万物皆文档）**：所有长期状态与对话记录均以开放的 Markdown 与 JSONL 文件存放，无需 Nico 运行即可直接阅读与编辑。
+- **四个通用工具（v0.4.0）**：`bash`、`read`（支持文本分页与图片多模态输入）、`write`（原子排他新建，不覆盖已有文件）与 `edit`（多区域精确替换并保留换行符、BOM 与权限）。
+- **显式 OS 账户信任边界**：工具进程继承运行 Nico 的 OS 账户权限；敏感凭据文件存储在工作区之外并从子 shell 环境中剥离，子进程在独立进程组运行以保证超时或取消时可靠清理。
+- **后台服务与安全更新**：Linux 下自动匹配 root 系统级 systemd 单元或普通用户级单元；`nico update` 进行 SHA-256 校验、运行前自检、原子切换及失败自动回滚（保留 `nico.prev`）。
+
+## 开发与验证
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+python3 scripts/sync-installer-i18n.py --check
+cargo test --all-targets
+cargo build --release
+sh scripts/test-install.sh
+```
+
+更多架构决策与完整细节请参阅 [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md) 与英文原版 [README.md](README.md)。

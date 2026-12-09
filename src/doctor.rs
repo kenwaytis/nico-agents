@@ -8,13 +8,15 @@
 
 use crate::{
     auth::{self, ModelCredential},
-    configure, dream, paths,
+    configure, dream,
+    i18n::{self, Lang, key, t, tn, tr},
     service::{self, Availability},
     setup,
     status::{self, ChannelView, ServiceView},
     ux::{Accent, Ui},
 };
 use anyhow::Result;
+use std::fmt::Display;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,16 +34,35 @@ pub struct Check {
     pub level: Level,
     pub detail: String,
     pub advice: Option<String>,
+    display_name: Option<String>,
+    display_detail: Option<String>,
+    display_advice: Option<String>,
 }
 
 pub struct Report {
     pub checks: Vec<Check>,
 }
 
+fn t_both(key: &str) -> (String, String) {
+    (i18n::t_in(Lang::En, key), i18n::t(key))
+}
+
+fn tr_both(key: &str, args: &[(&str, &dyn Display)]) -> (String, String) {
+    (i18n::tr_in(Lang::En, key, args), i18n::tr(key, args))
+}
+
+fn tn_both(key: &str, count: u64, args: &[(&str, &dyn Display)]) -> (String, String) {
+    (
+        i18n::tn_in(Lang::En, key, count, args),
+        i18n::tn_in(i18n::current(), key, count, args),
+    )
+}
+
 impl Report {
     fn new() -> Self {
         Self { checks: Vec::new() }
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     fn push(
         &mut self,
         section: &'static str,
@@ -55,12 +76,42 @@ impl Report {
             level,
             detail: detail.into(),
             advice: None,
+            display_name: None,
+            display_detail: None,
+            display_advice: None,
         });
         self
     }
+    fn push_loc(
+        &mut self,
+        section: &'static str,
+        name_key: &str,
+        level: Level,
+        detail: (String, String),
+    ) -> &mut Self {
+        self.checks.push(Check {
+            section,
+            name: i18n::t_in(Lang::En, name_key),
+            level,
+            detail: detail.0,
+            advice: None,
+            display_name: Some(i18n::t(name_key)),
+            display_detail: Some(detail.1),
+            display_advice: None,
+        });
+        self
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
     fn advice(&mut self, advice: impl Into<String>) -> &mut Self {
         if let Some(last) = self.checks.last_mut() {
             last.advice = Some(advice.into());
+        }
+        self
+    }
+    fn advice_loc(&mut self, advice: (String, String)) -> &mut Self {
+        if let Some(last) = self.checks.last_mut() {
+            last.advice = Some(advice.0);
+            last.display_advice = Some(advice.1);
         }
         self
     }
@@ -84,44 +135,51 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
     let config = crate::config::Config::load();
 
     // --- host -------------------------------------------------------------
-    report.push(
+    let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    report.push_loc(
         "host",
-        "Platform",
+        key("doctor.check.platform"),
         Level::Info,
-        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        (platform.clone(), platform),
     );
     if cfg!(target_env = "musl") {
-        report.push(
+        report.push_loc(
             "host",
-            "libc",
+            key("doctor.check.libc"),
             Level::Ok,
-            "static (musl): no runtime dependency",
+            t_both("doctor.detail.libc_musl"),
         );
     } else if cfg!(unix) {
-        report.push(
+        report.push_loc(
             "host",
-            "libc",
+            key("doctor.check.libc"),
             Level::Info,
-            "dynamic; the release build is static for Linux",
+            t_both("doctor.detail.libc_dynamic"),
         );
     }
 
     if service::is_root() {
         report
-            .push(
+            .push_loc(
                 "host",
-                "Account",
+                key("doctor.check.account"),
                 Level::Warn,
-                "running as root: Nico's bash tool executes commands with root privileges",
+                t_both("doctor.detail.root"),
             )
-            .advice("Use a dedicated non-root account if you want OS-level privilege isolation");
+            .advice_loc(t_both("doctor.advice.root"));
     }
 
     // --- binary -----------------------------------------------------------
     let binary = std::env::current_exe().ok();
     match &binary {
         Some(path) => {
-            report.push("binary", "Path", Level::Info, path.display().to_string());
+            let p = path.display().to_string();
+            report.push_loc(
+                "binary",
+                key("doctor.check.path"),
+                Level::Info,
+                (p.clone(), p),
+            );
             // `nico` must resolve to this very file; a symlink in another PATH
             // directory (root's `/usr/local/bin/nico`) counts.
             let real = path.canonicalize().ok();
@@ -134,102 +192,129 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                     })
                 });
             if in_path {
-                report.push("binary", "In PATH", Level::Ok, "yes");
+                report.push_loc(
+                    "binary",
+                    key("doctor.check.in_path"),
+                    Level::Ok,
+                    t_both("common.yes"),
+                );
             } else {
+                let dir_disp = path.parent().unwrap_or(Path::new(".")).display();
+                let bin_disp = path.display();
                 report
-                    .push(
+                    .push_loc(
                         "binary",
-                        "In PATH",
+                        key("doctor.check.in_path"),
                         Level::Warn,
-                        format!(
-                            "{} is not on PATH",
-                            path.parent().unwrap_or(Path::new(".")).display()
-                        ),
+                        tr_both("doctor.detail.not_in_path", &[("dir", &dir_disp)]),
                     )
-                    .advice(format!(
-                        "Run `export PATH=\"{}:$PATH\"` (add it to your shell profile to keep it), or use {}",
-                        path.parent().unwrap_or(Path::new(".")).display(),
-                        path.display()
+                    .advice_loc(tr_both(
+                        "doctor.advice.not_in_path",
+                        &[("dir", &dir_disp), ("bin", &bin_disp)],
                     ));
             }
         }
         None => {
-            report.push(
+            report.push_loc(
                 "binary",
-                "Path",
+                key("doctor.check.path"),
                 Level::Fail,
-                "cannot determine the binary path",
+                t_both("doctor.detail.no_binary_path"),
             );
         }
     }
-    report.push(
+    let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
+    report.push_loc(
         "binary",
-        "Version",
+        key("doctor.check.version"),
         Level::Info,
-        format!("v{}", env!("CARGO_PKG_VERSION")),
+        (ver.clone(), ver),
     );
 
     // --- configuration ----------------------------------------------------
     match &config {
         Ok(config) => {
             if config.path.exists() {
-                report.push(
+                let p = config.path.display().to_string();
+                report.push_loc(
                     "config",
-                    "File",
+                    key("doctor.check.file"),
                     Level::Ok,
-                    config.path.display().to_string(),
+                    (p.clone(), p),
                 );
             } else {
+                let p = config.path.display();
                 report
-                    .push(
+                    .push_loc(
                         "config",
-                        "File",
+                        key("doctor.check.file"),
                         Level::Warn,
-                        format!("{} does not exist", config.path.display()),
+                        tr_both("doctor.detail.missing_file", &[("path", &p)]),
                     )
-                    .advice("Run `nico setup`");
+                    .advice_loc(t_both("doctor.advice.run_setup"));
             }
-            report.push(
+            let pm = format!("{} / {}", config.provider, config.model);
+            report.push_loc(
                 "config",
-                "Provider",
+                key("doctor.check.provider"),
                 Level::Info,
-                format!("{} / {}", config.provider, config.model),
+                (pm.clone(), pm),
             );
             if !config.allow_write {
                 report
-                    .push(
+                    .push_loc(
                         "config",
-                        "Permissions",
+                        key("doctor.check.permissions"),
                         Level::Fail,
-                        "legacy allow_write = false blocks startup in v0.4.0 (bash runs with OS-account privileges)",
+                        t_both("doctor.detail.allow_write_false"),
                     )
-                    .advice(
-                        "Confirm the v0.4.0 OS-account model with `nico config set allow_write true` (or remove allow_write), or stay on v0.3.1",
-                    );
+                    .advice_loc(t_both("doctor.advice.allow_write_false"));
             }
         }
         Err(error) => {
+            let line = setup::one_line(error);
             report
-                .push("config", "File", Level::Fail, setup::one_line(error))
-                .advice("Fix the file with `nico config edit`");
+                .push_loc(
+                    "config",
+                    key("doctor.check.file"),
+                    Level::Fail,
+                    (line.clone(), line),
+                )
+                .advice_loc(t_both("doctor.advice.config_edit"));
         }
     }
 
     if let Ok(config) = &config {
         // --- directories --------------------------------------------------
-        check_directory(&mut report, "state", "State directory", &config.home);
-        check_directory(&mut report, "workspace", "Workspace", &config.workspace);
+        check_directory(
+            &mut report,
+            "state",
+            i18n::key("doctor.check.state_dir"),
+            &config.home,
+        );
+        check_directory(
+            &mut report,
+            "workspace",
+            i18n::key("doctor.check.workspace"),
+            &config.workspace,
+        );
         match auth::directory() {
             Ok(dir) => {
-                check_directory(&mut report, "credentials", "Credential directory", &dir);
+                check_directory(
+                    &mut report,
+                    "credentials",
+                    i18n::key("doctor.check.cred_dir"),
+                    &dir,
+                );
                 check_permissions(&mut report, &dir, true);
             }
             Err(error) => {
-                report.push(
+                let line = setup::one_line(&error);
+                report.push_loc(
                     "credentials",
-                    "Directory",
+                    key("doctor.check.directory"),
                     Level::Fail,
-                    setup::one_line(&error),
+                    (line.clone(), line),
                 );
             }
         }
@@ -243,46 +328,52 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
             .filter(|name| !config.workspace.join(name).is_file())
             .collect();
         if missing.is_empty() {
-            report.push("workspace", "Core documents", Level::Ok, "all five present");
+            report.push_loc(
+                "workspace",
+                key("doctor.check.core_docs"),
+                Level::Ok,
+                t_both("doctor.detail.all_docs"),
+            );
         } else {
+            let joined = missing.join(", ");
             report
-                .push(
+                .push_loc(
                     "workspace",
-                    "Core documents",
+                    key("doctor.check.core_docs"),
                     Level::Warn,
-                    format!("missing: {}", missing.join(", ")),
+                    tr_both("doctor.detail.missing_docs", &[("docs", &joined)]),
                 )
-                .advice("Run `nico workspace init` (it never overwrites an existing document)");
+                .advice_loc(t_both("doctor.advice.workspace_init"));
         }
         let legacy_docs = crate::workspace::legacy_tool_references(&config.workspace);
         if !legacy_docs.is_empty() {
-            let verb = if legacy_docs.len() == 1 {
-                "mentions"
-            } else {
-                "mention"
-            };
+            let joined = legacy_docs.join(", ");
             report
-                .push(
+                .push_loc(
                     "workspace",
-                    "Tool guidance",
+                    key("doctor.check.tool_guidance"),
                     Level::Warn,
-                    format!(
-                        "{} still {verb} removed v0.3 document tools (runtime prompt overrides them with bash/read/write/edit)",
-                        legacy_docs.join(", ")
+                    tn_both(
+                        "doctor.detail.legacy_docs",
+                        legacy_docs.len() as u64,
+                        &[("docs", &joined)],
                     ),
                 )
-                .advice(
-                    "Optional: review those user-owned docs at your convenience; Nico never overwrites them",
-                );
+                .advice_loc(t_both("doctor.advice.legacy_docs"));
         }
         if config.sessions.is_dir() {
             let records = crate::session::list(&config.sessions).unwrap_or_default();
             let bytes: u64 = records.iter().map(|entry| entry.bytes).sum();
-            report.push(
+            let size = status::bytes(bytes);
+            report.push_loc(
                 "workspace",
-                "Sessions",
+                key("doctor.check.sessions"),
                 Level::Info,
-                format!("{} record(s), {}", records.len(), status::bytes(bytes)),
+                tn_both(
+                    "doctor.detail.sessions",
+                    records.len() as u64,
+                    &[("size", &size)],
+                ),
             );
         }
 
@@ -296,169 +387,234 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
             | ModelCredential::AccessToken { .. }
             | ModelCredential::RefreshOnUse => (Level::Ok, false),
         };
-        report.push("model", "Credential", level, credential.describe());
+        report.push_loc(
+            "model",
+            key("doctor.check.credential"),
+            level,
+            (credential.describe_en(), credential.describe()),
+        );
         if advice {
-            report.advice(format!("Run `nico auth {}`", config.provider));
+            report.advice_loc(tr_both(
+                "doctor.advice.run_auth",
+                &[("provider", &config.provider)],
+            ));
         }
         if network {
             let settings = crate::agent::Settings::from_config(config);
-            let spinner = crate::ux::Spinner::start(ui, "asking the model");
+            let spinner = crate::ux::Spinner::start(ui, &t("doctor.spinner.asking_model"));
             let outcome = setup::verify_model(&settings).await;
             spinner.stop();
             match outcome {
                 Ok(elapsed) => {
-                    report.push(
+                    let secs = format!("{:.1}", elapsed.as_secs_f32());
+                    report.push_loc(
                         "model",
-                        "Live request",
+                        key("doctor.check.live_request"),
                         Level::Ok,
-                        format!("answered in {:.1} s", elapsed.as_secs_f32()),
+                        tr_both("doctor.detail.answered", &[("secs", &secs)]),
                     );
                 }
                 Err(error) => {
+                    let line = setup::one_line(&error);
                     report
-                        .push(
+                        .push_loc(
                             "model",
-                            "Live request",
+                            key("doctor.check.live_request"),
                             Level::Fail,
-                            setup::one_line(&error),
+                            (line.clone(), line),
                         )
-                        .advice("Check the key and the model name, then retry `nico auth`");
+                        .advice_loc(t_both("doctor.advice.live_request"));
                 }
             }
         } else {
-            report.push(
+            report.push_loc(
                 "model",
-                "Live request",
+                key("doctor.check.live_request"),
                 Level::Info,
-                "skipped (pass --network to send one small request)",
+                t_both("doctor.detail.live_skipped"),
             );
         }
 
         // --- channel ------------------------------------------------------
         if auth::ilink_present() {
-            report.push("channel", "WeChat credential", Level::Ok, "present");
-            report.push("channel", "Owner binding", Level::Ok, "bound");
+            report.push_loc(
+                "channel",
+                key("doctor.check.wechat_cred"),
+                Level::Ok,
+                t_both("doctor.detail.present"),
+            );
+            report.push_loc(
+                "channel",
+                key("doctor.check.owner_binding"),
+                Level::Ok,
+                t_both("doctor.detail.bound"),
+            );
         } else {
             report
-                .push(
+                .push_loc(
                     "channel",
-                    "WeChat",
+                    key("doctor.check.wechat"),
                     Level::Warn,
-                    "not configured (terminal only)",
+                    t_both("doctor.detail.wechat_unconfigured"),
                 )
-                .advice("Run `nico setup` and choose WeChat if you want a channel");
+                .advice_loc(t_both("doctor.advice.wechat_setup"));
         }
 
         // --- dreaming -----------------------------------------------------
-        report.push(
+        let cfg_settings = settings_of(config);
+        report.push_loc(
             "dreaming",
-            "Configuration",
+            key("doctor.check.configuration"),
             Level::Info,
-            setup::dream_summary(&settings_of(config)),
+            (
+                setup::dream_summary_in(Lang::En, &cfg_settings),
+                setup::dream_summary(&cfg_settings),
+            ),
         );
         if config.dream.enabled {
             let checkpoint = dream::load(&config.home).unwrap_or_default();
             if checkpoint.last_status == "running" {
-                report.push(
+                report.push_loc(
                     "dreaming",
-                    "Last run",
+                    key("doctor.check.last_run"),
                     Level::Warn,
-                    "a previous run did not finish; the next run re-processes that experience",
+                    t_both("doctor.detail.dream_incomplete"),
                 );
             }
         }
     }
 
     // --- service ----------------------------------------------------------
-    match service::availability() {
+    let availability = service::availability();
+    match &availability {
         Availability::Unsupported(reason) => {
             report
-                .push("service", "systemd", Level::Warn, reason)
-                .advice("Run `nico serve` in the foreground, or use your own supervisor");
+                .push_loc(
+                    "service",
+                    key("doctor.check.systemd"),
+                    Level::Warn,
+                    (
+                        reason.clone(),
+                        availability.localized().unwrap_or_else(|| reason.clone()),
+                    ),
+                )
+                .advice_loc(t_both("doctor.advice.serve_foreground"));
         }
         Availability::Systemd => match service::status() {
             Ok(Some(status)) => {
                 if status.is_active() {
-                    report.push(
+                    report.push_loc(
                         "service",
-                        "Unit",
+                        key("doctor.check.unit"),
                         Level::Ok,
-                        format!("active (running), pid {}", status.main_pid),
+                        tr_both("doctor.detail.unit_active", &[("pid", &status.main_pid)]),
                     );
                 } else if status.is_failed() {
+                    let result_en = if status.result.is_empty() {
+                        i18n::t_in(Lang::En, "doctor.detail.unknown_reason")
+                    } else {
+                        status.result.clone()
+                    };
+                    let result_loc = if status.result.is_empty() {
+                        t("doctor.detail.unknown_reason")
+                    } else {
+                        status.result.clone()
+                    };
                     report
-                        .push(
+                        .push_loc(
                             "service",
-                            "Unit",
+                            key("doctor.check.unit"),
                             Level::Fail,
-                            format!(
-                                "failed ({}), exit status {}",
-                                if status.result.is_empty() {
-                                    "unknown reason"
-                                } else {
-                                    &status.result
-                                },
-                                status.exec_main_status
+                            (
+                                i18n::tr_in(
+                                    Lang::En,
+                                    "doctor.detail.unit_failed",
+                                    &[("result", &result_en), ("code", &status.exec_main_status)],
+                                ),
+                                tr(
+                                    "doctor.detail.unit_failed",
+                                    &[("result", &result_loc), ("code", &status.exec_main_status)],
+                                ),
                             ),
                         )
-                        .advice("Run `nico logs --lines 50` to see why it exited");
+                        .advice_loc(t_both("doctor.advice.unit_failed"));
                 } else {
                     report
-                        .push(
+                        .push_loc(
                             "service",
-                            "Unit",
+                            key("doctor.check.unit"),
                             Level::Warn,
-                            format!("installed but {}", status.active_state),
+                            tr_both(
+                                "doctor.detail.unit_inactive",
+                                &[("state", &status.active_state)],
+                            ),
                         )
-                        .advice("Start it with `nico start`");
+                        .advice_loc(t_both("doctor.advice.unit_start"));
                 }
                 match service::is_enabled() {
                     Ok(true) => {
-                        report.push("service", "Enabled at boot", Level::Ok, "yes");
+                        report.push_loc(
+                            "service",
+                            key("doctor.check.enabled_at_boot"),
+                            Level::Ok,
+                            t_both("common.yes"),
+                        );
                     }
                     Ok(false) => {
                         report
-                            .push("service", "Enabled at boot", Level::Warn, "no")
-                            .advice("Run `nico service enable`");
+                            .push_loc(
+                                "service",
+                                key("doctor.check.enabled_at_boot"),
+                                Level::Warn,
+                                t_both("common.no"),
+                            )
+                            .advice_loc(t_both("doctor.advice.service_enable"));
                     }
                     Err(error) => {
-                        report.push(
+                        let line = setup::one_line(&error);
+                        report.push_loc(
                             "service",
-                            "Enabled at boot",
+                            key("doctor.check.enabled_at_boot"),
                             Level::Warn,
-                            setup::one_line(&error),
+                            (line.clone(), line),
                         );
                     }
                 }
                 if !service::is_root() {
                     match service::linger_enabled() {
                         Ok(Some(true)) => {
-                            report.push("service", "Lingering", Level::Ok, "yes");
+                            report.push_loc(
+                                "service",
+                                key("doctor.check.lingering"),
+                                Level::Ok,
+                                t_both("common.yes"),
+                            );
                         }
                         Ok(Some(false)) => {
                             report
-                                .push(
+                                .push_loc(
                                     "service",
-                                    "Lingering",
+                                    key("doctor.check.lingering"),
                                     Level::Warn,
-                                    "off: the service stops when the last session ends",
+                                    t_both("doctor.detail.linger_off"),
                                 )
-                                .advice("Run `loginctl enable-linger $USER`");
+                                .advice_loc(t_both("doctor.advice.linger_enable"));
                         }
                         Ok(None) => {
-                            report.push(
+                            report.push_loc(
                                 "service",
-                                "Lingering",
+                                key("doctor.check.lingering"),
                                 Level::Info,
-                                "unknown (loginctl unavailable)",
+                                t_both("doctor.detail.linger_unknown"),
                             );
                         }
                         Err(error) => {
-                            report.push(
+                            let line = setup::one_line(&error);
+                            report.push_loc(
                                 "service",
-                                "Lingering",
+                                key("doctor.check.lingering"),
                                 Level::Info,
-                                setup::one_line(&error),
+                                (line.clone(), line),
                             );
                         }
                     }
@@ -466,40 +622,59 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
             }
             Ok(None) => {
                 report
-                    .push("service", "Unit", Level::Warn, "not installed")
-                    .advice("Run `nico service install`");
+                    .push_loc(
+                        "service",
+                        key("doctor.check.unit"),
+                        Level::Warn,
+                        t_both("doctor.detail.not_installed"),
+                    )
+                    .advice_loc(t_both("doctor.advice.service_install"));
             }
             Err(error) => {
-                report.push("service", "Unit", Level::Warn, setup::one_line(&error));
+                let line = setup::one_line(&error);
+                report.push_loc(
+                    "service",
+                    key("doctor.check.unit"),
+                    Level::Warn,
+                    (line.clone(), line),
+                );
             }
         },
     }
 
     // --- runtime ----------------------------------------------------------
     if let Ok(snapshot) = status::collect() {
-        let channel = match snapshot.channel {
-            ChannelView::Connected => "connected",
-            ChannelView::Configured => "configured, no live connection",
-            ChannelView::LastKnown => "last known (stale heartbeat)",
-            ChannelView::Expired => "authorization expired",
-            ChannelView::NotConfigured => "not configured",
+        let channel_key = match snapshot.channel {
+            ChannelView::Connected => i18n::key("doctor.detail.channel_connected"),
+            ChannelView::Configured => i18n::key("doctor.detail.channel_configured"),
+            ChannelView::LastKnown => i18n::key("doctor.detail.channel_last_known"),
+            ChannelView::Expired => i18n::key("doctor.detail.channel_expired"),
+            ChannelView::NotConfigured => i18n::key("doctor.detail.channel_not_configured"),
         };
         let level = match snapshot.channel {
             ChannelView::Connected => Level::Ok,
             ChannelView::NotConfigured => Level::Info,
             _ => Level::Warn,
         };
-        report.push("runtime", "Channel", level, channel);
+        report.push_loc(
+            "runtime",
+            key("doctor.check.channel"),
+            level,
+            t_both(channel_key),
+        );
         let level = match snapshot.service {
             ServiceView::Running | ServiceView::Foreground => Level::Ok,
             ServiceView::Failed => Level::Fail,
             _ => Level::Warn,
         };
         let process = match snapshot.service {
-            ServiceView::Unsupported => "unmanaged (no service manager)".to_owned(),
-            other => other.label().to_lowercase(),
+            ServiceView::Unsupported => t_both("doctor.detail.process_unmanaged"),
+            other => (
+                other.localized_in(Lang::En).to_lowercase(),
+                other.localized(),
+            ),
         };
-        report.push("runtime", "Process", level, process);
+        report.push_loc("runtime", key("doctor.check.process"), level, process);
     }
 
     Ok(report)
@@ -509,22 +684,23 @@ fn settings_of(config: &crate::config::Config) -> crate::agent::Settings {
     crate::agent::Settings::from_config(config)
 }
 
-fn check_directory(report: &mut Report, section: &'static str, label: &str, path: &Path) {
+fn check_directory(report: &mut Report, section: &'static str, name_key: &str, path: &Path) {
+    let p = path.display();
     if !path.exists() {
-        report.push(
+        report.push_loc(
             section,
-            label,
+            name_key,
             Level::Warn,
-            format!("{} does not exist", path.display()),
+            tr_both("doctor.detail.dir_missing", &[("path", &p)]),
         );
         return;
     }
     if !path.is_dir() {
-        report.push(
+        report.push_loc(
             section,
-            label,
+            name_key,
             Level::Fail,
-            format!("{} is not a directory", path.display()),
+            tr_both("doctor.detail.dir_not_dir", &[("path", &p)]),
         );
         return;
     }
@@ -532,19 +708,22 @@ fn check_directory(report: &mut Report, section: &'static str, label: &str, path
     match std::fs::write(&probe, b"probe") {
         Ok(()) => {
             let _ = std::fs::remove_file(&probe);
-            report.push(
+            report.push_loc(
                 section,
-                label,
+                name_key,
                 Level::Ok,
-                format!("{} (writable)", path.display()),
+                tr_both("doctor.detail.dir_writable", &[("path", &p)]),
             );
         }
         Err(error) => {
-            report.push(
+            report.push_loc(
                 section,
-                label,
+                name_key,
                 Level::Fail,
-                format!("{} is not writable: {error}", path.display()),
+                tr_both(
+                    "doctor.detail.dir_not_writable",
+                    &[("path", &p), ("error", &error)],
+                ),
             );
         }
     }
@@ -558,22 +737,33 @@ fn check_permissions(report: &mut Report, path: &Path, directory: bool) {
     };
     let mode = meta.permissions().mode() & 0o777;
     let expected = if directory { 0o700 } else { 0o600 };
-    let label = if directory {
-        "Directory permissions"
+    let name_key = if directory {
+        i18n::key("doctor.check.dir_perms")
     } else {
-        "File permissions"
+        i18n::key("doctor.check.file_perms")
     };
     if mode & 0o077 != 0 {
+        let mode_str = format!("{mode:o}");
+        let p = path.display();
         report
-            .push(
+            .push_loc(
                 "credentials",
-                label,
+                name_key,
                 Level::Warn,
-                format!("{mode:o} on {} (group/other can read)", path.display()),
+                tr_both(
+                    "doctor.detail.perms_open",
+                    &[("mode", &mode_str), ("path", &p)],
+                ),
             )
-            .advice("chmod it to 700 (directories) or 600 (files)");
+            .advice_loc(t_both("doctor.advice.perms_open"));
     } else {
-        report.push("credentials", label, Level::Ok, format!("{mode:o}"));
+        let mode_str = format!("{mode:o}");
+        report.push_loc(
+            "credentials",
+            name_key,
+            Level::Ok,
+            (mode_str.clone(), mode_str),
+        );
     }
     let _ = expected;
 }
@@ -581,13 +771,37 @@ fn check_permissions(report: &mut Report, path: &Path, directory: bool) {
 #[cfg(not(unix))]
 fn check_permissions(_report: &mut Report, _path: &Path, _directory: bool) {}
 
+fn section_title(section: &str) -> String {
+    match section {
+        "host" => t("doctor.section.host"),
+        "binary" => t("doctor.section.binary"),
+        "config" => t("doctor.section.config"),
+        "state" => t("doctor.section.state"),
+        "workspace" => t("doctor.section.workspace"),
+        "credentials" => t("doctor.section.credentials"),
+        "model" => t("doctor.section.model"),
+        "channel" => t("doctor.section.channel"),
+        "dreaming" => t("doctor.section.dreaming"),
+        "service" => t("doctor.section.service"),
+        "runtime" => t("doctor.section.runtime"),
+        other => other.to_uppercase(),
+    }
+}
+
 /// Renders the report.
 pub fn render(ui: &Ui, report: &Report) -> Vec<String> {
     let mut lines = vec![
         String::new(),
-        format!("  {}", ui.title("Nico doctor")),
+        format!("  {}", ui.title(&t("doctor.title"))),
         String::new(),
     ];
+    let col = report
+        .checks
+        .iter()
+        .map(|check| crate::ux::display_width(check.display_name.as_deref().unwrap_or(&check.name)))
+        .max()
+        .unwrap_or(18)
+        .max(18);
     let mut section = "";
     for check in &report.checks {
         if check.section != section {
@@ -595,7 +809,10 @@ pub fn render(ui: &Ui, report: &Report) -> Vec<String> {
             if !lines.last().is_some_and(|line: &String| line.is_empty()) {
                 lines.push(String::new());
             }
-            lines.push(format!("  {}", ui.dim(&section.to_uppercase())));
+            lines.push(format!(
+                "  {}",
+                ui.dim(&section_title(section).to_uppercase())
+            ));
         }
         let (symbol, accent) = match check.level {
             Level::Ok => (ui.symbol("check"), Accent::Green),
@@ -603,13 +820,15 @@ pub fn render(ui: &Ui, report: &Report) -> Vec<String> {
             Level::Fail => (ui.symbol("cross"), Accent::Red),
             Level::Info => (ui.symbol("bullet"), Accent::Dim),
         };
+        let name = check.display_name.as_deref().unwrap_or(&check.name);
+        let detail = check.display_detail.as_deref().unwrap_or(&check.detail);
         lines.push(format!(
             "   {} {}  {}",
             ui.accent(accent, symbol),
-            ui.dim(&format!("{:<18}", check.name)),
-            check.detail
+            ui.dim(&crate::ux::pad_right(name, col)),
+            detail
         ));
-        if let Some(advice) = &check.advice {
+        if let Some(advice) = check.display_advice.as_deref().or(check.advice.as_deref()) {
             lines.push(format!(
                 "      {} {}",
                 ui.arrow(),
@@ -619,15 +838,17 @@ pub fn render(ui: &Ui, report: &Report) -> Vec<String> {
     }
     lines.push(String::new());
     let summary = if report.failures() > 0 {
-        format!(
-            "{} problem(s) and {} warning(s) found.",
-            report.failures(),
-            report.warnings()
+        let problems = tn("doctor.plural.problems", report.failures() as u64, &[]);
+        let warnings = tn("doctor.plural.warnings", report.warnings() as u64, &[]);
+        tr(
+            "doctor.summary.problems_and_warnings",
+            &[("problems", &problems), ("warnings", &warnings)],
         )
     } else if report.warnings() > 0 {
-        format!("No problems, {} warning(s).", report.warnings())
+        let warnings = tn("doctor.plural.warnings", report.warnings() as u64, &[]);
+        tr("doctor.summary.warnings_only", &[("warnings", &warnings)])
     } else {
-        "Everything checks out.".to_owned()
+        t("doctor.summary.ok")
     };
     let accent = if report.failures() > 0 {
         Accent::Red
@@ -686,7 +907,7 @@ pub fn render_json(report: &Report) -> serde_json::Value {
 
 /// Reports the effective configuration file, used by `nico config path`.
 pub fn config_path_line() -> Result<String> {
-    let path = paths::config_file()?;
+    let path = crate::paths::config_file()?;
     let _ = configure::find("provider");
     Ok(path.display().to_string())
 }

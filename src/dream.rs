@@ -7,7 +7,8 @@
 
 use crate::{
     agent::{self, Mode, Settings},
-    runtime::{Activity, format_utc, now_ms},
+    i18n::{t, tn, tr},
+    runtime::{Activity, format_utc, is_cancelled, now_ms},
     session,
 };
 use anyhow::{Context, Result};
@@ -265,10 +266,10 @@ pub async fn run_once(
     let run_id = next_run_id(&settings.home, started);
     let prompt = experience_prompt(&experience, &checkpoint, started);
     for warning in &experience.warnings {
-        eprintln!("Dreaming: {warning}");
+        eprintln!("{}", tr("dream.note.warning", &[("warning", warning)]));
     }
     if experience.backlog {
-        eprintln!("Dreaming: more experience is waiting; the next run continues from here.");
+        eprintln!("{}", t("dream.note.backlog"));
     }
     let mark = activity.mark();
     if activity.is_busy() || activity.mark() != mark {
@@ -317,7 +318,7 @@ pub async fn run_once(
         }
         Ok(Err(error)) => {
             let message = error.to_string();
-            report.status = if message.contains("run cancelled") {
+            report.status = if is_cancelled(&error) {
                 Status::Cancelled
             } else {
                 Status::Failed
@@ -501,7 +502,7 @@ pub async fn scheduler(
         let checkpoint = match load(&settings.home) {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
-                eprintln!("Dreaming state unreadable ({error}); retrying later.");
+                eprintln!("{}", tr("dream.sched.unreadable", &[("error", &error)]));
                 next = after(RETRY_SECS);
                 continue;
             }
@@ -518,19 +519,44 @@ pub async fn scheduler(
         let report = match run_once(&settings, &activity, Trigger::Scheduled, false).await {
             Ok(report) => report,
             Err(error) => {
-                eprintln!("Dreaming failed: {error}");
+                eprintln!("{}", tr("dream.sched.failed", &[("error", &error)]));
                 next = after(RETRY_SECS);
                 continue;
             }
         };
         match report.status {
-            Status::Completed => eprintln!(
-                "Dreaming completed: {} records from {} conversations, {} model calls, {} tool calls.",
-                report.turns, report.sessions, report.model_calls, report.tool_calls
+            Status::Completed => {
+                let records = tn("dream.plural.records", report.turns as u64, &[]);
+                let sessions = tn("dream.plural.sessions", report.sessions as u64, &[]);
+                let model_calls = tn("dream.plural.model_calls", report.model_calls as u64, &[]);
+                let tool_calls = tn("dream.plural.tool_calls", report.tool_calls as u64, &[]);
+                eprintln!(
+                    "{}",
+                    tr(
+                        "dream.sched.completed",
+                        &[
+                            ("records", &records),
+                            ("sessions", &sessions),
+                            ("model_calls", &model_calls),
+                            ("tool_calls", &tool_calls),
+                        ]
+                    )
+                );
+            }
+            Status::Skipped => eprintln!(
+                "{}",
+                tr(
+                    "dream.sched.skipped",
+                    &[("reason", &localize_reason(&report.reason))]
+                )
             ),
-            Status::Skipped => eprintln!("Dreaming skipped: {}", report.reason),
-            Status::Cancelled => eprintln!("Dreaming yielded to the user: {}", report.reason),
-            Status::Failed => eprintln!("Dreaming failed: {}", report.reason),
+            Status::Cancelled => eprintln!(
+                "{}",
+                tr("dream.sched.yielded", &[("reason", &report.reason)])
+            ),
+            Status::Failed => {
+                eprintln!("{}", tr("dream.sched.failed", &[("error", &report.reason)]))
+            }
         }
         next = match report.status {
             Status::Completed => at(now_ms().saturating_add(interval)),
@@ -546,6 +572,22 @@ fn at(target_ms: u64) -> tokio::time::Instant {
 
 fn after(seconds: u64) -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(seconds)
+}
+
+pub fn localize_reason(reason: &str) -> String {
+    if reason == "no new experience to consolidate" {
+        return t("dream.reason.no_new");
+    }
+    if let Some(rest) = reason
+        .strip_prefix("no new experience to consolidate (")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return tr("dream.reason.no_new_warnings", &[("warnings", &rest)]);
+    }
+    if reason == "the user is active" {
+        return t("dream.reason.user_active");
+    }
+    reason.to_owned()
 }
 
 /// Next scheduled consolidation, for operator output.

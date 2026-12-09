@@ -1,3 +1,4 @@
+use crate::i18n::{t, tr};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use fs2::FileExt;
@@ -58,7 +59,10 @@ pub async fn login() -> Result<()> {
         .send()
         .await?;
     if !r.status().is_success() {
-        bail!("OpenAI device authorization failed: HTTP {}", r.status());
+        bail!(
+            "{}",
+            tr("openai.err.device_auth", &[("status", &r.status())])
+        );
     }
     let v: Value = r.json().await?;
     let id = v["device_auth_id"]
@@ -70,9 +74,7 @@ pub async fn login() -> Result<()> {
         .or_else(|| v["interval"].as_str().and_then(|s| s.parse().ok()))
         .unwrap_or(5)
         .clamp(2, 30);
-    eprintln!(
-        "Open https://auth.openai.com/codex/device and enter this code: {code}\nDo not share the code."
-    );
+    eprintln!("{}", tr("openai.login.instructions", &[("code", &code)]));
     let deadline = Instant::now() + Duration::from_secs(900);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(interval)).await;
@@ -85,7 +87,10 @@ pub async fn login() -> Result<()> {
             continue;
         }
         if !r.status().is_success() {
-            bail!("OpenAI authorization failed: HTTP {}", r.status());
+            bail!(
+                "{}",
+                tr("openai.err.auth_failed", &[("status", &r.status())])
+            );
         }
         let v: Value = r.json().await?;
         let auth_code = v["authorization_code"]
@@ -107,19 +112,22 @@ pub async fn login() -> Result<()> {
             .send()
             .await?;
         if !r.status().is_success() {
-            bail!("OpenAI token exchange failed: HTTP {}", r.status());
+            bail!(
+                "{}",
+                tr("openai.err.token_exchange", &[("status", &r.status())])
+            );
         }
         let token: Value = r.json().await?;
         if token["access_token"].as_str().is_none() || token["refresh_token"].as_str().is_none() {
-            bail!("OpenAI token response missing fields");
+            bail!("{}", t("openai.err.token_fields"));
         }
         let mut token = token;
         token["expires_at"] = json!(now_ms() + token["expires_in"].as_u64().unwrap_or(3600) * 1000);
         crate::auth::save("openai.json", &serde_json::to_vec(&token)?)?;
-        eprintln!("OpenAI subscription credentials saved privately.");
+        eprintln!("{}", t("openai.login.saved"));
         return Ok(());
     }
-    bail!("OpenAI device authorization timed out")
+    bail!("{}", t("openai.err.timeout"))
 }
 
 #[derive(Clone)]
@@ -153,9 +161,9 @@ impl Client {
 
     fn read(&self) -> Result<Value> {
         serde_json::from_slice(
-            &std::fs::read(self.path()).context("run nico-agents auth openai first")?,
+            &std::fs::read(self.path()).with_context(|| t("openai.err.need_login"))?,
         )
-        .context("invalid OpenAI credential file")
+        .with_context(|| t("openai.err.invalid_cred_file"))
     }
 
     fn write(&self, value: &Value) -> Result<()> {
@@ -224,17 +232,15 @@ impl Client {
             return self.access(&credentials);
         }
         if credentials["reauth_required"].as_bool() == Some(true) {
-            bail!("OpenAI authentication requires login again: run nico-agents auth openai");
+            bail!("{}", t("openai.err.reauth_required"));
         }
         if credentials["refresh_in_flight"].as_bool() == Some(true) {
-            bail!(
-                "OpenAI refresh outcome is uncertain (possible rotated token); run nico-agents auth openai"
-            );
+            bail!("{}", t("openai.err.refresh_in_flight"));
         }
         let refresh = credentials["refresh_token"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .context("missing refresh token; run nico-agents auth openai")?
+            .with_context(|| t("openai.err.missing_refresh"))?
             .to_owned();
         credentials["refresh_in_flight"] = json!(true);
         self.write(&credentials)
@@ -251,27 +257,26 @@ impl Client {
             .await;
         let response = match response {
             Ok(response) => response,
-            Err(_) => bail!(
-                "OpenAI refresh network failure; outcome uncertain, run nico-agents auth openai"
-            ),
+            Err(_) => bail!("{}", t("openai.err.refresh_network")),
         };
         if !response.status().is_success() {
             let status = response.status();
             credentials["reauth_required"] = json!(true);
             credentials["refresh_in_flight"] = json!(true);
             let _ = self.write(&credentials);
-            bail!("OpenAI refresh rejected (HTTP {status}); run nico-agents auth openai");
+            bail!(
+                "{}",
+                tr("openai.err.refresh_rejected", &[("status", &status)])
+            );
         }
         let token: Value = match response.json().await {
             Ok(token) => token,
-            Err(_) => bail!(
-                "OpenAI refresh response unreadable; outcome uncertain, run nico-agents auth openai"
-            ),
+            Err(_) => bail!("{}", t("openai.err.refresh_unreadable")),
         };
         if token["access_token"].as_str().is_none() || token["refresh_token"].as_str().is_none() {
             credentials["reauth_required"] = json!(true);
             let _ = self.write(&credentials);
-            bail!("OpenAI refresh response missing tokens; run nico-agents auth openai");
+            bail!("{}", t("openai.err.refresh_missing_tokens"));
         }
         let mut next = json!({
             "access_token": token["access_token"],
@@ -282,8 +287,8 @@ impl Client {
             next["chatgpt_account_id"] = json!(id);
         }
         self.write(&next)
-            .context("failed to persist rotated OpenAI credential; reauthenticate")?;
-        eprintln!("OpenAI access token refreshed.");
+            .with_context(|| t("openai.err.persist_rotated"))?;
+        eprintln!("{}", t("openai.refresh_ok"));
         self.access(&next)
     }
 
@@ -329,9 +334,7 @@ impl Client {
                 access = self.ensure_access(Some(&access.token)).await?;
                 response = self.request(&access, &body).await?;
                 if response.status().as_u16() == 401 {
-                    bail!(
-                        "OpenAI authentication failed after refresh; run nico-agents auth openai"
-                    );
+                    bail!("{}", t("openai.err.auth_after_refresh"));
                 }
             }
             if !response.status().is_success() {

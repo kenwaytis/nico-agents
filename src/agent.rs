@@ -1,8 +1,9 @@
 use crate::{
     auth,
     config::{Config, ContextConfig, DreamConfig},
+    i18n::{t, tr},
     model, openai,
-    runtime::{Activity, lock_workspace, now_ms},
+    runtime::{Activity, RunCancelled, is_cancelled, lock_workspace, now_ms},
     session, tools, workspace,
 };
 use anyhow::{Context, Result, bail};
@@ -165,10 +166,10 @@ pub fn prepare(settings: &Settings) -> Result<workspace::Initialized> {
     let home = settings.home.canonicalize()?;
     let workspace = settings.workspace.canonicalize()?;
     if home.starts_with(&workspace) || workspace.starts_with(&home) {
-        bail!("runtime state and workspace must not overlap");
+        bail!("{}", t("agent.err.overlap"));
     }
     let created = workspace::init(&settings.workspace, &settings.sessions)?;
-    auth::ensure_separate_labeled(&settings.sessions, "session directory")?;
+    auth::ensure_separate_labeled(&settings.sessions, &t("auth.session_dir_label"))?;
     Ok(created)
 }
 
@@ -214,7 +215,13 @@ pub async fn run_prompt(
             .saturating_add(DREAM_PROMPT_MARGIN),
     };
     if prompt.trim().is_empty() || prompt.len() > limit {
-        bail!("invalid message: {} bytes, limit {limit}", prompt.len());
+        bail!(
+            "{}",
+            tr(
+                "agent.err.invalid_message",
+                &[("bytes", &prompt.len()), ("limit", &limit)]
+            )
+        );
     }
     tools::check_execution_policy(settings.allow_write)?;
     prepare(settings)?;
@@ -232,7 +239,7 @@ pub async fn run_prompt(
     };
     let context = workspace::build_system_prompt(&settings.workspace, mode, &settings.context)?;
     if let Some(note) = context.budget_note() {
-        eprintln!("Context budget: {note}");
+        eprintln!("{}", tr("agent.note.context_budget", &[("note", &note)]));
     }
     let store = session::Session::open(session_dir, session_id)?;
     let docs = tools::Store::open(
@@ -263,8 +270,8 @@ pub async fn run_prompt(
     loop {
         if model_calls >= limits.model_calls {
             bail!(
-                "model-call budget ({}) exhausted before the turn finished; the turn was not recorded",
-                limits.model_calls
+                "{}",
+                tr("agent.err.model_budget", &[("limit", &limits.model_calls)])
             );
         }
         model_calls += 1;
@@ -275,16 +282,25 @@ pub async fn run_prompt(
         let current_cost: usize = messages[start..].iter().map(message_tokens).sum();
         if current_cost > ceiling {
             bail!(
-                "this turn grew past the request budget (~{current_cost} tokens, ceiling {ceiling}); it was not recorded — continue in a new message"
+                "{}",
+                tr(
+                    "agent.err.turn_budget",
+                    &[("cost", &current_cost), ("ceiling", &ceiling)]
+                )
             );
         }
         let keep_from = request_start(&messages, start, REQUEST_CONTEXT_TOKENS);
         if keep_from > 0 && !trimmed {
             trimmed = true;
             eprintln!(
-                "Context: sending the last {} of {} messages to stay within the request budget.",
-                messages.len() - keep_from,
-                messages.len()
+                "{}",
+                tr(
+                    "agent.note.context_trimmed",
+                    &[
+                        ("kept", &(messages.len() - keep_from)),
+                        ("total", &messages.len())
+                    ]
+                )
             );
         }
         let mut response = call_model(
@@ -320,7 +336,7 @@ pub async fn run_prompt(
         if calls.is_empty() {
             let text = response["content"].as_str().unwrap_or("");
             if text.is_empty() {
-                bail!("model returned an empty final response");
+                bail!("{}", t("agent.err.empty_response"));
             }
             let persisted = sanitize_for_history(&messages[start..]);
             store.append(&persisted)?;
@@ -351,7 +367,7 @@ pub async fn run_prompt(
             if let Some((activity, mark)) = limits.cancel.as_ref()
                 && activity.mark() != *mark
             {
-                bail!("run cancelled: the user is active");
+                return Err(RunCancelled.into());
             }
             let id = call["id"].as_str().context("missing tool call id")?;
             let name = call["function"]["name"]
@@ -362,8 +378,8 @@ pub async fn run_prompt(
                 .context("missing tool arguments")?;
             if tool_calls >= limits.tool_calls {
                 bail!(
-                    "tool-call budget ({}) exhausted before the turn finished; the turn was not recorded",
-                    limits.tool_calls
+                    "{}",
+                    tr("agent.err.tool_budget", &[("limit", &limits.tool_calls)])
                 );
             }
             tool_calls += 1;
@@ -399,7 +415,7 @@ pub async fn run_prompt(
             let output = match docs.execute(name, args, limits.cancel.as_ref()).await {
                 Ok(output) => output,
                 Err(error) => {
-                    if error.to_string().contains("run cancelled") {
+                    if is_cancelled(&error) {
                         return Err(error);
                     }
                     tools::ToolOutput::error(format!("Tool error: {error}"))
@@ -623,7 +639,7 @@ async fn call_model(
         Some((activity, mark)) => {
             tokio::select! {
                 result = request => result,
-                _ = activity.wait_change(*mark) => bail!("run cancelled: the user is active"),
+                _ = activity.wait_change(*mark) => Err(RunCancelled.into()),
             }
         }
     }

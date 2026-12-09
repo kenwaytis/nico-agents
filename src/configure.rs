@@ -10,7 +10,12 @@
 //! that is out of range is rejected instead of being written and breaking the
 //! next start.
 
-use crate::{config::Config, paths, ux::Ui};
+use crate::{
+    config::Config,
+    i18n::{t, tr},
+    paths,
+    ux::Ui,
+};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +27,8 @@ pub enum Kind {
     Url,
     Path,
     Choice(&'static [&'static str]),
+    /// An interface language code; stored in its canonical case (`zh-CN`).
+    Language,
 }
 
 /// One configurable setting, as offered by `nico config set` and the wizard.
@@ -40,6 +47,13 @@ pub struct Setting {
 const PROVIDERS: &[&str] = &["deepseek", "openai"];
 
 pub const SETTINGS: &[Setting] = &[
+    Setting {
+        name: "language",
+        section: None,
+        key: "language",
+        kind: Kind::Language,
+        help: "interface language: en, zh-CN, zh-TW or ja",
+    },
     Setting {
         name: "provider",
         section: None,
@@ -221,28 +235,47 @@ pub fn toml_literal(setting: &Setting, value: &str) -> Result<String> {
         Kind::Integer => {
             let number: i64 = value
                 .parse()
-                .with_context(|| format!("{} must be a whole number", setting.name))?;
+                .with_context(|| tr("config.err.integer", &[("name", &setting.name)]))?;
             Ok(number.to_string())
         }
         Kind::Boolean => match value.to_ascii_lowercase().as_str() {
             "true" | "1" | "yes" | "on" => Ok("true".to_owned()),
             "false" | "0" | "no" | "off" => Ok("false".to_owned()),
-            _ => bail!("{} must be true or false", setting.name),
+            _ => bail!("{}", tr("config.err.boolean", &[("name", &setting.name)])),
         },
         Kind::Url => {
             let url = reqwest::Url::parse(value)
-                .with_context(|| format!("{} must be an absolute http(s) URL", setting.name))?;
+                .with_context(|| tr("config.err.url", &[("name", &setting.name)]))?;
             if !matches!(url.scheme(), "http" | "https") {
-                bail!("{} must be an http or https URL", setting.name);
+                bail!(
+                    "{}",
+                    tr("config.err.url_scheme", &[("name", &setting.name)])
+                );
             }
             Ok(toml_string(value).to_string())
         }
         Kind::Path => Ok(toml_string(value)),
         Kind::Text => Ok(toml_string(value)),
+        Kind::Language => match crate::i18n::Lang::parse(value) {
+            Some(lang) => Ok(toml_string(lang.code())),
+            None => bail!(
+                "{}",
+                crate::i18n::tr(
+                    "config.language_invalid",
+                    &[("value", &value), ("supported", &crate::i18n::supported())]
+                )
+            ),
+        },
         Kind::Choice(choices) => {
             let lower = value.to_ascii_lowercase();
             if !choices.contains(&lower.as_str()) {
-                bail!("{} must be one of {}", setting.name, choices.join(", "));
+                bail!(
+                    "{}",
+                    tr(
+                        "config.err.choice",
+                        &[("name", &setting.name), ("choices", &choices.join(", "))]
+                    )
+                );
             }
             Ok(toml_string(&lower))
         }
@@ -348,16 +381,29 @@ pub fn set_in_text(text: &str, section: Option<&str>, key: &str, literal: &str) 
 /// Returns the path written. Unknown keys are rejected so a typo cannot look
 /// like a successful change.
 pub fn set(setting_name: &str, value: &str) -> Result<PathBuf> {
-    let setting = find(setting_name).with_context(|| {
-        format!("unknown setting `{setting_name}`; run `nico config` to see the supported keys")
-    })?;
+    let setting =
+        find(setting_name).with_context(|| tr("config.err.unknown", &[("name", &setting_name)]))?;
     let literal = toml_literal(setting, value)?;
     let path = paths::config_file()?;
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let updated = set_in_text(&existing, setting.section, setting.key, &literal)?;
+    if setting_name == "language" && !existing.trim().is_empty() {
+        // Changing the interface language must work even when another setting
+        // in the file is incomplete (so the operator can switch language to
+        // read `nico doctor`). Syntax errors in the file itself still refuse.
+        updated
+            .parse::<toml::Value>()
+            .with_context(|| tr("config.err.invalid_toml", &[("path", &path.display())]))?;
+        write_config(&path, &updated)?;
+        return Ok(path);
+    }
     // Parse and range-check exactly as the runtime would.
-    Config::parse_text(&path, &updated)
-        .with_context(|| format!("`{setting_name} = {literal}` was rejected"))?;
+    Config::parse_text(&path, &updated).with_context(|| {
+        tr(
+            "config.err.rejected",
+            &[("name", &setting_name), ("literal", &literal)],
+        )
+    })?;
     write_config(&path, &updated)?;
     Ok(path)
 }
@@ -365,7 +411,8 @@ pub fn set(setting_name: &str, value: &str) -> Result<PathBuf> {
 /// Writes the configuration atomically, creating the directory if needed.
 pub fn write_config(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| tr("common.err.cannot_create", &[("path", &dir.display())]))?;
     }
     paths::write_atomic(path, text.as_bytes(), false)
 }
@@ -376,11 +423,11 @@ pub fn apply(values: &[(String, String)]) -> Result<PathBuf> {
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     for (name, value) in values {
         let setting =
-            find(name).with_context(|| format!("unknown setting `{name}` in the setup plan"))?;
+            find(name).with_context(|| tr("config.err.unknown_plan", &[("name", &name)]))?;
         let literal = toml_literal(setting, value)?;
         text = set_in_text(&text, setting.section, setting.key, &literal)?;
     }
-    Config::parse_text(&path, &text).context("the new configuration was rejected")?;
+    Config::parse_text(&path, &text).with_context(|| t("config.err.plan_rejected"))?;
     write_config(&path, &text)?;
     Ok(path)
 }
@@ -407,12 +454,12 @@ pub fn configured(name: &str) -> Option<String> {
 
 /// Removes a key so the runtime falls back to its default ("inherit").
 pub fn unset(name: &str) -> Result<PathBuf> {
-    let setting = find(name).with_context(|| format!("unknown setting `{name}`"))?;
+    let setting = find(name).with_context(|| tr("config.err.unknown_short", &[("name", &name)]))?;
     let path = paths::config_file()?;
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let updated = remove_from_text(&existing, setting.section, setting.key);
     Config::parse_text(&path, &updated)
-        .with_context(|| format!("removing `{name}` would break the configuration"))?;
+        .with_context(|| tr("config.err.unset_breaks", &[("name", &name)]))?;
     write_config(&path, &updated)?;
     Ok(path)
 }
@@ -456,63 +503,108 @@ pub fn remove_from_text(text: &str, section: Option<&str>, key: &str) -> String 
 pub fn show(ui: &Ui) -> Result<()> {
     let config = Config::load()?;
     let exists = config.path.exists();
-    ui_line(ui.title("Nico config"));
+    let col = [
+        t("config.row.file"),
+        t("config.row.state"),
+        t("config.row.workspace"),
+        t("config.row.sessions"),
+        t("config.row.language"),
+        t("config.row.provider"),
+        t("config.row.effort"),
+        t("config.row.timeout"),
+        t("config.row.permissions"),
+        t("config.row.context"),
+        t("config.row.dreaming"),
+        t("config.row.dream_model"),
+    ]
+    .iter()
+    .map(|text| crate::ux::display_width(text))
+    .max()
+    .unwrap_or(12);
+    let row = |label: &str, value: &str| ui.row(label, value, col);
+    ui_line(ui.title(&t("config.title")));
     ui_line("");
-    ui_line(ui.row(
-        "File",
+    ui_line(row(
+        &t("config.row.file"),
         &format!(
             "{}{}",
             config.path.display(),
-            if exists { "" } else { " (not created yet)" }
-        ),
-        12,
-    ));
-    ui_line(ui.row("State", &config.home.display().to_string(), 12));
-    ui_line(ui.row("Workspace", &config.workspace.display().to_string(), 12));
-    ui_line(ui.row("Sessions", &config.sessions.display().to_string(), 12));
-    ui_line("");
-    ui_line(ui.row(
-        "Provider",
-        &format!("{} ({})", config.provider, config.model),
-        12,
-    ));
-    ui_line(ui.row("Effort", &config.effort, 12));
-    ui_line(ui.row("Timeout", &format!("{} s", config.timeout), 12));
-    ui_line(ui.row(
-        "Permissions",
-        if config.allow_write {
-            "OS-account trust boundary (bash/read/write/edit)"
-        } else {
-            "blocked (legacy allow_write = false; confirm v0.4.0 model)"
-        },
-        12,
-    ));
-    ui_line("");
-    ui_line(ui.row(
-        "Context",
-        &format!(
-            "{} tokens · {} bytes/doc · {} bytes skills",
-            config.context.core_token_budget,
-            config.context.document_bytes,
-            config.context.skills_index_bytes
-        ),
-        12,
-    ));
-    ui_line(ui.row(
-        "Dreaming",
-        &format!(
-            "{} · every {} s · idle {} s · {} model / {} tool calls",
-            if config.dream.enabled {
-                "enabled"
+            if exists {
+                String::new()
             } else {
-                "disabled"
-            },
-            config.dream.interval_secs,
-            config.dream.idle_secs,
-            config.dream.max_model_calls,
-            config.dream.max_tool_calls
+                t("config.not_created")
+            }
         ),
-        12,
+    ));
+    ui_line(row(
+        &t("config.row.state"),
+        &config.home.display().to_string(),
+    ));
+    ui_line(row(
+        &t("config.row.workspace"),
+        &config.workspace.display().to_string(),
+    ));
+    ui_line(row(
+        &t("config.row.sessions"),
+        &config.sessions.display().to_string(),
+    ));
+    ui_line(row(
+        &t("config.row.language"),
+        &format!(
+            "{} ({})",
+            config.language.native_name(),
+            config.language.code()
+        ),
+    ));
+    ui_line("");
+    ui_line(row(
+        &t("config.row.provider"),
+        &format!("{} ({})", config.provider, config.model),
+    ));
+    ui_line(row(&t("config.row.effort"), &config.effort));
+    ui_line(row(
+        &t("config.row.timeout"),
+        &tr("config.seconds", &[("n", &config.timeout)]),
+    ));
+    ui_line(row(
+        &t("config.row.permissions"),
+        &if config.allow_write {
+            t("config.permissions.trust")
+        } else {
+            t("config.permissions.blocked")
+        },
+    ));
+    ui_line("");
+    ui_line(row(
+        &t("config.row.context"),
+        &tr(
+            "config.context_value",
+            &[
+                ("tokens", &config.context.core_token_budget),
+                ("doc", &config.context.document_bytes),
+                ("skills", &config.context.skills_index_bytes),
+            ],
+        ),
+    ));
+    ui_line(row(
+        &t("config.row.dreaming"),
+        &tr(
+            "config.dreaming_value",
+            &[
+                (
+                    "state",
+                    &if config.dream.enabled {
+                        t("common.enabled")
+                    } else {
+                        t("common.disabled")
+                    },
+                ),
+                ("interval", &config.dream.interval_secs),
+                ("idle", &config.dream.idle_secs),
+                ("model_calls", &config.dream.max_model_calls),
+                ("tool_calls", &config.dream.max_tool_calls),
+            ],
+        ),
     ));
     let dream_model = config
         .dream
@@ -520,13 +612,10 @@ pub fn show(ui: &Ui) -> Result<()> {
         .clone()
         .or_else(|| config.dream.provider.as_ref().map(|_| config.model.clone()));
     if let Some(model) = dream_model {
-        ui_line(ui.row("Dream model", &model, 12));
+        ui_line(row(&t("config.row.dream_model"), &model));
     }
     ui_line("");
-    ui_line(format!(
-        "  {}",
-        ui.dim("Environment variables override these values; secrets are never stored here.")
-    ));
+    ui_line(format!("  {}", ui.dim(&t("config.footer"))));
     Ok(())
 }
 
@@ -544,25 +633,48 @@ pub fn edit() -> Result<()> {
         .or_else(|_| std::env::var("EDITOR"))
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .context("no editor configured: set $EDITOR (for example `export EDITOR=vim`)")?;
+        .with_context(|| t("config.no_editor"))?;
     let mut parts = editor.split_whitespace();
-    let program = parts.next().context("$EDITOR is empty")?;
+    let program = parts.next().with_context(|| t("config.editor_empty"))?;
     let status = std::process::Command::new(program)
         .args(parts)
         .arg(&path)
         .status()
-        .with_context(|| format!("cannot run {program}"))?;
+        .with_context(|| tr("config.editor_run", &[("program", &program)]))?;
     if !status.success() {
-        bail!("the editor exited with {status}");
+        bail!("{}", tr("config.editor_exit", &[("status", &status)]));
     }
     // Reject a broken file immediately instead of at the next start.
-    Config::load().context("the edited configuration is not usable")?;
-    crate::ux::line("configuration is valid");
+    Config::load().with_context(|| t("config.edited_invalid"))?;
+    crate::ux::line(t("config.valid"));
     Ok(())
 }
 
 /// Prints the effective value of one setting.
 pub fn get(name: &str) -> Result<()> {
+    if name == "language" {
+        // Readable even when another setting is incomplete; rejects corrupt TOML
+        // and invalid language values instead of letting NICO_LANG mask them.
+        let path = paths::config_file()?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        return match crate::i18n::read_configured_language(&text) {
+            Ok(lang) => {
+                crate::ux::line(lang.unwrap_or(crate::i18n::Lang::En).code());
+                Ok(())
+            }
+            Err(bad) => bail!(
+                "{}",
+                tr(
+                    "config.language_stored_invalid",
+                    &[("value", &bad), ("supported", &crate::i18n::supported())]
+                )
+            ),
+        };
+    }
     let config = Config::load()?;
     let value = match name {
         "provider" => config.provider.clone(),
@@ -589,7 +701,7 @@ pub fn get(name: &str) -> Result<()> {
         "dream.provider" => config.dream.provider.clone().unwrap_or_default(),
         "dream.model" => config.dream.model.clone().unwrap_or_default(),
         "dream.reasoning_effort" => config.dream.effort.clone().unwrap_or_default(),
-        other => bail!("unknown setting `{other}`"),
+        other => bail!("{}", tr("config.err.unknown_short", &[("name", &other)])),
     };
     crate::ux::line(value);
     Ok(())

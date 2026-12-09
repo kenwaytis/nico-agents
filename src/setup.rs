@@ -15,7 +15,9 @@
 use crate::{
     agent::{self, Settings},
     art::{self, Mood},
-    auth, configure, dream, ilink, model, openai, paths,
+    auth, configure, dream,
+    i18n::{self, Lang, Source, t, tr},
+    ilink, model, openai, paths,
     prompt::{Choice, Terminal},
     service::{self, Availability, Installation},
     status,
@@ -44,6 +46,8 @@ pub struct Options {
     pub no_service: bool,
     /// `--no-dream`
     pub no_dream: bool,
+    /// How the effective language was selected before `setup` started.
+    pub language_source: Source,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,11 +64,11 @@ enum ServicePlan {
 }
 
 impl ServicePlan {
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Install => "Installed and started",
-            Self::ConfigureOnly => "Not started (configured only)",
-            Self::Foreground => "Foreground (`nico serve`)",
+            Self::Install => t("setup.service_plan.install"),
+            Self::ConfigureOnly => t("setup.service_plan.configure_only"),
+            Self::Foreground => t("setup.service_plan.foreground"),
         }
     }
 }
@@ -93,34 +97,49 @@ struct Plan {
 
 pub async fn run(ui: Ui, options: Options) -> Result<i32> {
     let terminal = Terminal::detect(ui.clone());
-    let config = crate::config::Config::load()?;
-    welcome(&terminal, &ui);
+    let mut config = crate::config::Config::load()?;
 
     if !terminal.is_interactive() {
+        welcome(&terminal, &ui);
         return non_interactive(&ui, &config);
     }
 
+    let installer_lang = std::env::var("NICO_INSTALLER_LANG")
+        .ok()
+        .and_then(|value| Lang::parse(&value));
+    let configured_lang = configure::configured("language");
+
+    // On a fresh setup without an explicit language from the installer, `--lang`,
+    // `NICO_LANG`, or `config.toml`, language selection comes first so every
+    // subsequent line (including welcome and warnings) uses the chosen language.
+    let persist_language = if let Some(lang) = installer_lang {
+        i18n::set_current(lang);
+        Some(lang)
+    } else if options.language_source == Source::Default && configured_lang.is_none() {
+        let chosen = step_language(&terminal, &ui)?;
+        i18n::set_current(chosen);
+        Some(chosen)
+    } else {
+        None
+    };
+
+    welcome(&terminal, &ui);
+
     if !config.allow_write {
         terminal.blank();
-        terminal.say(format!(
-            "  {}",
-            ui.warn(
-                "This configuration has legacy `allow_write = false` from v0.3.x. \
-                 In v0.4.0, Nico introduces a general-purpose `bash` tool that runs with \
-                 the deploying OS account's privileges, so `allow_write = false` can no \
-                 longer enforce read-only operation."
-            )
-        ));
-        if !terminal.confirm(
-            "Adopt the v0.4.0 OS-account permission model and enable tools?",
-            false,
-        )? {
-            bail!(
-                "setup cancelled: legacy `allow_write = false` was kept. \
-                 Stay on v0.3.1 if you require a read-only document agent."
-            );
+        terminal.say(format!("  {}", ui.warn(&t("setup.allow_write.warning"))));
+        if !terminal.confirm(&t("setup.allow_write.confirm"), false)? {
+            bail!("{}", t("setup.allow_write.cancelled"));
         }
         configure::set("allow_write", "true")?;
+        config = crate::config::Config::load()?;
+    }
+
+    let mut wrote_config = false;
+    if let Some(lang) = persist_language {
+        configure::set("language", lang.code())?;
+        config = crate::config::Config::load()?;
+        wrote_config = true;
     }
 
     let plan = initial_plan(&config, &options)?;
@@ -129,7 +148,7 @@ pub async fn run(ui: Ui, options: Options) -> Result<i32> {
         terminal,
         config,
         plan,
-        wrote_config: false,
+        wrote_config,
     };
 
     // Step 1 — workspace
@@ -144,6 +163,19 @@ pub async fn run(ui: Ui, options: Options) -> Result<i32> {
     setup.step_service(&options).await?;
     // Step 6 — review
     setup.finish().await
+}
+
+fn step_language(terminal: &Terminal, ui: &Ui) -> Result<Lang> {
+    terminal.blank();
+    terminal.say(ui.title("Language"));
+    let choices = [
+        Choice::new(Lang::En.native_name()),
+        Choice::new(Lang::ZhCn.native_name()),
+        Choice::new(Lang::ZhTw.native_name()),
+        Choice::new(Lang::Ja.native_name()),
+    ];
+    let index = terminal.select("Choose your language", &choices, 0)?;
+    Ok(Lang::ALL.get(index).copied().unwrap_or(Lang::En))
 }
 
 struct Setup {
@@ -161,25 +193,16 @@ fn welcome(terminal: &Terminal, ui: &Ui) {
     terminal.say("");
     terminal.say(format!(
         "  {} {}",
-        ui.title("Welcome to Nico"),
+        ui.title(&t("setup.welcome.title")),
         ui.dim(&format!("v{}", env!("CARGO_PKG_VERSION")))
     ));
-    terminal.say(format!("  {}", ui.brand(TAGLINE)));
+    terminal.say(format!("  {}", ui.brand(&t("common.tagline"))));
     terminal.say("");
-    terminal.say(format!("  {}", ui.dim("Let's get to know each other.")));
-    terminal.say(format!(
-        "  {}",
-        ui.dim("Ctrl-C at any point keeps what is already configured.")
-    ));
+    terminal.say(format!("  {}", ui.dim(&t("setup.welcome.intro"))));
+    terminal.say(format!("  {}", ui.dim(&t("setup.welcome.ctrl_c"))));
     if service::is_root() {
         terminal.say("");
-        terminal.say(format!(
-            "  {}",
-            ui.warn(
-                "Running as root: Nico's bash tool executes commands with root privileges. \
-                 Use a dedicated non-root account if you want OS-level isolation."
-            )
-        ));
+        terminal.say(format!("  {}", ui.warn(&t("setup.welcome.root_warn"))));
     }
 }
 
@@ -249,53 +272,62 @@ pub fn default_model(provider: &str) -> String {
 fn non_interactive(ui: &Ui, config: &crate::config::Config) -> Result<i32> {
     let snapshot = status::collect()?;
     crate::ux::line("");
-    crate::ux::line(format!("  {}", ui.title("Nico setup")));
+    crate::ux::line(format!("  {}", ui.title(&t("setup.non_tty.title"))));
     crate::ux::line("");
-    crate::ux::line(format!(
-        "  {}",
-        ui.dim("stdin/stdout is not a terminal, so nothing can be asked.")
-    ));
+    crate::ux::line(format!("  {}", ui.dim(&t("setup.non_tty.note"))));
     crate::ux::line("");
+    let col = [
+        t("setup.non_tty.row.permissions"),
+        t("setup.non_tty.row.workspace"),
+        t("setup.non_tty.row.credentials"),
+        t("setup.non_tty.row.owner"),
+        t("setup.non_tty.row.service"),
+    ]
+    .iter()
+    .map(|text| crate::ux::display_width(text))
+    .max()
+    .unwrap_or(18)
+    .max(18);
     if !config.allow_write {
         crate::ux::line(ui.row(
-            "Permissions",
-            &ui.fail("blocked (legacy allow_write = false; confirm v0.4.0 OS-account model)"),
-            18,
+            &t("setup.non_tty.row.permissions"),
+            &ui.fail(&t("setup.non_tty.permissions_blocked")),
+            col,
         ));
     }
     let checks = [
-        ("Workspace", snapshot.workspace_ready),
-        ("Model credentials", !snapshot.credentials.is_missing()),
+        (t("setup.non_tty.row.workspace"), snapshot.workspace_ready),
         (
-            "WeChat owner",
+            t("setup.non_tty.row.credentials"),
+            !snapshot.credentials.is_missing(),
+        ),
+        (
+            t("setup.non_tty.row.owner"),
             !matches!(snapshot.owner, status::OwnerView::NotBound),
         ),
-        ("Service", snapshot.service == status::ServiceView::Running),
+        (
+            t("setup.non_tty.row.service"),
+            snapshot.service == status::ServiceView::Running,
+        ),
     ];
     for (name, done) in checks {
         let mark = if done {
-            ui.ok("ready")
+            ui.ok(&t("setup.non_tty.ready"))
         } else {
-            ui.warn("missing")
+            ui.warn(&t("setup.non_tty.missing"))
         };
-        crate::ux::line(ui.row(name, &mark, 18));
+        crate::ux::line(ui.row(&name, &mark, col));
     }
     crate::ux::line("");
     if config.allow_write && snapshot.service == status::ServiceView::Running {
-        crate::ux::line(format!(
-            "  {}",
-            ui.ok("Nico is already running; nothing to do.")
-        ));
+        crate::ux::line(format!("  {}", ui.ok(&t("setup.non_tty.already_running"))));
         return Ok(0);
     }
-    crate::ux::line(format!(
-        "  {}",
-        ui.warn("Setup needs a terminal for model keys and the WeChat QR code.")
-    ));
+    crate::ux::line(format!("  {}", ui.warn(&t("setup.non_tty.needs_tty"))));
     crate::ux::line("");
-    crate::ux::line("  Run this on a TTY, for example over SSH:");
+    crate::ux::line(format!("  {}", t("setup.non_tty.run_tty")));
     crate::ux::line(format!("    {}", ui.bold("nico setup")));
-    crate::ux::line("  Or configure the parts separately:");
+    crate::ux::line(format!("  {}", t("setup.non_tty.or_parts")));
     crate::ux::line(format!("    {}", ui.bold("nico auth deepseek")));
     crate::ux::line(format!("    {}", ui.bold("nico auth ilink")));
     crate::ux::line(format!("    {}", ui.bold("nico service install")));
@@ -326,35 +358,38 @@ impl Setup {
     // --- step 1 -----------------------------------------------------------
     fn step_workspace(&mut self, options: &Options) -> Result<()> {
         self.terminal.blank();
-        self.terminal.say(self.ui.title("Workspace"));
-        self.terminal.say(format!(
-            "  {}",
-            self.ui.dim(
-                "Everything Nico remembers lives in documents in one directory: \
-                 identity, memory, knowledge, skills and the raw conversation log."
-            )
-        ));
+        self.terminal
+            .say(self.ui.title(&t("setup.workspace.title")));
+        self.terminal
+            .say(format!("  {}", self.ui.dim(&t("setup.workspace.desc"))));
         let current = self.plan.workspace.clone();
         let mut chosen = current.clone();
         if options.workspace.is_none() {
             let default = current.display().to_string();
+            let keep_label = t("setup.workspace.keep");
+            let other_label = t("setup.workspace.choose_other");
             let index = self.terminal.select(
-                "Where should Nico live?",
+                &t("setup.workspace.question"),
                 &[
-                    Choice::new("Keep this directory").hint(&default),
-                    Choice::new("Choose another directory"),
+                    Choice::new(&keep_label).hint(&default),
+                    Choice::new(&other_label),
                 ],
                 0,
             )?;
             if index == 1 {
-                let value = self.terminal.text("Workspace directory", Some(&default))?;
+                let value = self
+                    .terminal
+                    .text(&t("setup.workspace.prompt_dir"), Some(&default))?;
                 chosen = paths::expand(&value)?;
             }
         }
         if !chosen.is_absolute() {
             bail!(
-                "workspace must be an absolute path (got {})",
-                chosen.display()
+                "{}",
+                tr(
+                    "setup.workspace.must_be_abs",
+                    &[("path", &chosen.display())]
+                )
             );
         }
         self.plan.workspace = chosen;
@@ -365,17 +400,17 @@ impl Setup {
         writable_check(&settings.workspace)?;
         let created = agent::prepare(&settings)?;
         if created.created.is_empty() {
-            self.terminal.say(format!(
-                "  {}",
-                self.ui.dim("Existing workspace, nothing overwritten.")
-            ));
+            self.terminal
+                .say(format!("  {}", self.ui.dim(&t("setup.workspace.existing"))));
         } else {
             self.terminal
-                .say(format!("  {}", self.ui.ok("Workspace ready")));
+                .say(format!("  {}", self.ui.ok(&t("setup.workspace.ready"))));
             self.terminal.say(format!(
                 "  {}",
-                self.ui
-                    .dim(&format!("created: {}", created.created.join(", ")))
+                self.ui.dim(&tr(
+                    "setup.workspace.created",
+                    &[("items", &created.created.join(", "))]
+                ))
             ));
         }
         self.write(&[
@@ -391,17 +426,21 @@ impl Setup {
     // --- step 2 -----------------------------------------------------------
     async fn step_model(&mut self, options: &Options) -> Result<()> {
         self.terminal.blank();
-        self.terminal.say(self.ui.title("Model"));
+        self.terminal.say(self.ui.title(&t("setup.model.title")));
         let previous = self.config.provider.clone();
         if options.provider.is_none() {
+            let ds_label = t("setup.provider.deepseek");
+            let ds_hint = t("setup.provider.deepseek_hint");
+            let oa_label = t("setup.provider.openai");
+            let oa_hint = t("setup.provider.openai_hint");
             let choices = [
-                Choice::new("DeepSeek — API key").hint("deepseek-chat and friends"),
-                Choice::new("OpenAI — ChatGPT subscription").hint("OAuth device login"),
+                Choice::new(&ds_label).hint(&ds_hint),
+                Choice::new(&oa_label).hint(&oa_hint),
             ];
             let default = if self.plan.provider == "openai" { 1 } else { 0 };
-            let index = self
-                .terminal
-                .select("Choose your model provider", &choices, default)?;
+            let index =
+                self.terminal
+                    .select(&t("setup.model.provider_question"), &choices, default)?;
             self.plan.provider = if index == 0 { "deepseek" } else { "openai" }.to_owned();
             if self.plan.provider != previous && options.model.is_none() {
                 self.plan.model = default_model(&self.plan.provider);
@@ -412,7 +451,10 @@ impl Setup {
         match self.plan.provider.as_str() {
             "deepseek" => self.deepseek_credentials()?,
             "openai" => self.openai_credentials().await?,
-            other => bail!("unsupported provider {other}"),
+            other => bail!(
+                "{}",
+                tr("setup.model.unsupported_provider", &[("provider", &other)])
+            ),
         }
 
         if self.plan.model.trim().is_empty() || options.model.is_none() {
@@ -422,11 +464,11 @@ impl Setup {
                 Some(self.plan.model.clone())
             };
             let prompt = if self.plan.provider == "openai" {
-                "Model name available to your ChatGPT account"
+                t("setup.model.name_openai")
             } else {
-                "Model name"
+                t("setup.model.name_default")
             };
-            self.plan.model = self.terminal.text(prompt, default.as_deref())?;
+            self.plan.model = self.terminal.text(&prompt, default.as_deref())?;
         }
 
         self.write(&[
@@ -437,33 +479,31 @@ impl Setup {
         // A real, minimal request: authentication and the model name are only
         // reported as working once something actually answered. Consent is asked
         // once; retries after a failure do not ask again.
-        let verify = self.terminal.confirm(
-            "Send one tiny request now to check the credentials? (uses a little quota)",
-            true,
-        )?;
+        let verify = self
+            .terminal
+            .confirm(&t("setup.model.verify_confirm"), true)?;
         if !verify {
             self.terminal.say(format!(
                 "  {}",
-                self.ui
-                    .warn("Skipped: credentials are stored but unverified.")
+                self.ui.warn(&t("setup.model.verify_skipped"))
             ));
             self.plan.authenticated = false;
             return Ok(());
         }
         loop {
             let settings = self.settings();
-            let spinner = Spinner::start(&self.ui, "asking the model");
+            let spinner = Spinner::start(&self.ui, &t("setup.model.spinner"));
             let outcome = verify_model(&settings).await;
             spinner.stop();
             match outcome {
                 Ok(elapsed) => {
                     self.plan.authenticated = true;
+                    let secs = format!("{:.1}", elapsed.as_secs_f32());
                     self.terminal.say(format!(
                         "  {}",
-                        self.ui.ok(&format!(
-                            "{} answered in {:.1} s",
-                            self.plan.model,
-                            elapsed.as_secs_f32()
+                        self.ui.ok(&tr(
+                            "setup.model.answered",
+                            &[("model", &self.plan.model), ("secs", &secs)]
                         ))
                     ));
                     return Ok(());
@@ -471,13 +511,17 @@ impl Setup {
                 Err(error) => {
                     self.terminal
                         .say(format!("  {}", self.ui.fail(&one_line(&error))));
+                    let retry_lbl = t("setup.model.fail_retry");
+                    let reenter_lbl = t("setup.model.fail_reenter");
+                    let keep_lbl = t("setup.model.fail_keep");
+                    let stop_lbl = t("setup.model.fail_stop");
                     let choice = self.terminal.select(
-                        "What now?",
+                        &t("setup.what_now"),
                         &[
-                            Choice::new("Try again"),
-                            Choice::new("Enter the credentials again"),
-                            Choice::new("Keep the configuration unverified"),
-                            Choice::new("Stop here (configuration is kept)"),
+                            Choice::new(&retry_lbl),
+                            Choice::new(&reenter_lbl),
+                            Choice::new(&keep_lbl),
+                            Choice::new(&stop_lbl),
                         ],
                         0,
                     )?;
@@ -495,9 +539,7 @@ impl Setup {
                             return Ok(());
                         }
                         _ => {
-                            bail!(
-                                "setup stopped before verification; run `nico setup` again when the credentials work"
-                            );
+                            bail!("{}", t("setup.model.stopped"));
                         }
                     }
                 }
@@ -507,12 +549,11 @@ impl Setup {
 
     fn deepseek_credentials(&mut self) -> Result<()> {
         if auth::deepseek_present() {
+            let keep_lbl = t("setup.deepseek.keep");
+            let new_lbl = t("setup.deepseek.enter_new");
             let index = self.terminal.select(
-                "A DeepSeek key is already stored",
-                &[
-                    Choice::new("Keep the stored key"),
-                    Choice::new("Enter a new key"),
-                ],
+                &t("setup.deepseek.already_stored"),
+                &[Choice::new(&keep_lbl), Choice::new(&new_lbl)],
                 0,
             )?;
             if index == 0 {
@@ -523,60 +564,52 @@ impl Setup {
     }
 
     fn reenter_deepseek(&mut self) -> Result<()> {
-        let key = self
-            .terminal
-            .secret("Paste your DeepSeek API key (it is not echoed)")?;
+        let key = self.terminal.secret(&t("setup.deepseek.secret_prompt"))?;
         auth::save_deepseek(&key)?;
-        self.terminal.say(format!(
-            "  {}",
-            self.ui
-                .ok("DeepSeek key stored in the private credential directory")
-        ));
+        self.terminal
+            .say(format!("  {}", self.ui.ok(&t("setup.deepseek.saved"))));
         Ok(())
     }
 
     async fn openai_credentials(&mut self) -> Result<()> {
         if auth::openai_present() {
+            let keep_lbl = t("setup.openai.keep");
+            let again_lbl = t("setup.openai.sign_in_again");
             let index = self.terminal.select(
-                "An OpenAI ChatGPT login is already stored",
-                &[
-                    Choice::new("Keep the stored login"),
-                    Choice::new("Sign in again"),
-                ],
+                &t("setup.openai.already_stored"),
+                &[Choice::new(&keep_lbl), Choice::new(&again_lbl)],
                 0,
             )?;
             if index == 0 {
                 return Ok(());
             }
         }
-        self.terminal.say(format!(
-            "  {}",
-            self.ui.dim(
-                "No browser is needed: open the address below on any device and enter the code."
-            )
-        ));
+        self.terminal
+            .say(format!("  {}", self.ui.dim(&t("setup.openai.device_note"))));
         openai::login()
             .await
-            .context("OpenAI login did not complete")?;
-        self.terminal.say(format!(
-            "  {}",
-            self.ui.ok("OpenAI subscription authorized")
-        ));
+            .with_context(|| t("setup.openai.failed"))?;
+        self.terminal
+            .say(format!("  {}", self.ui.ok(&t("setup.openai.authorized"))));
         Ok(())
     }
 
     // --- step 3 -----------------------------------------------------------
     async fn step_channel(&mut self, options: &Options) -> Result<()> {
         self.terminal.blank();
-        self.terminal.say(self.ui.title("Channel"));
+        self.terminal.say(self.ui.title(&t("setup.channel.title")));
         if options.terminal_only {
             self.plan.channel = Channel::Terminal;
         } else {
+            let wx_label = t("setup.channel.wechat");
+            let wx_hint = t("setup.channel.wechat_hint");
+            let term_label = t("setup.channel.terminal");
+            let term_hint = t("setup.channel.terminal_hint");
             let index = self.terminal.select(
-                "How shall we talk?",
+                &t("setup.channel.question"),
                 &[
-                    Choice::new("WeChat (iLink)").hint("scan a QR code once; owner only"),
-                    Choice::new("Terminal only").hint("`nico chat`, no channels"),
+                    Choice::new(&wx_label).hint(&wx_hint),
+                    Choice::new(&term_label).hint(&term_hint),
                 ],
                 0,
             )?;
@@ -589,34 +622,30 @@ impl Setup {
         if self.plan.channel == Channel::Terminal {
             self.terminal.say(format!(
                 "  {}",
-                self.ui
-                    .dim("Terminal only: start `nico serve` only if you want a channel later.")
+                self.ui.dim(&t("setup.channel.terminal_note"))
             ));
             return Ok(());
         }
         loop {
-            let keep = auth::ilink_present()
-                && self.terminal.select(
-                    "A WeChat account is already bound to Nico",
-                    &[
-                        Choice::new("Keep the bound account"),
-                        Choice::new("Scan a new QR code"),
-                    ],
+            let keep = if auth::ilink_present() {
+                let keep_lbl = t("setup.wechat.keep");
+                let scan_lbl = t("setup.wechat.scan_new");
+                self.terminal.select(
+                    &t("setup.wechat.already_bound"),
+                    &[Choice::new(&keep_lbl), Choice::new(&scan_lbl)],
                     0,
-                )? == 0;
+                )? == 0
+            } else {
+                false
+            };
             if keep {
                 self.plan.owner_bound = true;
-                self.terminal.say(format!(
-                    "  {}",
-                    self.ui.ok("Existing WeChat authorization kept")
-                ));
+                self.terminal
+                    .say(format!("  {}", self.ui.ok(&t("setup.wechat.kept"))));
                 break;
             }
-            self.terminal.say(format!(
-                "  {}",
-                self.ui
-                    .dim("Scan this QR code with the WeChat account that should own Nico.")
-            ));
+            self.terminal
+                .say(format!("  {}", self.ui.dim(&t("setup.wechat.scan_note"))));
             // The scanning account becomes the owner. Replacing an existing owner
             // is a change to a security boundary, so it is announced rather than
             // silently applied.
@@ -631,23 +660,18 @@ impl Setup {
                             (&previous_owner, &new_owner),
                             (Some(old), Some(new)) if old != new
                         );
-                        self.terminal.say(format!(
-                            "  {}",
-                            self.ui.ok("WeChat authorized and owner bound")
-                        ));
+                        self.terminal
+                            .say(format!("  {}", self.ui.ok(&t("setup.wechat.authorized"))));
                         if self.plan.owner_changed {
                             self.terminal.say(format!(
                                 "  {}",
-                                self.ui.warn(
-                                    "This is a different WeChat account: it is now the only one who can talk to Nico."
-                                )
+                                self.ui.warn(&t("setup.wechat.owner_changed"))
                             ));
                         }
                     } else {
                         self.terminal.say(format!(
                             "  {}",
-                            self.ui
-                                .fail("WeChat login did not produce an owner binding")
+                            self.ui.fail(&t("setup.wechat.no_owner_binding"))
                         ));
                     }
                     break;
@@ -655,12 +679,15 @@ impl Setup {
                 Err(error) => {
                     self.terminal
                         .say(format!("  {}", self.ui.fail(&one_line(&error))));
+                    let retry_lbl = t("setup.wechat.fail_retry");
+                    let term_lbl = t("setup.wechat.fail_terminal");
+                    let stop_lbl = t("setup.model.fail_stop");
                     let choice = self.terminal.select(
-                        "What now?",
+                        &t("setup.what_now"),
                         &[
-                            Choice::new("Show a new QR code"),
-                            Choice::new("Terminal only for now"),
-                            Choice::new("Stop here (configuration is kept)"),
+                            Choice::new(&retry_lbl),
+                            Choice::new(&term_lbl),
+                            Choice::new(&stop_lbl),
                         ],
                         0,
                     )?;
@@ -670,9 +697,7 @@ impl Setup {
                             self.plan.channel = Channel::Terminal;
                             break;
                         }
-                        _ => bail!(
-                            "setup stopped during channel setup; run `nico setup` again when ready"
-                        ),
+                        _ => bail!("{}", t("setup.wechat.stopped")),
                     }
                 }
             }
@@ -683,43 +708,37 @@ impl Setup {
     // --- step 4 -----------------------------------------------------------
     fn step_dream(&mut self, options: &Options) -> Result<()> {
         self.terminal.blank();
-        self.terminal.say(self.ui.title("Memory and dreaming"));
-        self.terminal.say(format!(
-            "  {}",
-            self.ui.dim("Nico can organize memories while you're away.")
-        ));
-        self.terminal.say(format!(
-            "  {}",
-            self.ui
-                .dim("Dreaming uses your configured model and may consume model quota.")
-        ));
+        self.terminal.say(self.ui.title(&t("setup.dream.title")));
+        self.terminal
+            .say(format!("  {}", self.ui.dim(&t("setup.dream.desc_1"))));
+        self.terminal
+            .say(format!("  {}", self.ui.dim(&t("setup.dream.desc_2"))));
         let enabled = if options.no_dream {
             false
         } else {
             self.terminal
-                .confirm("May Nico dream?", self.config.dream.enabled)?
+                .confirm(&t("setup.dream.confirm"), self.config.dream.enabled)?
         };
         self.plan.dream_enabled = enabled;
         let mut values = vec![("dream.enabled".to_owned(), enabled.to_string())];
         let mut clear_overrides = true;
         if enabled {
             let inherit = self.terminal.confirm(
-                "Use the same model as conversation?",
+                &t("setup.dream.inherit_confirm"),
                 self.plan.dream_model.is_none(),
             )?;
             if !inherit {
                 clear_overrides = false;
-                let choices = [
-                    Choice::new("DeepSeek — API key"),
-                    Choice::new("OpenAI — ChatGPT subscription"),
-                ];
+                let ds_label = t("setup.provider.deepseek");
+                let oa_label = t("setup.provider.openai");
+                let choices = [Choice::new(&ds_label), Choice::new(&oa_label)];
                 let default = if self.plan.provider == "openai" { 1 } else { 0 };
                 let index =
                     self.terminal
-                        .select("Which provider should dream?", &choices, default)?;
+                        .select(&t("setup.dream.provider_question"), &choices, default)?;
                 let provider = if index == 0 { "deepseek" } else { "openai" }.to_owned();
                 let model = self.terminal.text(
-                    "Dreaming model name",
+                    &t("setup.dream.model_prompt"),
                     Some(&if provider == self.plan.provider {
                         self.plan.model.clone()
                     } else {
@@ -744,10 +763,10 @@ impl Setup {
         }
         self.terminal.say(format!(
             "  {}",
-            self.ui.ok(if enabled {
-                "Dreaming enabled"
+            self.ui.ok(&if enabled {
+                t("setup.dream.enabled_msg")
             } else {
-                "Dreaming disabled"
+                t("setup.dream.disabled_msg")
             })
         ));
         Ok(())
@@ -756,24 +775,23 @@ impl Setup {
     // --- step 5 -----------------------------------------------------------
     async fn step_service(&mut self, options: &Options) -> Result<()> {
         self.terminal.blank();
-        self.terminal.say(self.ui.title("Background service"));
+        self.terminal.say(self.ui.title(&t("setup.service.title")));
         let availability = service::availability();
         if let Availability::Unsupported(reason) = &availability {
-            self.terminal.say(format!("  {}", self.ui.warn(reason)));
-            self.plan.service = ServicePlan::Foreground;
             self.terminal.say(format!(
                 "  {}",
                 self.ui
-                    .dim("You can start Nico in the foreground with `nico serve`.")
+                    .warn(availability.localized().as_deref().unwrap_or(reason))
+            ));
+            self.plan.service = ServicePlan::Foreground;
+            self.terminal.say(format!(
+                "  {}",
+                self.ui.dim(&t("setup.service.unsupported_hint"))
             ));
             return Ok(());
         }
-        self.terminal.say(format!(
-            "  {}",
-            self.ui.dim(
-                "A background service keeps Nico awake after you close SSH, and can start at boot."
-            )
-        ));
+        self.terminal
+            .say(format!("  {}", self.ui.dim(&t("setup.service.desc"))));
         // A service that is already running keeps the *old* configuration in
         // memory: `systemctl start` on an active unit is a no-op, so this has to
         // be decided before the plan is carried out.
@@ -784,24 +802,26 @@ impl Setup {
         if self.plan.service_was_active && self.wrote_config {
             self.terminal.say(format!(
                 "  {}",
-                self.ui
-                    .warn("A service is already running with the previous configuration.")
+                self.ui.warn(&t("setup.service.already_running"))
             ));
         }
         let choice = if options.no_service {
             1
         } else {
+            let install_lbl = if self.plan.service_was_active {
+                t("setup.service.choice_restart")
+            } else {
+                t("setup.service.choice_install")
+            };
+            let hint_lbl = t("setup.service.choice_hint");
+            let conf_lbl = t("setup.service.choice_configure_only");
+            let fg_lbl = t("setup.service.choice_foreground");
             self.terminal.select(
-                "Shall Nico stay awake in the background?",
+                &t("setup.service.question"),
                 &[
-                    Choice::new(if self.plan.service_was_active {
-                        "Keep it running (restart with the new configuration)"
-                    } else {
-                        "Install and start now"
-                    })
-                    .hint("systemd service"),
-                    Choice::new("Configure only, start later"),
-                    Choice::new("Foreground only"),
+                    Choice::new(&install_lbl).hint(&hint_lbl),
+                    Choice::new(&conf_lbl),
+                    Choice::new(&fg_lbl),
                 ],
                 0,
             )?
@@ -814,10 +834,9 @@ impl Setup {
         if self.plan.service != ServicePlan::Install {
             self.terminal.say(format!(
                 "  {}",
-                self.ui.dim(match self.plan.service {
-                    ServicePlan::ConfigureOnly =>
-                        "Start it later with `nico service install && nico start`.",
-                    _ => "Start it with `nico serve` when you want it.",
+                self.ui.dim(&match self.plan.service {
+                    ServicePlan::ConfigureOnly => t("setup.service.later_configure"),
+                    _ => t("setup.service.later_foreground"),
                 })
             ));
             // Leaving a running process on the previous configuration is allowed,
@@ -826,17 +845,15 @@ impl Setup {
                 self.plan.restart_required = true;
                 self.terminal.say(format!(
                     "  {}",
-                    self.ui.warn(
-                        "The running process still uses the old configuration; `nico restart` applies it."
-                    )
+                    self.ui.warn(&t("setup.service.restart_required"))
                 ));
             }
             return Ok(());
         }
 
-        let binary = std::env::current_exe().context("cannot locate the running binary")?;
+        let binary = std::env::current_exe().with_context(|| t("setup.service.no_binary"))?;
         let installation = Installation::detect(binary.canonicalize().unwrap_or(binary))?;
-        let spinner = Spinner::start(&self.ui, "installing the service");
+        let spinner = Spinner::start(&self.ui, &t("setup.service.spinner"));
         let result = install_and_start(&installation, self.plan.service_was_active);
         spinner.stop();
         match result {
@@ -844,14 +861,11 @@ impl Setup {
                 self.plan.service_running = status.is_active();
                 self.terminal.say(format!(
                     "  {}",
-                    self.ui.ok(&format!(
-                        "Service installed and {}",
-                        if self.plan.service_running {
-                            "running"
-                        } else {
-                            "starting"
-                        }
-                    ))
+                    self.ui.ok(&if self.plan.service_running {
+                        t("setup.service.installed_running")
+                    } else {
+                        t("setup.service.installed_starting")
+                    })
                 ));
             }
             Err(error) => {
@@ -861,8 +875,7 @@ impl Setup {
                 self.plan.service_running = false;
                 self.terminal.say(format!(
                     "  {}",
-                    self.ui
-                        .dim("Configuration is kept. Diagnose with `nico doctor` and `nico logs`.")
+                    self.ui.dim(&t("setup.service.install_failed_hint"))
                 ));
                 return Ok(());
             }
@@ -875,36 +888,33 @@ impl Setup {
                 Ok(Some(false)) => {
                     self.terminal.say(format!(
                         "  {}",
-                        self.ui.warn(
-                            "Lingering is off: the service stops when your last session ends."
-                        )
+                        self.ui.warn(&t("setup.service.linger_off"))
                     ));
-                    if self.terminal.confirm(
-                    "Enable lingering for this user so Nico starts at boot? (`loginctl enable-linger`)",
-                    true,
-                )? {
-                    match service::enable_linger() {
-                        Ok(()) => {
-                            self.terminal
-                                .say(format!("  {}", self.ui.ok("Lingering enabled")));
-                            self.plan.linger_note = Some("linger enabled".to_owned());
+                    if self
+                        .terminal
+                        .confirm(&t("setup.service.linger_confirm"), true)?
+                    {
+                        match service::enable_linger() {
+                            Ok(()) => {
+                                self.terminal.say(format!(
+                                    "  {}",
+                                    self.ui.ok(&t("setup.service.linger_enabled"))
+                                ));
+                                self.plan.linger_note =
+                                    Some(t("setup.service.linger_note_enabled"));
+                            }
+                            Err(error) => {
+                                self.terminal
+                                    .say(format!("  {}", self.ui.warn(&one_line(&error))));
+                                self.plan.linger_note = Some(t("setup.service.linger_note_manual"));
+                            }
                         }
-                        Err(error) => {
-                            self.terminal
-                                .say(format!("  {}", self.ui.warn(&one_line(&error))));
-                            self.plan.linger_note = Some(
-                                "run `loginctl enable-linger $USER` to start at boot".to_owned(),
-                            );
-                        }
+                    } else {
+                        self.plan.linger_note = Some(t("setup.service.linger_note_manual"));
                     }
-                } else {
-                    self.plan.linger_note = Some(
-                        "run `loginctl enable-linger $USER` to start at boot".to_owned(),
-                    );
-                }
                 }
                 Ok(None) => {
-                    self.plan.linger_note = Some("lingering state unknown".to_owned());
+                    self.plan.linger_note = Some(t("setup.service.linger_note_unknown"));
                 }
                 Err(error) => {
                     self.plan.linger_note = Some(one_line(&error));
@@ -917,7 +927,24 @@ impl Setup {
     // --- step 6 -----------------------------------------------------------
     async fn finish(self) -> Result<i32> {
         self.terminal.blank();
-        let column = 15;
+        let column = [
+            t("setup.summary.row.language"),
+            t("setup.summary.row.workspace"),
+            t("setup.summary.row.provider"),
+            t("setup.summary.row.model"),
+            t("setup.summary.row.credentials"),
+            t("setup.summary.row.wechat"),
+            t("setup.summary.row.dreaming"),
+            t("setup.summary.row.service"),
+            t("setup.summary.row.owner"),
+            t("setup.summary.row.boot"),
+            t("setup.summary.row.config"),
+        ]
+        .iter()
+        .map(|text| crate::ux::display_width(text))
+        .max()
+        .unwrap_or(15)
+        .max(15);
         art::print(
             &self.ui,
             if self.plan.service_running {
@@ -929,66 +956,85 @@ impl Setup {
         );
         self.terminal.blank();
         self.terminal
-            .say(format!("  {}", self.ui.title("Nico setup complete")));
+            .say(format!("  {}", self.ui.title(&t("setup.summary.title"))));
         self.terminal.say("");
+        let active_lang = i18n::current();
         self.terminal.say(self.ui.row(
-            "Workspace",
+            &t("setup.summary.row.language"),
+            &format!("{} ({})", active_lang.native_name(), active_lang.code()),
+            column,
+        ));
+        self.terminal.say(self.ui.row(
+            &t("setup.summary.row.workspace"),
             &self.plan.workspace.display().to_string(),
             column,
         ));
         self.terminal.say(self.ui.row(
-            "Provider",
-            status::provider_name(&self.plan.provider),
+            &t("setup.summary.row.provider"),
+            &status::provider_name_localized(&self.plan.provider),
             column,
         ));
-        self.terminal
-            .say(self.ui.row("Model", &self.plan.model, column));
+        self.terminal.say(
+            self.ui
+                .row(&t("setup.summary.row.model"), &self.plan.model, column),
+        );
         self.terminal.say(self.ui.row(
-            "Credentials",
-            if self.plan.authenticated {
-                "Verified"
+            &t("setup.summary.row.credentials"),
+            &if self.plan.authenticated {
+                t("setup.summary.cred_verified")
             } else {
-                "Stored, unverified"
+                t("setup.summary.cred_unverified")
             },
             column,
         ));
         self.terminal.say(self.ui.row(
-            "WeChat",
-            match (self.plan.channel, self.plan.owner_bound) {
-                (Channel::Terminal, _) => "Terminal only",
-                (Channel::WeChat, true) => "Authorized · owner bound",
-                (Channel::WeChat, false) => "Not configured",
+            &t("setup.summary.row.wechat"),
+            &match (self.plan.channel, self.plan.owner_bound) {
+                (Channel::Terminal, _) => t("setup.summary.wechat_terminal"),
+                (Channel::WeChat, true) => t("setup.summary.wechat_bound"),
+                (Channel::WeChat, false) => t("setup.summary.wechat_none"),
             },
             column,
         ));
         let dreaming = if !self.plan.dream_enabled {
-            "Disabled".to_owned()
+            t("status.dream.disabled")
         } else if let Some((provider, model)) = &self.plan.dream_model {
-            format!("Enabled · {} / {model}", status::provider_name(provider))
+            tr(
+                "setup.summary.dream_custom",
+                &[
+                    ("provider", &status::provider_name_localized(provider)),
+                    ("model", model),
+                ],
+            )
         } else {
-            "Enabled · same model".to_owned()
+            t("setup.summary.dream_same")
         };
-        self.terminal
-            .say(self.ui.row("Dreaming", &dreaming, column));
+        self.terminal.say(
+            self.ui
+                .row(&t("setup.summary.row.dreaming"), &dreaming, column),
+        );
         let service_label = if self.plan.restart_required {
-            "Running · restart required".to_owned()
+            t("setup.summary.service_restart_req")
         } else {
-            self.plan.service.label().to_owned()
+            self.plan.service.label()
         };
-        self.terminal
-            .say(self.ui.row("Service", &service_label, column));
+        self.terminal.say(
+            self.ui
+                .row(&t("setup.summary.row.service"), &service_label, column),
+        );
         if self.plan.owner_changed {
             self.terminal.say(self.ui.row(
-                "Owner",
-                "Changed to the account that just scanned",
+                &t("setup.summary.row.owner"),
+                &t("setup.summary.owner_changed"),
                 column,
             ));
         }
         if let Some(note) = &self.plan.linger_note {
-            self.terminal.say(self.ui.row("Boot", note, column));
+            self.terminal
+                .say(self.ui.row(&t("setup.summary.row.boot"), note, column));
         }
         self.terminal.say(self.ui.row(
-            "Config",
+            &t("setup.summary.row.config"),
             &paths::config_file()?.display().to_string(),
             column,
         ));
@@ -996,12 +1042,12 @@ impl Setup {
         if self.plan.service_running {
             self.terminal.say(format!(
                 "  {}",
-                self.ui.bold(&self.ui.brand("Nico is awake."))
+                self.ui.bold(&self.ui.brand(&t("setup.summary.awake")))
             ));
         } else {
             self.terminal.say(format!(
                 "  {}",
-                self.ui.warn("Nico is configured, but not running yet.")
+                self.ui.warn(&t("setup.summary.not_running"))
             ));
         }
         self.terminal.blank();
@@ -1011,18 +1057,14 @@ impl Setup {
         {
             self.terminal.say(format!(
                 "  {}",
-                self.ui
-                    .dim("Send a message from the owner's WeChat to say hello.")
+                self.ui.dim(&t("setup.summary.wechat_hello"))
             ));
         }
-        self.terminal.say(format!(
-            "  {}",
-            self.ui
-                .dim("Next: `nico status`, `nico chat`, `nico logs`, `nico doctor`.")
-        ));
+        self.terminal
+            .say(format!("  {}", self.ui.dim(&t("setup.summary.next"))));
         self.terminal.blank();
         self.terminal
-            .say(format!("  {}", self.ui.brand("See you on the other side.")));
+            .say(format!("  {}", self.ui.brand(&t("setup.summary.farewell"))));
         Ok(0)
     }
 }
@@ -1044,21 +1086,31 @@ fn install_and_start(
     match service::status()? {
         Some(status) if status.is_active() => Ok(status),
         Some(status) => bail!(
-            "the service did not stay active (state: {}/{})",
-            status.active_state,
-            status.sub_state
+            "{}",
+            tr(
+                "setup.service.not_stayed_active",
+                &[("active", &status.active_state), ("sub", &status.sub_state)]
+            )
         ),
-        None => bail!("systemd did not report the unit"),
+        None => bail!("{}", t("setup.service.unit_missing")),
     }
 }
 
 /// Confirms the directory can be created and written before anything else runs.
 fn writable_check(workspace: &Path) -> Result<()> {
-    std::fs::create_dir_all(workspace)
-        .with_context(|| format!("cannot create {}", workspace.display()))?;
+    std::fs::create_dir_all(workspace).with_context(|| {
+        tr(
+            "common.err.cannot_create",
+            &[("path", &workspace.display())],
+        )
+    })?;
     let probe = workspace.join(format!(".nico-write-test.{}", std::process::id()));
-    std::fs::write(&probe, b"probe")
-        .with_context(|| format!("{} is not writable", workspace.display()))?;
+    std::fs::write(&probe, b"probe").with_context(|| {
+        tr(
+            "setup.workspace.not_writable",
+            &[("path", &workspace.display())],
+        )
+    })?;
     let _ = std::fs::remove_file(&probe);
     Ok(())
 }
@@ -1114,30 +1166,39 @@ pub fn chat_greeting(ui: &Ui) -> Vec<String> {
         lines.extend(art);
     }
     lines.push(String::new());
-    lines.push(format!("  {} {}", ui.bold("Nico"), ui.dim(TAGLINE)));
     lines.push(format!(
-        "  {}",
-        ui.dim("Type a message and press Enter. `/exit` or Ctrl-D ends the session.")
+        "  {} {}",
+        ui.bold("Nico"),
+        ui.dim(&t("common.tagline"))
     ));
+    lines.push(format!("  {}", ui.dim(&t("chat.greeting_hint"))));
     lines.push(String::new());
     lines
 }
 
 /// A one-line summary of Dreaming state, shared by setup and doctor.
 pub fn dream_summary(settings: &Settings) -> String {
+    dream_summary_in(i18n::current(), settings)
+}
+
+pub fn dream_summary_in(lang: Lang, settings: &Settings) -> String {
     let checkpoint = dream::load(&settings.home).unwrap_or_default();
     if !settings.dream.enabled {
-        return "disabled".to_owned();
+        return i18n::t_in(lang, "setup.dream_summary.disabled");
     }
     if dream::running(&settings.home).unwrap_or(false) {
-        return "running now".to_owned();
+        return i18n::t_in(lang, "setup.dream_summary.running");
     }
     if checkpoint.last_success_ms == 0 {
-        "enabled, never run".to_owned()
+        i18n::t_in(lang, "setup.dream_summary.never")
     } else {
-        format!(
-            "enabled, last {}",
-            crate::runtime::format_utc(checkpoint.last_success_ms)
+        i18n::tr_in(
+            lang,
+            "setup.dream_summary.last",
+            &[(
+                "time",
+                &crate::runtime::format_utc(checkpoint.last_success_ms),
+            )],
         )
     }
 }

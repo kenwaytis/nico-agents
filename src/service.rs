@@ -9,7 +9,11 @@
 //! Logs go to journald: the receiver writes plain lines, no art and no
 //! animation, because a service log is not a terminal.
 
-use crate::{config::Config, paths};
+use crate::{
+    config::Config,
+    i18n::{t, tn, tr},
+    paths,
+};
 use anyhow::{Context, Result, bail};
 use std::{
     env,
@@ -46,14 +50,17 @@ impl Installation {
         let home = paths::home()?;
         if !home.is_absolute() {
             bail!(
-                "HOME must be an absolute path when installing a service (got `{}`)",
-                home.display()
+                "{}",
+                tr("service.err.home_relative", &[("path", &home.display())])
             );
         }
         if !config.is_absolute() {
             bail!(
-                "NICO_CONFIG must be an absolute path when installing a service (got `{}`)",
-                config.display()
+                "{}",
+                tr(
+                    "service.err.config_relative",
+                    &[("path", &config.display())]
+                )
             );
         }
         check_config_paths(&config)?;
@@ -80,11 +87,15 @@ fn check_config_paths(path: &Path) -> Result<()> {
     ] {
         if !value.is_absolute() {
             bail!(
-                "configuration `{label}` is `{}`, a relative path. A service runs in its \
-                 WorkingDirectory, so the CLI and the service could use different data. \
-                 Make `{label}` absolute in {}, then retry.",
-                value.display(),
-                path.display()
+                "{}",
+                tr(
+                    "service.err.relative_config_path",
+                    &[
+                        ("label", &label),
+                        ("value", &value.display()),
+                        ("path", &path.display()),
+                    ]
+                )
             );
         }
     }
@@ -123,6 +134,22 @@ impl Availability {
             Self::Systemd => None,
             Self::Unsupported(reason) => Some(reason),
         }
+    }
+    pub fn localized(&self) -> Option<String> {
+        let reason = self.reason()?;
+        let key = match reason {
+            "this platform has no systemd services" => {
+                Some(crate::i18n::key("service.unavailable.no_systemd"))
+            }
+            "systemctl was not found; use your own supervisor if you want a service" => {
+                Some(crate::i18n::key("service.unavailable.no_systemctl"))
+            }
+            "no systemd manager is reachable (is systemd running?)" => {
+                Some(crate::i18n::key("service.unavailable.unreachable"))
+            }
+            _ => None,
+        };
+        Some(key.map(t).unwrap_or_else(|| reason.to_owned()))
     }
 }
 
@@ -372,8 +399,8 @@ pub fn install_unit(installation: &Installation) -> Result<PathBuf> {
     let path = current_unit_path()?;
     if path.exists() && !unit_is_ours(&path) {
         bail!(
-            "{} was not written by Nico; leaving it in place",
-            path.display()
+            "{}",
+            tr("service.err.not_ours", &[("path", &path.display())])
         );
     }
     write_unit(&path, &unit_contents(installation))?;
@@ -443,8 +470,8 @@ fn install_with(
     let path = host.unit.clone();
     if path.exists() && !unit_is_ours(&path) {
         bail!(
-            "{} was not written by Nico; leaving it in place",
-            path.display()
+            "{}",
+            tr("service.err.not_ours", &[("path", &path.display())])
         );
     }
     let previous = path.exists().then(|| std::fs::read(&path)).transpose()?;
@@ -463,7 +490,8 @@ fn install_with(
     // Preflight before any service state changes: the new unit must be
     // writable, and the migration must be reversible.
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| tr("common.err.cannot_create", &[("path", &dir.display())]))?;
     }
     let mut legacy_stopped = false;
     let mut new_enabled = false;
@@ -526,16 +554,13 @@ fn install_with(
 fn record_legacy(backend: &dyn Backend, path: &Path) -> Result<Legacy> {
     if !unit_is_ours(path) {
         bail!(
-            "{} was not written by Nico; leaving it in place",
-            path.display()
+            "{}",
+            tr("service.err.not_ours", &[("path", &path.display())])
         );
     }
     let reachable = backend.run(Scope::User, &["show-environment"])?;
     if !reachable.status.success() {
-        bail!(
-            "the root user systemd manager is not reachable, so the legacy service cannot be \
-             stopped safely. Log in once (or start a user manager) and retry; nothing was changed."
-        );
+        bail!("{}", t("service.err.root_user_manager_unreachable"));
     }
     Ok(Legacy {
         path: path.to_path_buf(),
@@ -692,8 +717,8 @@ fn rollback(
 
     if complete {
         return anyhow::anyhow!(
-            "{error}\nThe previous deployment was restored (unit files, enabled state and running \
-             state); no user data was touched."
+            "{}",
+            tr("service.err.rollback_complete", &[("error", &error)])
         );
     }
     let user_commands = if let Some(legacy) = legacy {
@@ -710,15 +735,17 @@ fn rollback(
         String::new()
     };
     anyhow::anyhow!(
-        "{error}\nRollback did not finish completely: {}\n\
-         Check what runs with `systemctl status {UNIT}` and `systemctl --user status {UNIT}`.\n\
-         Manual recovery:\n  systemctl {} stop {UNIT}\n  systemctl {} disable {UNIT}\n\
-         systemctl {} daemon-reload\n{}",
-        notes.join("; "),
-        host.scope.flag().unwrap_or(""),
-        host.scope.flag().unwrap_or(""),
-        host.scope.flag().unwrap_or(""),
-        user_commands
+        "{}",
+        tr(
+            "service.err.rollback_partial",
+            &[
+                ("error", &error),
+                ("notes", &notes.join("; ")),
+                ("unit", &UNIT),
+                ("flag", &host.scope.flag().unwrap_or("")),
+                ("user_commands", &user_commands),
+            ]
+        )
     )
 }
 
@@ -745,10 +772,11 @@ pub fn remove_unit() -> Result<bool> {
             .is_ok_and(|output| output.status.success());
         if !reachable {
             bail!(
-                "the user systemd manager is not reachable, so the legacy service in {} cannot \
-                 be stopped. Run `systemctl --user stop {UNIT}` once a user manager is available, \
-                 then retry; nothing was removed.",
-                legacy.display()
+                "{}",
+                tr(
+                    "service.err.legacy_user_unreachable",
+                    &[("path", &legacy.display()), ("unit", &UNIT)]
+                )
             );
         }
         let _ = Process.run(Scope::User, &["stop", UNIT]);
@@ -758,8 +786,8 @@ pub fn remove_unit() -> Result<bool> {
             .is_ok_and(|output| output.status.success())
         {
             bail!(
-                "the legacy user service is still running; stop it with \
-                 `systemctl --user stop {UNIT}` and retry"
+                "{}",
+                tr("service.err.legacy_still_running", &[("unit", &UNIT)])
             );
         }
     }
@@ -767,17 +795,25 @@ pub fn remove_unit() -> Result<bool> {
     if host.unit.exists() {
         if !unit_is_ours(&host.unit) {
             bail!(
-                "{} was not written by Nico; leaving it in place",
-                host.unit.display()
+                "{}",
+                tr("service.err.not_ours", &[("path", &host.unit.display())])
             );
         }
-        std::fs::remove_file(&host.unit)
-            .with_context(|| format!("cannot remove {}", host.unit.display()))?;
+        std::fs::remove_file(&host.unit).with_context(|| {
+            tr(
+                "uninstall.err.cannot_remove",
+                &[("path", &host.unit.display())],
+            )
+        })?;
         removed = true;
     }
     if let Some(legacy) = legacy {
-        std::fs::remove_file(legacy)
-            .with_context(|| format!("cannot remove {}", legacy.display()))?;
+        std::fs::remove_file(legacy).with_context(|| {
+            tr(
+                "uninstall.err.cannot_remove",
+                &[("path", &legacy.display())],
+            )
+        })?;
         removed = true;
     }
     Ok(removed)
@@ -957,25 +993,32 @@ fn wait_healthy(
                 );
                 if status.nrestarts > restarts_before {
                     bail!(
-                        "the service restarted {} time(s): `nico logs` shows why",
-                        status.nrestarts - restarts_before
+                        "{}",
+                        tn(
+                            "service.err.restarted",
+                            u64::from(status.nrestarts - restarts_before),
+                            &[]
+                        )
                     );
                 }
                 if status.is_failed() {
                     bail!(
-                        "the service failed with exit status {}: `nico logs` shows why",
-                        status.exec_main_status
+                        "{}",
+                        tr(
+                            "service.err.failed_exit",
+                            &[("code", &status.exec_main_status)]
+                        )
                     );
                 }
                 if !status.is_active() || status.main_pid == 0 {
-                    bail!("the service is not running ({last})");
+                    bail!("{}", tr("service.err.not_running", &[("state", &last)]));
                 }
                 if status.main_pid != seen_pid {
                     seen_pid = status.main_pid;
                     since = Instant::now();
                 }
             }
-            None => bail!("the unit disappeared from systemd"),
+            None => bail!("{}", t("service.err.unit_disappeared")),
         }
         if Instant::now() >= deadline {
             break;
@@ -983,11 +1026,11 @@ fn wait_healthy(
         std::thread::sleep(Duration::from_millis(250));
     }
     if seen_pid == 0 {
-        bail!("the service never produced a process");
+        bail!("{}", t("service.err.no_process"));
     }
     // The same process must account for nearly the whole window.
     if since.elapsed() + Duration::from_secs(1) < window {
-        bail!("the service process changed during the check ({})", last);
+        bail!("{}", tr("service.err.pid_changed", &[("state", &last)]));
     }
     Ok(())
 }
@@ -1045,13 +1088,17 @@ pub fn enable_linger() -> Result<()> {
         .context("cannot run loginctl")?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if message.is_empty() {
+            String::new()
+        } else {
+            format!(": {message}")
+        };
         bail!(
-            "`loginctl enable-linger {user}` failed{}; run it yourself if you want Nico to start at boot",
-            if message.is_empty() {
-                String::new()
-            } else {
-                format!(": {message}")
-            }
+            "{}",
+            tr(
+                "service.err.linger_failed",
+                &[("user", &user), ("detail", &detail)]
+            )
         );
     }
     Ok(())
@@ -1082,9 +1129,12 @@ pub fn logs(lines: usize, follow: bool) -> Result<()> {
     }
     let status = command
         .status()
-        .context("cannot run journalctl (is systemd-journald available?)")?;
+        .with_context(|| t("service.err.no_journalctl"))?;
     if !status.success() {
-        bail!("journalctl exited with {status}");
+        bail!(
+            "{}",
+            tr("service.err.journalctl_exit", &[("status", &status)])
+        );
     }
     Ok(())
 }
