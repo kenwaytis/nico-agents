@@ -162,6 +162,14 @@ async fn handle(
             if !response.delay_before.is_zero() {
                 tokio::time::sleep(response.delay_before).await;
             }
+            // Raw wire response for redirects and deliberately interrupted bodies.
+            if response.status == 0 {
+                for chunk in &response.chunks {
+                    socket.write_all(chunk).await?;
+                }
+                socket.shutdown().await?;
+                return Ok(());
+            }
             let reason = match response.status {
                 200 => "OK",
                 400 => "Bad Request",

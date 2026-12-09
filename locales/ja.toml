@@ -78,11 +78,12 @@ nico config path                設定ファイルのパスを表示
 nico config edit                $EDITOR で開く
 nico config get <key>           1 つの有効な値を表示
 nico config set <key> <value>   検証して 1 つの値を保存
+nico config unset <key>         保存済みのリリース配信元を削除
 
 変更は該当するキーだけを書き換えます。コメントと未知のキーはそのまま残ります。
 キー: language、provider、model、reasoning_effort、timeout_secs、home、
 workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
-context.*、dream.*（全一覧は `nico config` を参照）。
+context.*、dream.*, update.api_url, update.download_url（全一覧は `nico config` を参照）。
 
 '''
 auth = '''
@@ -147,6 +148,11 @@ nico update — 最新の安定版に更新
   --check             更新があるかどうかだけ報告
   --version <tag>     特定のリリースをインストール
   --yes               確認を省略
+  --api-url <base>    リポジトリ API のベース URL（/releases/latest は含めない）
+  --download-url <base>  配信元のベース URL（/<tag>/<asset> は含めない）
+  --mirror <prefix>   公式配信 URL に信頼できるプロキシの接頭辞を付ける
+
+API と配信元の優先順はそれぞれ、フラグ > NICO_RELEASE_API / NICO_RELEASE_DOWNLOAD > 設定ファイル > 公式の既定値です。
 
 更新でワークスペース、認証情報、記憶に触れることはありません。
 cargo やパッケージマネージャーで入れたバイナリは置き換えません。
@@ -197,6 +203,10 @@ cannot_create = "{path} を作成できません"
 cannot_write = "{path} に書き込めません"
 
 [cli.err]
+update_unknown = "不明な更新オプション: {arg}"
+update_conflict = "--mirror と --download-url は同時に指定できません"
+config_set_batch = "まとめて保存できるのはリリース配信元の設定だけです"
+config_unset_usage = "使い方: nico config unset <update.api_url|update.download_url>"
 needs_value = "{flag} には値が必要です"
 bad_lang = "未対応の言語 `{value}` です。対応言語: {supported}"
 config_get_usage = "使い方: nico config get <key>"
@@ -215,6 +225,7 @@ unknown_command = '''
 '''
 
 [config]
+unset = "{saved} {path} から {key} を削除しました"
 title = "Nico 設定"
 not_created = "（未作成）"
 seconds = "{n} 秒"
@@ -237,6 +248,8 @@ edited_invalid = "編集後の設定は使用できません"
 valid = "設定は有効です"
 
 [config.row]
+release_download = "リリースの配信元"
+release_api = "リリース API"
 file = "設定ファイル"
 state = "状態ディレクトリ"
 workspace = "ワークスペース"
@@ -251,6 +264,8 @@ dreaming = "夢の整理"
 dream_model = "夢用モデル"
 
 [config.err]
+read = "設定ファイルを読み込めません: {path}"
+update_table = "`update` の設定は TOML テーブルである必要があります"
 endpoint_parse = "エンドポイント URL が無効です"
 endpoint_url = "エンドポイントは絶対 http(s) URL である必要があります"
 env_int = "{name} は整数である必要があります"
@@ -440,6 +455,7 @@ dir_perms = "ディレクトリ権限"
 file_perms = "ファイル権限"
 
 [doctor.detail]
+dir_not_writable = "{path} に書き込めません: {error}"
 libc_musl = "静的リンク (musl): ランタイム依存なし"
 libc_dynamic = "動的リンク（Linux のリリース版は静的ビルドです）"
 root = "root で実行中: bash ツールは root 権限でコマンドを実行します"
@@ -471,7 +487,6 @@ process_unmanaged = "非管理（サービスマネージャーなし）"
 dir_missing = "{path} が存在しません"
 dir_not_dir = "{path} はディレクトリではありません"
 dir_writable = "{path}（書き込み可能）"
-dir_not_writable = "{path} に書き込めません: {error}"
 perms_open = "{path} の権限が {mode} です（グループ/他者が読み取り可能）"
 
 [doctor.advice]
@@ -791,9 +806,9 @@ system = "これはパッケージマネージャーの管理下にあります�
 other = "これは手動でインストールされています。"
 
 [install.err]
+cannot_stage = "{dir} に更新ファイルを用意できません。書き込み権限のあるインストール時のユーザーで実行してください"
 no_exe = "実行中のバイナリパスを特定できません"
 no_parent = "バイナリの親ディレクトリが見つかりません"
-dir_not_writable = "{dir} に書き込めません。インストーラーで再インストールするか sudo をご使用ください"
 cannot_exec = "{path} を実行できません"
 version_exit = "`--version` が異常終了しました: {status}"
 version_mismatch = "新しいバイナリは `{got}` を返しました（期待値: {expected}）"
@@ -808,7 +823,9 @@ will_replace = "{path} を v{version} に置き換えます。"
 prompt = "今すぐこの更新をインストールしますか？"
 
 [update]
-spinner.checking = "GitHub で最新リリースを確認中"
+mirror_hint = "後で再試行するか、`nico update --mirror <信頼できるプロキシの接頭辞>` を指定してください。配信元を保存するには `nico config set update.download_url <ベース URL>` を実行してください。"
+checksums_from = "SHA256SUMS の取得先: {url}"
+spinner.checking = "リリース API を確認中"
 prerelease_warn = "{tag} はプレリリース版です。明示的に指定した場合のみインストールされます。"
 up_to_date = "Nico はすでに最新です（v{current}）。"
 newer_local = "現在の v{current} は公開中の v{published} より新しいため、ダウングレードしません。"
@@ -832,13 +849,26 @@ done_note = "以前のバイナリは {backup} に残されています。ワー
 done = "v{version} に更新しました。"
 
 [update.err]
+old_service_start = "以前のバージョンを再起動できませんでした。`nico logs` を確認してください: {error}"
+not_found = "{url} が HTTP {status} を返しました。この配信元にリリースとファイルがあるか確認してください"
+connect = "{url} に接続できません。ネットワーク接続と TLS 証明書を確認してください"
+redirect = "{url} のリダイレクト回数が多すぎるか、安全でない転送先です。配信元を確認してください"
+dns = "{url} の DNS 名前解決に失敗しました。ホスト名と DNS 設定を確認してください"
+timeout = "{url} へのリクエストがタイムアウトしました。ネットワークを確認するか、時間をおいて再試行してください"
+connect_timeout = "{url} への接続がタイムアウトしました。ネットワークまたはプロキシを確認してください"
+asset_url = "リリース API が {name} の有効なダウンロード URL を返しませんでした"
+wrong_tag = "リリース API は {expected} ではなく {got} を返しました"
+draft = "下書きのリリースはインストールできません"
+invalid_tag = "無効なリリースタグです。v0.4.3 のようなバージョンを指定してください"
+no_tag = "リリース API の応答に tag_name がありません"
+base_url = "{origin} には認証情報・クエリ・フラグメントを含まない絶対 HTTP(S) ベース URL を指定してください"
 request_failed = "{url} へのリクエストが失敗しました"
-rate_limit = "GitHub がリクエストを拒否しました（HTTP 403、レート制限の可能性があります）。後ほど再試行してください"
+rate_limit = "{url} が HTTP {status} を返しました（API のレート制限）。後で再試行するか、別の API を指定してください"
 http = "{url} が HTTP {status} を返しました"
 too_large_len = "{url} のサイズ（{length} バイト）が上限（{limit} バイト）を超えています"
-read_failed = "{url} からの応答を読み取れません"
+read_failed = "{url} の応答が中断されたか不完全です。後で再試行してください"
 too_large = "{url} の応答が {limit} バイトの上限を超えました"
-invalid_json = "GitHub が無効な JSON を返しました"
+invalid_json = "リリース API が無効な JSON を返しました"
 prerelease_latest = "最新リリースはプレリリース版のため、自動インストールを行いません"
 archive_too_large = "アーカイブが上限（{mib} MiB）を超えています"
 invalid_gzip = "リリースアーカイブが有効な gzip 形式ではありません"
@@ -1068,6 +1098,15 @@ v0.4.0 の権限モデルを承諾する場合は `nico config set allow_write t
 '''
 
 [installer]
+err_source_save = "Nico はインストール済みですが、{path} で配信元を保存できませんでした。v0.4.3 以降を使い、上記の設定エラーを確認してください"
+release_prompt = "指定された配信元を今後の更新用に保存しますか（該当設定を上書き）？ [y/N]"
+release_trust = "信頼できる配信元だけを保存してください。同じ配信元のチェックサムは発行元を証明しません。"
+release_download = "リリースの配信元: {url}"
+release_api = "リリース API: {url}"
+err_release_tag = "無効なリリースタグです。v0.4.3 のようなバージョンを指定してください"
+err_source_missing = "--save-release-source には少なくとも一つの HTTP(S) 配信元の明示指定が必要です"
+err_source_url = "{source} のベース URL が無効です。クエリとフラグメントを含まない絶対 HTTP(S) URL を指定してください"
+err_source_conflict = "--mirror と --download-url は同時に指定できません"
 usage = '''
 Nico Agents インストーラー
 
@@ -1075,7 +1114,11 @@ Nico Agents インストーラー
 
 オプション:
   --lang <code>      表示言語: en、zh-CN、zh-TW、ja
-  --version <tag>    指定したリリースをインストール（例: v0.4.2）
+  --version <tag>    指定したリリースをインストール（例: v0.4.3）
+  --api-url <base>    リポジトリ API のベース URL（/releases/latest は含めない）
+  --download-url <base>  配信元のベース URL（/<tag>/<asset> は含めない）
+  --mirror <prefix>   公式配信 URL に信頼できるプロキシの接頭辞を付ける
+  --save-release-source  指定した HTTP(S) 配信元を今後の更新用に保存（v0.4.3 以降）
   --no-setup         インストールのみ行い、初期設定を開始しない
   --dir <path>       デフォルト以外のディレクトリにインストール
   -h, --help         このヘルプを表示
@@ -1102,7 +1145,7 @@ err_missing_checksum_tool = "ダウンロードの検証に sha256sum または 
 err_unsupported_os = "未対応の OS です: {os}（Linux と macOS に対応しています）"
 err_unsupported_arch = "未対応の CPU アーキテクチャです: {arch}（x86_64 と aarch64 に対応しています）"
 platform = "プラットフォーム: {os} {arch}"
-err_resolve_version = "{api} から最新リリースを取得できません（ネットワーク、プロキシ、またはレート制限）。--version v0.4.2 のように指定してください。"
+err_resolve_version = "{api} から最新リリースを取得できません（ネットワーク、プロキシ、またはレート制限）。--version v0.4.3 のように指定してください。"
 prerelease_warn = "{version} はプレリリース版です。明示指定されたためインストールします。"
 release = "リリース: {version}"
 err_mktemp = "一時ディレクトリを作成できません"

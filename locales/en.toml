@@ -79,11 +79,12 @@ nico config path                print the configuration file path
 nico config edit                open it in $EDITOR
 nico config get <key>           print one effective value
 nico config set <key> <value>   validate and save one value
+nico config unset <key>         remove a saved release source
 
 Edits rewrite only the affected key; comments and unknown keys stay.
 Keys: language, provider, model, reasoning_effort, timeout_secs, home, workspace,
 sessions, allow_write, deepseek_base, openai_base, openai_auth_base,
-context.*, dream.* (see `nico config` for the full list).
+context.*, dream.*, update.api_url, update.download_url (see `nico config` for the full list).
 
 '''
 auth = '''
@@ -149,6 +150,11 @@ Options:
   --check             report whether an update exists
   --version <tag>     install one specific release
   --yes               do not ask for confirmation
+  --api-url <base>    release API repository base (before /releases/latest)
+  --download-url <base>  release download base (before /<tag>/<asset>)
+  --mirror <prefix>   prefix the official download base with a trusted proxy URL
+
+Each source uses: flags > NICO_RELEASE_API / NICO_RELEASE_DOWNLOAD > config > official defaults.
 
 Updating never touches the workspace, credentials or memories.
 A binary installed with cargo or a package manager is not replaced.
@@ -199,6 +205,10 @@ cannot_create = "cannot create {path}"
 cannot_write = "cannot write {path}"
 
 [cli.err]
+update_unknown = "unknown update option: {arg}"
+update_conflict = "use either --mirror or --download-url, not both"
+config_set_batch = "only release source settings can be saved together"
+config_unset_usage = "usage: nico config unset <update.api_url|update.download_url>"
 needs_value = "{flag} needs a value"
 bad_lang = "unsupported language `{value}`; supported: {supported}"
 config_get_usage = "usage: nico config get <key>"
@@ -217,6 +227,7 @@ Run `nico --help` to see the commands.
 '''
 
 [config]
+unset = "{saved} {key} removed from {path}"
 title = "Nico config"
 not_created = " (not created yet)"
 seconds = "{n} s"
@@ -239,6 +250,8 @@ edited_invalid = "the edited configuration is not usable"
 valid = "configuration is valid"
 
 [config.row]
+release_download = "Release download"
+release_api = "Release API"
 file = "File"
 state = "State"
 workspace = "Workspace"
@@ -253,6 +266,8 @@ dreaming = "Dreaming"
 dream_model = "Dream model"
 
 [config.err]
+read = "cannot read the configuration file: {path}"
+update_table = "the `update` configuration must be a TOML table"
 endpoint_parse = "invalid endpoint URL"
 endpoint_url = "endpoint must be an absolute http(s) URL"
 env_int = "{name} must be an integer"
@@ -442,6 +457,7 @@ dir_perms = "Directory permissions"
 file_perms = "File permissions"
 
 [doctor.detail]
+dir_not_writable = "{path} is not writable: {error}"
 libc_musl = "static (musl): no runtime dependency"
 libc_dynamic = "dynamic; the release build is static for Linux"
 root = "running as root: Nico's bash tool executes commands with root privileges"
@@ -473,7 +489,6 @@ process_unmanaged = "unmanaged (no service manager)"
 dir_missing = "{path} does not exist"
 dir_not_dir = "{path} is not a directory"
 dir_writable = "{path} (writable)"
-dir_not_writable = "{path} is not writable: {error}"
 perms_open = "{mode} on {path} (group/other can read)"
 
 [doctor.advice]
@@ -793,9 +808,9 @@ system = "This copy belongs to a package manager; update it with that package ma
 other = "This copy was installed manually."
 
 [install.err]
+cannot_stage = "cannot stage the update in {dir}; run as the installing user with write access"
 no_exe = "cannot determine the running binary path"
 no_parent = "the installed binary has no parent directory"
-dir_not_writable = "{dir} is not writable; reinstall with the installer or use sudo yourself"
 cannot_exec = "cannot execute {path}"
 version_exit = "`--version` exited with {status}"
 version_mismatch = "the new binary reports `{got}`, expected version {expected}"
@@ -810,7 +825,9 @@ will_replace = "{path} will be replaced by v{version}."
 prompt = "Install this update now?"
 
 [update]
-spinner.checking = "asking GitHub for the latest release"
+mirror_hint = "Try again later, or use `nico update --mirror <trusted-proxy-prefix>`; save a trusted download base with `nico config set update.download_url <base>`."
+checksums_from = "SHA256SUMS from {url}"
+spinner.checking = "checking the release API"
 prerelease_warn = "{tag} is a pre-release version; it is installed only when you name it explicitly."
 up_to_date = "Nico is already up to date (v{current})."
 newer_local = "v{current} is newer than the published v{published}; not downgrading."
@@ -834,13 +851,26 @@ done_note = "Previous binary kept at {backup}. Workspace, credentials and memory
 done = "Updated to v{version}."
 
 [update.err]
+old_service_start = "could not restart the previous version; run `nico logs`: {error}"
+not_found = "{url} returned HTTP {status}; check that the release and asset exist at this source"
+connect = "cannot connect to {url}; check connectivity and TLS certificates"
+redirect = "too many or unsafe redirects from {url}; check the release source"
+dns = "DNS lookup failed for {url}; check the hostname and DNS settings"
+timeout = "request to {url} timed out; check your network or try again later"
+connect_timeout = "connection to {url} timed out; check your network or proxy"
+asset_url = "the release API did not provide a usable download URL for {name}"
+wrong_tag = "the release API returned {got} instead of {expected}"
+draft = "the release is a draft; refusing to install it"
+invalid_tag = "invalid release tag; use a version such as v0.4.3"
+no_tag = "the release API response has no tag_name"
+base_url = "{origin} must be an absolute HTTP(S) base URL without credentials, query or fragment"
 request_failed = "request to {url} failed"
-rate_limit = "GitHub refused the request (HTTP 403, probably rate limited); try again later"
+rate_limit = "{url} returned HTTP {status} (API rate limit exhausted); try again later or select another API source"
 http = "{url} returned HTTP {status}"
 too_large_len = "{url} is {length} bytes, more than the {limit}-byte limit"
-read_failed = "cannot read the response from {url}"
+read_failed = "the response from {url} was interrupted or incomplete; try again later"
 too_large = "{url} returned more than {limit} bytes"
-invalid_json = "GitHub returned invalid JSON"
+invalid_json = "the release API returned invalid JSON"
 prerelease_latest = "the latest release is marked as a pre-release; refusing to install it automatically"
 archive_too_large = "archive is larger than the {mib} MiB limit"
 invalid_gzip = "the release archive is not valid gzip"
@@ -1070,6 +1100,15 @@ To confirm the v0.4.0 OS-account permission model, run `nico config set allow_wr
 '''
 
 [installer]
+err_source_save = "Nico was installed, but release sources could not be saved with {path}; use v0.4.3 or later and check the configuration above"
+release_prompt = "Save these supplied sources for future updates (replacing these settings)? [y/N]"
+release_trust = "Save only sources you trust. A checksum from the same source does not authenticate the publisher."
+release_download = "Release download: {url}"
+release_api = "Release API: {url}"
+err_release_tag = "invalid release tag; use a version such as v0.4.3"
+err_source_missing = "--save-release-source needs at least one explicit HTTP(S) release source"
+err_source_url = "invalid release base URL for {source}; use an absolute HTTP(S) URL without a query or fragment"
+err_source_conflict = "use either --mirror or --download-url, not both"
 usage = '''
 Nico Agents installer
 
@@ -1077,7 +1116,11 @@ Usage: install.sh [options]
 
 Options:
   --lang <code>      interface language: en, zh-CN, zh-TW, ja
-  --version <tag>    install a specific release (for example v0.4.2)
+  --version <tag>    install a specific release (for example v0.4.3)
+  --api-url <base>    release API repository base (before /releases/latest)
+  --download-url <base>  release download base (before /<tag>/<asset>)
+  --mirror <prefix>   prefix the official download base with a trusted proxy URL
+  --save-release-source  save supplied HTTP(S) sources for future updates (v0.4.3+)
   --no-setup         install only; do not start the interactive setup
   --dir <path>       install into <path> instead of the default directory
   -h, --help         show this help
@@ -1105,7 +1148,7 @@ err_missing_checksum_tool = "sha256sum or shasum is required to verify the downl
 err_unsupported_os = "unsupported operating system: {os} (Nico supports Linux and macOS)"
 err_unsupported_arch = "unsupported CPU architecture: {arch} (Nico supports x86_64 and aarch64)"
 platform = "Platform: {os} {arch}"
-err_resolve_version = "cannot determine the latest release from {api} (network, proxy or rate limit?). Pass --version v0.4.2 to choose one."
+err_resolve_version = "cannot determine the latest release from {api} (network, proxy or rate limit?). Pass --version v0.4.3 to choose one."
 prerelease_warn = "{version} looks like a pre-release. It is installed only because you named it."
 release = "Release: {version}"
 err_mktemp = "cannot create a temporary directory"

@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang ja --no-setup
 
 # バージョンを指定してインストール
-curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+curl -fsSL .../install.sh | bash -s -- --version v0.4.3
 
 # 指定ディレクトリへインストール
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -79,6 +79,44 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 環境変数 `NICO_LANG` でも表示言語を上書きできますが、`--no-setup` 実行時は現在のインストール出力にのみ適用され、設定ファイルには保存されません。既存の環境をアップグレードする場合は、`config.toml` に保存されている言語がそのまま引き継がれます。
 
 対応プラットフォーム：**Linux x86_64 / aarch64**（静的 musl ビルド、主要検証環境）、および CLI・フォアグラウンド動作向けの **macOS x86_64 / aarch64**。Windows には対応していません。
+
+## 接続が制限されたネットワークでのインストールと更新
+
+GitHub Release のダウンロードがタイムアウトする場合は、信頼できるプロキシを使用してください。`ghfast.top` は例で、既定値ではありません。v0.4.1/v0.4.2 からの移行にも使えます。旧アップデーターは配信ミラーを正しく使えないため、元の配備ユーザー（root のシステムサービスなら root）で **v0.4.3 のインストーラー**を一度実行し、現在の HOME、XDG、`NICO_CONFIG` を引き継ぎます。新規インストールでは `--no-setup` を外すか、後で `nico setup` を実行します。プロキシからスクリプトを取得できない場合は、信頼できる経路で `install.sh` を転送し、同じ引数で実行してください。
+
+```sh
+(
+  set -eu
+  mirror=https://ghfast.top
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    -o "$installer"
+  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  nico --version
+  nico config get update.download_url
+  nico update --check
+)
+```
+
+`--mirror` は公式配信 URL にプロキシの接頭辞を付けます。ファイルを直接配信するサーバーには `--download-url <ベース URL>`（`/<tag>/<asset>` の前まで）を使います。API は別に指定できます。GitHub API も使えない場合は `--api-url <リポジトリのベース URL>` または `nico config set update.api_url '<リポジトリのベース URL>'` を使います。Nico は `/releases/latest` または `/releases/tags/<tag>` を付けます。上のバージョン指定インストールは API にアクセスしません。アップデーターに配信元を指定しない場合は、従来どおり API が返す URL を使います。
+
+`--save-release-source` は、明示した HTTP(S) 配信元だけを既存設定の `[update]` にアトミックに保存します。対話型インストールでの保存確認は「いいえ」が既定です。非対話環境では明示的な指定がなければ保存しません。保存された設定は `nico update` 用です。インストーラーを再実行する場合は配信元を再び指定してください。
+
+各ソースの優先順は **フラグ > 環境変数（`NICO_RELEASE_API` または `NICO_RELEASE_DOWNLOAD`）> 設定 > 公式の既定値** です。公式の配信元に戻すときは、シェルや自動処理で設定した環境変数も解除してください。設定後は `nico update` だけで更新できます（端末がなければ `nico update --yes`）。
+
+```sh
+nico update --mirror https://ghfast.top/                    # 今回の更新のみ
+nico config set update.download_url 'https://ghfast.top/https://github.com/kenwaytis/nico-agents/releases/download'
+nico config get update.api_url
+nico config get update.download_url
+nico config unset update.api_url
+nico config unset update.download_url
+unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
+```
+
+**信頼の境界:** バイナリと `SHA256SUMS` が同じ信頼できない配信元から来た場合、SHA-256 で一致は確認できますが、発行元の正当性は検証できません。インストーラーの入手元も確認してください。HTTPS と、自分で管理するか信頼性を確認した配信元を優先してください。Nico は TLS 検証を無効化したり無断で配信元を切り替えたりしません。このバージョンにリリース署名はありません。
 
 ## 初回セットアップ
 

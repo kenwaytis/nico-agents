@@ -4,6 +4,21 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.4.3] — 2026-12-09 · Release Source Management
+
+- `nico update` downloads both the manifest and the archive from the selected
+  download base. Query and download sources resolve independently: CLI flags,
+  environment, `[update]` in `config.toml`, then the official defaults.
+- Add `--mirror`, `--api-url`, and `--download-url`, persistent
+  `update.api_url` / `update.download_url`, plus effective-source inspection and
+  `config unset` for restoring defaults.
+- `install.sh --save-release-source` saves explicitly supplied sources through
+  the new binary, including in `--no-setup` deployments. Interactive installs
+  ask before saving. Migration from v0.4.1/v0.4.2 preserves existing data.
+- Bound HTTP requests and retries; report connection, DNS, HTTP and checksum
+  failures without replacing a working binary. Preserve verified, atomic updates
+  and service rollback. The new UI is localized in en, zh-CN, zh-TW and ja.
+
 ## [0.4.2] — 2026-12-09 · Internationalization & Localization
 
 Full lifecycle localization across the installer, CLI, setup wizard, diagnostics,

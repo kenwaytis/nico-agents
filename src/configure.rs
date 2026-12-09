@@ -11,9 +11,10 @@
 //! next start.
 
 use crate::{
-    config::Config,
+    config::{self, Config},
     i18n::{t, tr},
     paths,
+    release_source::{self, Source},
     ux::Ui,
 };
 use anyhow::{Context, Result, bail};
@@ -381,6 +382,9 @@ pub fn set_in_text(text: &str, section: Option<&str>, key: &str, literal: &str) 
 /// Returns the path written. Unknown keys are rejected so a typo cannot look
 /// like a successful change.
 pub fn set(setting_name: &str, value: &str) -> Result<PathBuf> {
+    if let Some(source) = Source::from_key(setting_name) {
+        return edit_release_sources(&[(source, Some(value))]);
+    }
     let setting =
         find(setting_name).with_context(|| tr("config.err.unknown", &[("name", &setting_name)]))?;
     let literal = toml_literal(setting, value)?;
@@ -410,10 +414,6 @@ pub fn set(setting_name: &str, value: &str) -> Result<PathBuf> {
 
 /// Writes the configuration atomically, creating the directory if needed.
 pub fn write_config(path: &Path, text: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .with_context(|| tr("common.err.cannot_create", &[("path", &dir.display())]))?;
-    }
     paths::write_atomic(path, text.as_bytes(), false)
 }
 
@@ -454,6 +454,9 @@ pub fn configured(name: &str) -> Option<String> {
 
 /// Removes a key so the runtime falls back to its default ("inherit").
 pub fn unset(name: &str) -> Result<PathBuf> {
+    if let Some(source) = Source::from_key(name) {
+        return edit_release_sources(&[(source, None)]);
+    }
     let setting = find(name).with_context(|| tr("config.err.unknown_short", &[("name", &name)]))?;
     let path = paths::config_file()?;
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -461,6 +464,52 @@ pub fn unset(name: &str) -> Result<PathBuf> {
     Config::parse_text(&path, &updated)
         .with_context(|| tr("config.err.unset_breaks", &[("name", &name)]))?;
     write_config(&path, &updated)?;
+    Ok(path)
+}
+
+/// Use a structural edit for release settings: quoted keys, dotted keys and
+/// inline tables are valid TOML, and should be removable as well as readable.
+/// Validate only the edited endpoints, not unrelated model settings or overrides.
+pub(crate) fn edit_release_sources(edits: &[(Source, Option<&str>)]) -> Result<PathBuf> {
+    let path = paths::config_file()?;
+    let original = config::read_text(&path)?;
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .with_context(|| tr("config.err.invalid_toml", &[("path", &path.display())]))?;
+    for &(source, value) in edits {
+        let value = value
+            .map(|value| release_source::base_url(value, source.key()))
+            .transpose()?;
+        let update = match doc.get_mut("update") {
+            Some(update) => update,
+            None if value.is_none() => continue,
+            None => doc
+                .entry("update")
+                .or_insert(toml_edit::Item::Table(toml_edit::Table::new())),
+        };
+        let update = update
+            .as_table_like_mut()
+            .with_context(|| t("config.err.update_table"))?;
+        if let Some(value) = value {
+            let value = source.display_base(Some(&value));
+            if let Some(entry) = update
+                .get_mut(source.field())
+                .and_then(toml_edit::Item::as_value_mut)
+            {
+                let mut replacement = toml_edit::Value::from(value);
+                *replacement.decor_mut() = entry.decor().clone();
+                *entry = replacement;
+            } else {
+                update.insert(source.field(), toml_edit::value(value));
+            }
+        } else {
+            update.remove(source.field());
+        }
+    }
+    let updated = doc.to_string();
+    if updated != original {
+        write_config(&path, &updated)?;
+    }
     Ok(path)
 }
 
@@ -501,8 +550,12 @@ pub fn remove_from_text(text: &str, section: Option<&str>, key: &str) -> String 
 
 /// `nico config`: the effective values and the paths they resolve to.
 pub fn show(ui: &Ui) -> Result<()> {
-    let config = Config::load()?;
-    let exists = config.path.exists();
+    let (path, data) = config::load_document()?;
+    let config = Config::from_document(&path, &data)?;
+    let exists = path.exists();
+    let api_url = Source::Api.display_base(Source::Api.resolve(None, &data)?.as_ref());
+    let download_url =
+        Source::Download.display_base(Source::Download.resolve(None, &data)?.as_ref());
     let col = [
         t("config.row.file"),
         t("config.row.state"),
@@ -516,6 +569,8 @@ pub fn show(ui: &Ui) -> Result<()> {
         t("config.row.context"),
         t("config.row.dreaming"),
         t("config.row.dream_model"),
+        t("config.row.release_api"),
+        t("config.row.release_download"),
     ]
     .iter()
     .map(|text| crate::ux::display_width(text))
@@ -615,6 +670,9 @@ pub fn show(ui: &Ui) -> Result<()> {
         ui_line(row(&t("config.row.dream_model"), &model));
     }
     ui_line("");
+    ui_line(row(&t("config.row.release_api"), &api_url));
+    ui_line(row(&t("config.row.release_download"), &download_url));
+    ui_line("");
     ui_line(format!("  {}", ui.dim(&t("config.footer"))));
     Ok(())
 }
@@ -652,6 +710,10 @@ pub fn edit() -> Result<()> {
 
 /// Prints the effective value of one setting.
 pub fn get(name: &str) -> Result<()> {
+    if let Some(source) = Source::from_key(name) {
+        crate::ux::line(source.effective()?);
+        return Ok(());
+    }
     if name == "language" {
         // Readable even when another setting is incomplete; rejects corrupt TOML
         // and invalid language values instead of letting NICO_LANG mask them.

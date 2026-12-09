@@ -77,7 +77,7 @@ curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+curl -fsSL .../install.sh | bash -s -- --version v0.4.3
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -91,7 +91,8 @@ only applies to the current process. Upgrades reuse the existing `config.toml`
 language without re-prompting.
 
 The installer never edits your shell configuration, never overwrites an existing
-configuration, credential or workspace, and stops a running service through
+configuration without an explicit choice, never touches credentials or the
+workspace, and stops a running service through
 systemd before replacing the binary. `nico-agents` remains available as a
 compatibility name for the same binary, so v0.1/v0.2 command lines keep working.
 
@@ -117,7 +118,7 @@ is written to the configuration as soon as it has been verified.
     3. 繁體中文
     4. 日本語
 
-  Welcome to Nico  v0.4.2
+  Welcome to Nico  v0.4.3
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -455,7 +456,8 @@ nico setup                     # reuses the existing workspace, credentials and 
 
 The installer stops a running service through systemd, keeps the old binary as
 `nico.prev`, starts the service again (even when the install itself fails) and
-never touches the workspace, the credentials or the configuration.
+never touches the workspace or credentials. It only changes release-source
+settings when authorized as described below.
 
 v0.4.0 has no data-format migration: existing workspaces, user-owned documents
 (`AGENTS.md`, `SOUL.md`, `DREAM.md`), memory, credentials and session records are
@@ -465,11 +467,78 @@ editing them). Deployments with legacy `allow_write = false` fail closed at
 startup rather than silently enabling `bash`, requiring explicit confirmation
 (`nico config set allow_write true` or removing `allow_write`).
 
+## Release sources on restricted networks
+
+If GitHub downloads time out (for example on a mainland China VPS), use a proxy
+that you trust. `ghfast.top` is an example, not a built-in default. The commands
+below also migrate v0.4.1/v0.4.2: their updater cannot reliably use a download
+mirror, so rerun the **v0.4.3 installer** once as the original deployment user
+(root for a root system service). Existing installations are upgraded in place
+using their normal `HOME`/XDG/`NICO_CONFIG`; omit `--no-setup` for guided setup on
+a new machine, or run `nico setup` later. If the proxy cannot serve the installer
+script, transfer `install.sh` from a trusted connection and use the same flags.
+
+```sh
+(
+  set -eu
+  mirror=https://ghfast.top
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    -o "$installer"
+  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  nico --version
+  nico config get update.download_url
+  nico update --check
+)
+```
+
+`--mirror` prepends a proxy prefix to the official download base. For an ordinary
+mirror that serves files directly, use `--download-url <base>` (before
+`/<tag>/<asset>`). The metadata API is separate: use `--api-url <repository-base>`
+or `nico config set update.api_url '<repository-base>'` if GitHub's API is also
+unreachable. Nico appends `/releases/latest` or `/releases/tags/<tag>`; a mirror
+for file downloads need not serve the API. The pinned installer command above
+can install even without API access. Without a download override the updater
+uses the URLs supplied by the release API, as before.
+
+`--save-release-source` saves only supplied HTTP(S) overrides, not defaults, using
+the installed binary to edit `[update]` atomically in the existing config file.
+An interactive installer offers to save selected sources (default **No**);
+without consent it does not change release-source settings. If writing config
+fails, the installer reports that the binary was installed but the source was
+not saved. Rerunning the installer without overrides uses the official source;
+the saved settings are for `nico update`.
+
+For each update endpoint independently: **CLI flag > environment
+(`NICO_RELEASE_API` or `NICO_RELEASE_DOWNLOAD`) > config > official default**.
+Flags and environment never write the config. Use `nico config` or `config get`
+to see effective values. To revert, remove the saved keys and clear any overrides
+from your shell or automation. Once configured, just run `nico update`
+(`nico update --yes` without a terminal).
+
+```sh
+nico update --mirror https://ghfast.top/                    # one invocation only
+nico config set update.download_url 'https://ghfast.top/https://github.com/kenwaytis/nico-agents/releases/download'
+nico config get update.api_url
+nico config get update.download_url
+nico config unset update.api_url
+nico config unset update.download_url
+unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
+```
+
+**Trust:** SHA256SUMS detects corruption, but does not authenticate the publisher
+if the archive and checksum both come from an untrusted mirror. Trust the source
+of the installer script as well. Prefer HTTPS and a mirror you control or have
+vetted; Nico does not disable TLS validation or silently fall back to another
+source. Release signatures are not part of this version.
+
 ## Releasing
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.4.2`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.4.3`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes

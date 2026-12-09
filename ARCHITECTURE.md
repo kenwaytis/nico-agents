@@ -513,3 +513,19 @@ there is no registry of memory documents, tasks, projects or skills; the skills
 index is rebuilt each run from the directory and capped; Dreaming walks session
 files with a fixed budget; and the context builder only ever reads five files.
 Adding a thousand documents to a workspace changes nothing in these code paths.
+
+### D18 — Independent release API and download sources (v0.4.3)
+
+Release metadata and artifacts are separate HTTP(S) endpoints. Each resolves
+independently from CLI, environment, `[update]` in the existing configuration
+file, then the official default. Without a download override, preserve the
+API's artifact URLs. With an override, the metadata provides only the version
+and asset names; both artifacts are obtained from the selected download source.
+Release resolution is independent of model configuration and is not inherited
+by the service unit. The installer delegates optional persistence to the
+newly installed binary so shell code never edits TOML. This preserves the
+existing deployment account and configuration path, without a separate store.
+
+A selected release source supplies executable code. HTTPS protects transport;
+SHA-256 verifies integrity against the supplied manifest, not publisher identity.
+No automatic third-party fallback and no release signing are implemented.

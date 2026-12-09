@@ -12,19 +12,21 @@
 //! integrity check, not a signature and not a statement about who published it.
 
 use crate::{
-    i18n::{t, tr},
+    config,
+    i18n::{key, t, tr},
     install,
-    service::{self},
+    prompt::Terminal,
+    release_source::{self as source, DEFAULT_API, DEFAULT_DOWNLOAD, Source},
+    service,
     ux::{Spinner, Ui},
 };
 use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
+use reqwest::{Client, StatusCode, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{cmp::Ordering, io::Read, path::PathBuf, time::Duration};
+use std::{cmp::Ordering, io::Read, time::Duration};
 
-pub const DEFAULT_API: &str = "https://api.github.com/repos/kenwaytis/nico-agents";
-pub const DEFAULT_DOWNLOAD: &str = "https://github.com/kenwaytis/nico-agents/releases/download";
 /// The binary name inside the archive.
 pub const MEMBER: &str = "nico";
 /// Refuse absurdly large downloads instead of filling memory.
@@ -42,7 +44,7 @@ pub struct Release {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asset {
     pub name: String,
-    pub url: String,
+    pub url: Option<String>,
     pub size: u64,
 }
 
@@ -104,24 +106,25 @@ pub fn compare(left: &str, right: &str) -> Ordering {
     }
 }
 
-pub fn api_url() -> String {
-    std::env::var("NICO_RELEASE_API").unwrap_or_else(|_| DEFAULT_API.to_owned())
-}
-
-pub fn download_base() -> String {
-    std::env::var("NICO_RELEASE_DOWNLOAD").unwrap_or_else(|_| DEFAULT_DOWNLOAD.to_owned())
+fn valid_tag(tag: &str) -> bool {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    version.starts_with(|c: char| c.is_ascii_digit())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        && parse_version(version).is_some()
 }
 
 /// Parses the GitHub release JSON (also used by tests with a fixture).
 pub fn parse_release(value: &Value) -> Result<Release> {
     let tag = value["tag_name"]
         .as_str()
-        .context("release JSON has no tag_name")?
+        .with_context(|| t("update.err.no_tag"))?
         .to_owned();
-    let version = tag.trim_start_matches('v').to_owned();
-    if parse_version(&version).is_none() {
-        bail!("release tag `{tag}` is not a version");
+    if !valid_tag(&tag) {
+        bail!("{}", t("update.err.invalid_tag"));
     }
+    let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
     let prerelease = value["prerelease"].as_bool().unwrap_or(false);
     let assets = value["assets"]
         .as_array()
@@ -131,7 +134,7 @@ pub fn parse_release(value: &Value) -> Result<Release> {
                 .filter_map(|asset| {
                     Some(Asset {
                         name: asset["name"].as_str()?.to_owned(),
-                        url: asset["browser_download_url"].as_str()?.to_owned(),
+                        url: asset["browser_download_url"].as_str().map(str::to_owned),
                         size: asset["size"].as_u64().unwrap_or(0),
                     })
                 })
@@ -146,58 +149,163 @@ pub fn parse_release(value: &Value) -> Result<Release> {
     })
 }
 
-async fn http_get(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
-    let response = client
-        .get(url)
-        .header("user-agent", concat!("nico/", env!("CARGO_PKG_VERSION")))
-        .send()
-        .await
-        .with_context(|| tr("update.err.request_failed", &[("url", &url)]))?;
-    let status = response.status();
-    if !status.is_success() {
-        if status.as_u16() == 403 {
-            bail!("{}", t("update.err.rate_limit"));
+/// Three attempts at most per request, discarding any partial response.
+async fn http_get(client: &Client, url: Url, limit: usize) -> Result<Vec<u8>> {
+    for attempt in 0..3 {
+        match get_once(client, &url, limit).await {
+            Ok(bytes) => return Ok(bytes),
+            Err((_, true)) if attempt < 2 => {
+                tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
+            }
+            Err((error, _)) => return Err(error),
         }
-        bail!(
-            "{}",
-            tr("update.err.http", &[("url", &url), ("status", &status)])
-        );
     }
-    if let Some(length) = response.content_length()
-        && length as usize > limit
-    {
-        bail!(
-            "{}",
-            tr(
-                "update.err.too_large_len",
-                &[("url", &url), ("length", &length), ("limit", &limit)]
-            )
-        );
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .with_context(|| tr("update.err.read_failed", &[("url", &url)]))?;
-    if bytes.len() > limit {
-        bail!(
-            "{}",
-            tr("update.err.too_large", &[("url", &url), ("limit", &limit)])
-        );
-    }
-    Ok(bytes.to_vec())
+    unreachable!("the final attempt always returns")
 }
 
-/// Fetches the newest stable release from the API.
-pub async fn latest(client: &reqwest::Client) -> Result<Release> {
-    let url = format!("{}/releases/latest", api_url());
-    let body = http_get(client, &url, 1024 * 1024).await?;
+fn network_error(error: reqwest::Error, url: &Url, reading: bool) -> (anyhow::Error, bool) {
+    // reqwest distinguishes timeouts/connect errors but does not expose a DNS
+    // predicate. Its DNS connector wraps resolver errors in a `dns error` cause.
+    let fallback = if reading {
+        key("update.err.read_failed")
+    } else {
+        key("update.err.request_failed")
+    };
+    let (key, retry) = if error.is_timeout() {
+        (
+            if error.is_connect() {
+                key("update.err.connect_timeout")
+            } else {
+                key("update.err.timeout")
+            },
+            true,
+        )
+    } else if anyhow::Chain::new(&error).any(|cause| cause.to_string() == "dns error") {
+        (key("update.err.dns"), true)
+    } else if error.is_redirect() {
+        (key("update.err.redirect"), false)
+    } else if error.is_connect() {
+        (key("update.err.connect"), true)
+    } else {
+        (fallback, reading || error.is_request())
+    };
+    (
+        anyhow::anyhow!(tr(key, &[("url", &source::visible_url(url))])),
+        retry,
+    )
+}
+
+async fn get_once(
+    client: &Client,
+    url: &Url,
+    limit: usize,
+) -> std::result::Result<Vec<u8>, (anyhow::Error, bool)> {
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|e| network_error(e, url, false))?;
+    let status = response.status();
+    let visible = source::visible_url(response.url()).to_owned();
+    if !status.is_success() {
+        let key = match status {
+            StatusCode::NOT_FOUND => key("update.err.not_found"),
+            StatusCode::FORBIDDEN
+                if response
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|value| value == "0") =>
+            {
+                key("update.err.rate_limit")
+            }
+            _ => key("update.err.http"),
+        };
+        let retry = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
+        return Err((
+            anyhow::anyhow!(tr(key, &[("url", &visible), ("status", &status)])),
+            retry,
+        ));
+    }
+    if let Some(length) = response.content_length()
+        && length > limit as u64
+    {
+        return Err((
+            anyhow::anyhow!(tr(
+                "update.err.too_large_len",
+                &[("url", &visible), ("length", &length), ("limit", &limit)]
+            )),
+            false,
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| network_error(e, url, true))?
+    {
+        if chunk.len() > limit - body.len() {
+            return Err((
+                anyhow::anyhow!(tr(
+                    "update.err.too_large",
+                    &[("url", &visible), ("limit", &limit)]
+                )),
+                false,
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn fetch_release(client: &Client, api: Url, version: Option<&str>) -> Result<Release> {
+    let tag = version
+        .map(|version| {
+            if !valid_tag(version) {
+                bail!("{}", t("update.err.invalid_tag"));
+            }
+            Ok(if version.starts_with('v') {
+                version.to_owned()
+            } else {
+                format!("v{version}")
+            })
+        })
+        .transpose()?;
+    let url = match &tag {
+        Some(tag) => source::append(api, &["releases", "tags", tag]),
+        None => source::append(api, &["releases", "latest"]),
+    };
+    let body = http_get(client, url, 1024 * 1024).await?;
     let value: Value =
         serde_json::from_slice(&body).with_context(|| t("update.err.invalid_json"))?;
     let release = parse_release(&value)?;
-    if release.prerelease {
+    if value["draft"].as_bool() == Some(true) {
+        bail!("{}", t("update.err.draft"));
+    }
+    if let Some(tag) = tag {
+        if release.tag != tag {
+            bail!(
+                "{}",
+                tr(
+                    "update.err.wrong_tag",
+                    &[("expected", &tag), ("got", &release.tag)]
+                )
+            );
+        }
+    } else if release.prerelease {
         bail!("{}", t("update.err.prerelease_latest"));
     }
     Ok(release)
+}
+
+fn asset_url(download: Option<&Url>, tag: &str, asset: &Asset) -> Result<Url> {
+    if let Some(base) = download {
+        return Ok(source::append(base.clone(), &[tag, &asset.name]));
+    }
+    asset
+        .url
+        .as_deref()
+        .and_then(source::http_url)
+        .with_context(|| tr("update.err.asset_url", &[("name", &asset.name)]))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -346,17 +454,6 @@ pub fn safe_name(name: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-/// What `nico update` decided to do.
-#[derive(Clone, Debug)]
-pub struct Plan {
-    pub current: String,
-    pub target: String,
-    pub binary: PathBuf,
-    pub asset: Asset,
-    pub checksums: Asset,
-    pub current_version: String,
-}
-
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Only report whether an update exists.
@@ -365,6 +462,9 @@ pub struct Options {
     pub version: Option<String>,
     /// Skip the final confirmation.
     pub yes: bool,
+    pub api_url: Option<String>,
+    pub download_url: Option<String>,
+    pub mirror: Option<String>,
 }
 /// Reports or performs an update. Returns a process exit code.
 pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
@@ -373,16 +473,52 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
     if !method.updatable() {
         bail!("{}", method.explanation());
     }
+    let interactive = Terminal::detect(ui.clone()).is_interactive();
     let current = env!("CARGO_PKG_VERSION");
-    let client = reqwest::Client::builder()
+    let (_, data) = config::load_document()?;
+    let api = Source::Api
+        .resolve(
+            options
+                .api_url
+                .as_deref()
+                .map(|url| source::base_url(url, "--api-url"))
+                .transpose()?,
+            &data,
+        )?
+        .unwrap_or_else(|| Url::parse(DEFAULT_API).expect("official API URL"));
+    let download_base = Source::Download.resolve(
+        match (options.mirror.as_deref(), options.download_url.as_deref()) {
+            (Some(prefix), None) => Some(source::mirror_url(prefix)?),
+            (None, Some(url)) => Some(source::base_url(url, "--download-url")?),
+            (None, None) => None,
+            (Some(_), Some(_)) => bail!("{}", t("cli.err.update_conflict")),
+        },
+        &data,
+    )?;
+    let client = Client::builder()
+        .user_agent(concat!("nico/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(8))
+        .read_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(120))
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() >= 10
+                || !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || (url.scheme() == "http"
+                    && attempt.previous().iter().any(|url| url.scheme() == "https"))
+            {
+                attempt.error("release redirect rejected")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()?;
 
     let spinner = Spinner::start(ui, &t("update.spinner.checking"));
-    let release = match &options.version {
-        Some(version) => fetch_tag(&client, version).await,
-        None => latest(&client).await,
-    };
+    let release = fetch_release(&client, api, options.version.as_deref()).await;
     spinner.stop();
     let release = release?;
 
@@ -431,6 +567,11 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
     let checksums = release
         .asset("SHA256SUMS")
         .with_context(|| t("update.err.no_checksums"))?;
+    let archive_url = asset_url(download_base.as_ref(), &release.tag, asset)?;
+    let sums_url = asset_url(download_base.as_ref(), &release.tag, checksums)?;
+    let official_download = [&archive_url, &sums_url]
+        .iter()
+        .any(|url| source::visible_url(url).starts_with(&format!("{DEFAULT_DOWNLOAD}/")));
 
     crate::ux::line(format!(
         "  {} v{current} {} v{}",
@@ -443,7 +584,17 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
         "  {}",
         ui.dim(&tr(
             "update.from_line",
-            &[("url", &asset.url), ("size", &bytes_text)]
+            &[
+                ("url", &source::visible_url(&archive_url)),
+                ("size", &bytes_text)
+            ]
+        ))
+    ));
+    crate::ux::line(format!(
+        "  {}",
+        ui.dim(&tr(
+            "update.checksums_from",
+            &[("url", &source::visible_url(&sums_url))]
         ))
     ));
     if options.check {
@@ -457,14 +608,19 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
 
     // --- download and verify ---------------------------------------------
     let spinner = Spinner::start(ui, &t("update.spinner.downloading"));
+    let mut network_failure = false;
     let download = async {
-        let manifest = http_get(&client, &checksums.url, 1024 * 1024).await?;
+        let manifest = http_get(&client, sums_url, 1024 * 1024)
+            .await
+            .inspect_err(|_| network_failure = true)?;
         let expected = parse_checksums(&String::from_utf8_lossy(&manifest))
             .into_iter()
             .find(|(candidate, _)| candidate == &name)
             .map(|(_, digest)| digest)
             .with_context(|| tr("update.err.checksum_missing", &[("name", &name)]))?;
-        let archive = http_get(&client, &asset.url, MAX_ARCHIVE_BYTES).await?;
+        let archive = http_get(&client, archive_url, MAX_ARCHIVE_BYTES)
+            .await
+            .inspect_err(|_| network_failure = true)?;
         let actual = sha256_hex(&archive);
         if actual != expected {
             bail!(
@@ -484,6 +640,9 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
         Err(error) => {
             crate::ux::line(format!("  {}", ui.fail(&crate::setup::one_line(&error))));
             crate::ux::line(format!("  {}", ui.dim(&t("update.untouched"))));
+            if interactive && network_failure && official_download {
+                crate::ux::line(format!("  {}", ui.dim(&t("update.mirror_hint"))));
+            }
             return Ok(1);
         }
     };
@@ -493,7 +652,6 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
     let staged = install::stage(&binary, &new_binary)?;
     let smoke = install::smoke_test(&staged, &release.version);
     if let Err(error) = smoke {
-        let _ = std::fs::remove_file(&staged);
         crate::ux::line(format!(
             "  {}",
             ui.fail(&tr("update.err.did_not_run", &[("error", &error)]))
@@ -514,7 +672,18 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
         service::stop().with_context(|| t("update.err.cannot_stop_service"))?;
         crate::ux::line(format!("  {}", ui.dim(&t("update.service_stopped"))));
     }
-    let backup = install::swap(&binary, &staged)?;
+    let backup = match install::swap(&binary, staged) {
+        Ok(backup) => backup,
+        Err(error) => {
+            if was_running && let Err(restart) = service::start() {
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.fail(&tr("update.err.old_service_start", &[("error", &restart)]))
+                ));
+            }
+            return Err(error);
+        }
+    };
     crate::ux::line(format!(
         "  {}",
         ui.ok(&tr(
@@ -587,41 +756,9 @@ pub async fn run(ui: &Ui, options: Options) -> Result<i32> {
     Ok(0)
 }
 
-async fn fetch_tag(client: &reqwest::Client, version: &str) -> Result<Release> {
-    let tag = if version.starts_with('v') {
-        version.to_owned()
-    } else {
-        format!("v{version}")
-    };
-    let url = format!("{}/releases/tags/{tag}", api_url());
-    let body = http_get(client, &url, 1024 * 1024).await?;
-    let value: Value =
-        serde_json::from_slice(&body).with_context(|| t("update.err.invalid_json"))?;
-    parse_release(&value)
-}
-
 /// Whether this build can update itself on this platform.
 pub fn supported() -> bool {
     target().is_some()
-}
-
-/// Builds the asset URL for a release tag (used by install.sh and tests).
-pub fn asset_url(tag: &str, name: &str) -> String {
-    format!("{}/{tag}/{name}", download_base())
-}
-
-/// Prints a version comparison for `--check` without touching anything.
-pub fn describe(current: &str, release: &Release) -> String {
-    match compare(&release.version, current) {
-        Ordering::Equal => format!("up to date (v{current})"),
-        Ordering::Greater => format!("v{current} → v{}", release.version),
-        Ordering::Less => format!("v{current} is newer than v{}", release.version),
-    }
-}
-
-/// A convenience for the installer: the release API base used by `install.sh`.
-pub fn release_api_example() -> String {
-    api_url()
 }
 
 #[cfg(test)]
@@ -784,23 +921,6 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].0, "nico-agents-x86_64-unknown-linux-musl.tar.gz");
         assert_eq!(parsed[1].0, "plain.tar.gz");
-    }
-
-    #[test]
-    fn asset_urls_and_descriptions_are_stable() {
-        assert_eq!(
-            asset_name("x86_64-unknown-linux-musl"),
-            "nico-agents-x86_64-unknown-linux-musl.tar.gz"
-        );
-        let release = Release {
-            tag: "v0.3.0".into(),
-            version: "0.3.0".into(),
-            prerelease: false,
-            assets: vec![],
-        };
-        assert_eq!(describe("0.2.0", &release), "v0.2.0 → v0.3.0");
-        assert_eq!(describe("0.3.0", &release), "up to date (v0.3.0)");
-        assert!(asset_url("v0.3.0", "SHA256SUMS").starts_with("https://"));
     }
 
     #[test]

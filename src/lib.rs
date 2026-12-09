@@ -21,6 +21,7 @@ pub mod model;
 pub mod openai;
 pub mod paths;
 pub mod prompt;
+mod release_source;
 pub mod runtime;
 pub mod service;
 pub mod session;

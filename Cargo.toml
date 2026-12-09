@@ -1,6 +1,6 @@
 [package]
 name = "nico-agents"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "A little agent with a long memory."
 repository = "https://github.com/kenwaytis/nico-agents"
@@ -17,6 +17,8 @@ qrcode = { version = "0.14", default-features = false }
 sha2 = "0.10"
 base64 = "0.22"
 toml = "0.8"
+toml_edit = "0.22"
+tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "time", "signal", "process", "io-util"] }
@@ -25,5 +27,4 @@ tokio = { version = "1", features = ["macros", "rt", "time", "signal", "process"
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "net", "io-util", "sync"] }

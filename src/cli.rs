@@ -43,7 +43,8 @@ pub enum Command {
     ConfigPath,
     ConfigEdit,
     ConfigGet(String),
-    ConfigSet(String, String),
+    ConfigSet(Vec<(String, String)>),
+    ConfigUnset(String),
     Auth {
         target: String,
     },
@@ -139,17 +140,18 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
                     ))
                 }
                 Some("set") => {
-                    args.remove(0);
-                    let key = args
-                        .first()
-                        .cloned()
-                        .with_context(|| t("cli.err.config_set_usage"))?;
-                    let value = args
-                        .get(1)
-                        .cloned()
-                        .with_context(|| t("cli.err.config_set_usage"))?;
-                    Ok(Command::ConfigSet(key, value))
+                    let args = &args[1..];
+                    if args.is_empty() || !args.len().is_multiple_of(2) {
+                        bail!("{}", t("cli.err.config_set_usage"));
+                    }
+                    Ok(Command::ConfigSet(
+                        args.chunks_exact(2)
+                            .map(|pair| (pair[0].clone(), pair[1].clone()))
+                            .collect(),
+                    ))
                 }
+                Some("unset") if args.len() == 2 => Ok(Command::ConfigUnset(args.remove(1))),
+                Some("unset") => bail!("{}", t("cli.err.config_unset_usage")),
                 Some(other) => bail!("{}", tr("cli.err.config_unknown", &[("cmd", &other)])),
             }
         }
@@ -210,11 +212,21 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
             if help {
                 return Ok(Command::Help(Some("update".into())));
             }
-            Ok(Command::Update(update::Options {
+            let options = update::Options {
                 check: take_flag(&mut args, &["--check"]),
                 version: take_value(&mut args, &["--version", "--to"])?,
                 yes: take_flag(&mut args, &["--yes", "-y"]),
-            }))
+                api_url: take_value(&mut args, &["--api-url"])?,
+                download_url: take_value(&mut args, &["--download-url"])?,
+                mirror: take_value(&mut args, &["--mirror"])?,
+            };
+            if options.mirror.is_some() && options.download_url.is_some() {
+                bail!("{}", t("cli.err.update_conflict"));
+            }
+            if let Some(arg) = args.first() {
+                bail!("{}", tr("cli.err.update_unknown", &[("arg", arg)]));
+            }
+            Ok(Command::Update(options))
         }
         "uninstall" => {
             if help {
@@ -428,26 +440,48 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             configure::get(&key)?;
             Ok(OK)
         }
-        Command::ConfigSet(key, value) => {
-            let path = configure::set(&key, &value)?;
-            // A language change is confirmed in the language just chosen.
-            if key == "language"
-                && let Some(lang) = i18n::Lang::parse(&value)
-            {
-                i18n::set_current(lang);
+        Command::ConfigSet(values) => {
+            use crate::release_source::Source;
+            let release_only = values
+                .iter()
+                .all(|(key, _)| Source::from_key(key).is_some());
+            let path = if release_only {
+                let edits = values
+                    .iter()
+                    .map(|(key, value)| {
+                        (
+                            Source::from_key(key).expect("release source key"),
+                            Some(value.as_str()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                configure::edit_release_sources(&edits)?
+            } else if let [(key, value)] = values.as_slice() {
+                let path = configure::set(key, value)?;
+                if key == "language"
+                    && let Some(lang) = i18n::Lang::parse(value)
+                {
+                    i18n::set_current(lang);
+                }
+                path
+            } else {
+                bail!("{}", t("cli.err.config_set_batch"));
+            };
+            for (key, _) in values {
+                report_config_change(&ui, &key, &path, i18n::key("config.saved"));
             }
-            crate::ux::line(tr(
-                "config.saved",
-                &[
-                    ("saved", &ui.ok(&t("config.saved_label"))),
-                    ("key", &key),
-                    ("path", &path.display()),
-                ],
-            ));
-            if running_service() {
+            if !release_only && running_service() {
                 crate::ux::line(format!("  {}", ui.warn(&t("config.service_old"))));
                 crate::ux::line(format!("  {}", ui.dim(&t("config.service_restart"))));
             }
+            Ok(OK)
+        }
+        Command::ConfigUnset(key) => {
+            if crate::release_source::Source::from_key(&key).is_none() {
+                bail!("{}", t("cli.err.config_unset_usage"));
+            }
+            let path = configure::unset(&key)?;
+            report_config_change(&ui, &key, &path, i18n::key("config.unset"));
             Ok(OK)
         }
         Command::Auth { target } => auth_command(&ui, &target).await,
@@ -482,6 +516,17 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             force,
         } => quarantine_command(&action, name.as_deref(), force),
     }
+}
+
+fn report_config_change(ui: &Ui, key: &str, path: &std::path::Path, message: &str) {
+    crate::ux::line(tr(
+        message,
+        &[
+            ("saved", &ui.ok(&t("config.saved_label"))),
+            ("key", &key),
+            ("path", &path.display()),
+        ],
+    ));
 }
 
 fn running_service() -> bool {
@@ -1193,7 +1238,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_args(&["config", "set", "dream.enabled", "false"]).unwrap(),
-            Command::ConfigSet(key, value) if key == "dream.enabled" && value == "false"
+            Command::ConfigSet(values) if values == [("dream.enabled".into(), "false".into())]
         ));
         assert!(matches!(
             parse_args(&["config", "get", "provider"]).unwrap(),

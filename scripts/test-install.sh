@@ -708,3 +708,9 @@ echo ""
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" = "0" ] || exit 1
 sh "$ROOT/scripts/test-install-i18n.sh"
+# Loopback HTTP covers the handoff of real release URL settings (file://
+# fixtures are intentionally never saved as self-update sources).
+if command -v python3 >/dev/null 2>&1; then
+    PATH="$WORK/bin:$ORIG_PATH" python3 "$ROOT/scripts/test-release-source-install.py" \
+        "$ROOT/install.sh" "$WORK" "$WORK" "$VER"
+fi

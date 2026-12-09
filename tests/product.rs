@@ -43,13 +43,20 @@ impl Cli {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_nico-agents"));
+        self.command_at(Path::new(env!("CARGO_BIN_EXE_nico-agents")))
+    }
+
+    fn command_at(&self, binary: &Path) -> Command {
+        let mut command = Command::new(binary);
         command
             .env("HOME", self.path("home"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_DATA_HOME", self.path("data"))
             .env("XDG_STATE_HOME", self.path("state"))
             .env_remove("NICO_CONFIG")
+            .env_remove("NICO_RELEASE_API")
+            .env_remove("NICO_RELEASE_DOWNLOAD")
+            .env_remove("NICO_LANG")
             .env_remove("DEEPSEEK_API_KEY")
             .env_remove("NICO_PROVIDER")
             .env_remove("NICO_MODEL")
@@ -190,6 +197,64 @@ fn config_editing_preserves_the_file_and_rejects_bad_values() {
 }
 
 #[test]
+fn release_configuration_is_independent_and_can_be_restored() {
+    let cli = Cli::new();
+    cli.write_config("# keep\nupdate = { download_url = 'https://old.example', extra = 42 }\nprovider = 'openai' # deliberately incomplete\n");
+    let result = cli
+        .command()
+        .args([
+            "config",
+            "set",
+            "update.download_url",
+            "https://new.example/release///",
+            "update.api_url",
+            "https://api.example/repo/",
+        ])
+        .env("NICO_RELEASE_DOWNLOAD", "bad transient override")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result);
+    let after = std::fs::read_to_string(cli.config_path()).unwrap();
+    assert!(after.contains("extra = 42") && after.contains("# deliberately incomplete"));
+    assert_eq!(
+        cli.run(&["config", "get", "update.download_url"]).1.trim(),
+        "https://new.example/release"
+    );
+    assert_eq!(
+        cli.run(&["config", "get", "update.api_url"]).1.trim(),
+        "https://api.example/repo"
+    );
+    assert_eq!(
+        cli.run(&[
+            "config",
+            "set",
+            "update.download_url",
+            "https://bad.example",
+            "update.api_url",
+            "https://user:secret@api.example"
+        ])
+        .0,
+        1
+    );
+    assert_eq!(std::fs::read_to_string(cli.config_path()).unwrap(), after);
+    assert_eq!(cli.run(&["config", "unset", "update.api_url"]).0, 0);
+    assert_eq!(cli.run(&["config", "unset", "update.download_url"]).0, 0);
+    assert_eq!(
+        cli.run(&["config", "get", "update.api_url"]).1.trim(),
+        "https://api.github.com/repos/kenwaytis/nico-agents"
+    );
+    assert_eq!(
+        cli.run(&["config", "get", "update.download_url"]).1.trim(),
+        "https://github.com/kenwaytis/nico-agents/releases/download"
+    );
+    assert!(
+        std::fs::read_to_string(cli.config_path())
+            .unwrap()
+            .contains("extra = 42")
+    );
+}
+
+#[test]
 fn status_and_doctor_are_usable_by_scripts() {
     let cli = Cli::new();
     cli.configure("");
@@ -300,204 +365,290 @@ fn install_unit_writes_a_unit_only_it_may_remove() {
     unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
 }
 
-#[tokio::test]
-async fn update_replaces_a_managed_installation_and_keeps_a_backup() {
+#[cfg(unix)]
+mod release_updates {
+    use super::*;
+    use nico_agents::update;
+    use std::{
+        process::Output,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
     use support::{MockServer, Response, tar_gz};
 
-    // A fake installation: a copy of the real binary in a writable directory,
-    // which is how an installer-managed `~/.local/bin/nico` looks to `update`.
-    let cli = Cli::new();
-    cli.configure("");
-    let bin_dir = cli.path("bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let installed = bin_dir.join(if cfg!(windows) { "nico.exe" } else { "nico" });
-    std::fs::copy(env!(concat!("CARGO_BIN_EXE_nico-agents")), &installed).unwrap();
+    const TAG: &str = "v9.9.9";
+    const NEXT: &[u8] = b"#!/bin/sh\n[ \"$1\" = \"--version\" ] && echo 'nico 9.9.9'\n";
 
-    // A "new release" whose binary is a stand-in that reports the new version.
-    let target = nico_agents::update::target().unwrap_or("x86_64-unknown-linux-musl");
-    let asset = nico_agents::update::asset_name(target);
-    #[cfg(unix)]
-    let fake_binary: &[u8] =
-        b"#!/bin/sh\n[ \"$1\" = \"--version\" ] && echo \"nico 9.9.9\"\nexit 0\n";
-    #[cfg(not(unix))]
-    let fake_binary: &[u8] = b"not used on this platform";
-    let archive = tar_gz(&[("nico", fake_binary), ("QUICKSTART.md", b"quickstart")]);
-    let checksums = support::sha256sums(&asset, &archive);
+    fn asset() -> String {
+        update::asset_name(update::target().unwrap())
+    }
 
-    let archive_for_handler = archive.clone();
-    let checksums_for_handler = checksums.clone();
-    let asset_for_handler = asset.to_owned();
-    let mock = MockServer::start(move |request| {
-        let path = request.path.split('?').next().unwrap_or("").to_owned();
-        let host = request
-            .headers
-            .get("host")
-            .cloned()
-            .unwrap_or_else(|| "127.0.0.1".to_owned());
-        let asset_url = format!("http://{host}/download/{asset_for_handler}");
-        let sums_url = format!("http://{host}/download/SHA256SUMS");
-        let release = serde_json::json!({
-            "tag_name": "v9.9.9",
-            "prerelease": false,
-            "assets": [
-                {"name": asset_for_handler, "browser_download_url": asset_url, "size": archive_for_handler.len()},
-                {"name": "SHA256SUMS", "browser_download_url": sums_url, "size": checksums_for_handler.len()}
-            ]
-        });
-        match path.as_str() {
-            "/api/releases/latest" => Response::json(200, &release),
-            "/download/SHA256SUMS" => Response::text(200, "text/plain", &checksums_for_handler),
-            _ if path.ends_with(asset_for_handler.as_str()) => {
-                Response::body(200, "application/gzip", archive_for_handler.clone())
-            }
-            _ => Response::text(404, "text/plain", "not found"),
-        }
-    })
-    .await;
+    fn release(asset_url: &str, sums_url: &str) -> Value {
+        serde_json::json!({"tag_name": TAG, "assets": [
+            {"name": asset(), "browser_download_url": asset_url},
+            {"name": "SHA256SUMS", "browser_download_url": sums_url}
+        ]})
+    }
 
-    // The child blocks while the mock server answers, so it runs on its own
-    // thread: the test's current-thread runtime also drives the mock server.
-    let binary = installed.clone();
-    let env = (
-        cli.path("home"),
-        cli.path("config"),
-        cli.path("data"),
-        cli.path("state"),
-        format!("{}/api", mock.url),
-        format!("{}/download", mock.url),
-    );
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new(&binary)
-            .args(["update", "--yes"])
-            .env("HOME", env.0)
-            .env("XDG_CONFIG_HOME", env.1)
-            .env("XDG_DATA_HOME", env.2)
-            .env("XDG_STATE_HOME", env.3)
-            .env("NICO_RELEASE_API", env.4)
-            .env("NICO_RELEASE_DOWNLOAD", env.5)
-            .env("NO_COLOR", "1")
-            .output()
+    fn raw(text: &str) -> Response {
+        Response::body(0, "", text.as_bytes().to_vec())
+    }
+
+    fn installed(cli: &Cli) -> PathBuf {
+        let bin = cli.path("home/.local/bin/nico");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_nico-agents"), &bin).unwrap();
+        bin
+    }
+
+    async fn run(mut command: Command) -> Output {
+        command.env("NO_PROXY", "127.0.0.1,localhost");
+        tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
             .unwrap()
-    })
-    .await
-    .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    }
 
-    if nico_agents::update::supported() {
-        assert!(output.status.success(), "update failed: {stdout}\n{stderr}");
+    fn assert_updated(result: Output, bin: &Path, visible: &str) {
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(stdout.contains(visible), "{stdout}");
         assert!(stdout.contains("Checksum verified"), "{stdout}");
         assert!(stdout.contains("Updated to v9.9.9"), "{stdout}");
-        // The installed file is the new one and the old one is kept beside it.
-        let text = std::fs::read_to_string(&installed).unwrap();
-        assert!(text.contains("9.9.9"), "the new binary was not installed");
-        let backup = installed.with_file_name(if cfg!(windows) {
-            "nico.exe.prev"
-        } else {
-            "nico.prev"
-        });
-        assert!(backup.exists(), "the previous binary must be kept");
-        assert!(
-            std::fs::read(&backup).unwrap().len() > 1024,
-            "the backup should be the real previous binary"
+        assert_eq!(std::fs::read(bin).unwrap(), NEXT);
+        assert_eq!(
+            std::fs::read(bin.with_extension("prev")).unwrap(),
+            std::fs::read(env!("CARGO_BIN_EXE_nico-agents")).unwrap()
         );
-        // The workspace was not touched.
-        assert!(!cli.path("workspace").exists() || cli.path("workspace").is_dir());
-    } else {
-        // No published release for this platform: the command refuses and the
-        // installation stays exactly as it was.
-        assert!(!output.status.success());
-        assert!(stderr.contains("no published release"), "{stderr}");
-        assert!(!std::fs::read(&installed).unwrap().is_empty());
     }
-}
 
-#[tokio::test]
-async fn update_refuses_a_tampered_archive() {
-    use support::{MockServer, Response, tar_gz};
-
-    let cli = Cli::new();
-    cli.configure("");
-    let bin_dir = cli.path("bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let installed = bin_dir.join(if cfg!(windows) { "nico.exe" } else { "nico" });
-    std::fs::copy(env!("CARGO_BIN_EXE_nico-agents"), &installed).unwrap();
-    let original = std::fs::read(&installed).unwrap();
-
-    let target = nico_agents::update::target().unwrap_or("x86_64-unknown-linux-musl");
-    let asset = nico_agents::update::asset_name(target);
-    let archive = tar_gz(&[("nico", b"tampered")]);
-    // A manifest that does not match the archive.
-    let checksums = format!("{}  {asset}\n", "0".repeat(64));
-    let archive_for_handler = archive.clone();
-    let checksums_for_handler = checksums.clone();
-    let asset_for_handler = asset.clone();
-    let mock = MockServer::start(move |request| {
-        let path = request.path.split('?').next().unwrap_or("").to_owned();
-        let host = request
-            .headers
-            .get("host")
-            .cloned()
-            .unwrap_or_else(|| "127.0.0.1".to_owned());
-        let asset_url = format!("http://{host}/download/{asset_for_handler}");
-        let sums_url = format!("http://{host}/download/SHA256SUMS");
-        let release = serde_json::json!({
-            "tag_name": "v9.9.9",
-            "prerelease": false,
-            "assets": [
-                {"name": asset_for_handler, "browser_download_url": asset_url, "size": archive_for_handler.len()},
-                {"name": "SHA256SUMS", "browser_download_url": sums_url, "size": checksums_for_handler.len()}
-            ]
-        });
-        match path.as_str() {
-            "/api/releases/latest" => Response::json(200, &release),
-            "/download/SHA256SUMS" => Response::text(200, "text/plain", &checksums_for_handler),
-            _ if path.ends_with(asset_for_handler.as_str()) => {
-                Response::body(200, "application/gzip", archive_for_handler.clone())
-            }
-            _ => Response::text(404, "text/plain", "not found"),
+    #[tokio::test]
+    async fn custom_api_keeps_the_default_api_supplied_download_behavior() {
+        if !update::supported() {
+            return;
         }
-    })
-    .await;
-
-    let binary = installed.clone();
-    let env = (
-        cli.path("home"),
-        cli.path("config"),
-        cli.path("data"),
-        cli.path("state"),
-        format!("{}/api", mock.url),
-        format!("{}/download", mock.url),
-    );
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new(&binary)
+        let cli = Cli::new();
+        cli.configure(""); // pre-v0.4.3 configuration with no [update]
+        let bin = installed(&cli);
+        let archive = tar_gz(&[("nico", NEXT)]);
+        let sums = support::sha256sums(&asset(), &archive);
+        let origin = MockServer::start(move |req| match req.path.as_str() {
+            "/release-file" => Response::body(200, "application/gzip", archive.clone()),
+            "/checksum-file" => Response::text(200, "text/plain", &sums),
+            _ => Response::text(404, "text/plain", "unexpected"),
+        })
+        .await;
+        let info = release(
+            &format!("{}/release-file", origin.url),
+            &format!("{}/checksum-file", origin.url),
+        );
+        let api = MockServer::start(move |req| match req.path.as_str() {
+            "/repo/releases/latest" => Response::json(200, &info),
+            _ => Response::text(404, "text/plain", "unexpected"),
+        })
+        .await;
+        let mut command = cli.command_at(&bin);
+        command
             .args(["update", "--yes"])
-            .env("HOME", env.0)
-            .env("XDG_CONFIG_HOME", env.1)
-            .env("XDG_DATA_HOME", env.2)
-            .env("XDG_STATE_HOME", env.3)
-            .env("NICO_RELEASE_API", env.4)
-            .env("NICO_RELEASE_DOWNLOAD", env.5)
-            .env("NO_COLOR", "1")
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "a tampered archive must fail");
-    if nico_agents::update::supported() {
-        assert!(stdout.contains("checksum mismatch"), "{stdout}\n{stderr}");
-    } else {
-        // No published release for this platform: update refuses before download.
-        assert!(stderr.contains("no published release"), "{stderr}");
+            .env("NICO_RELEASE_API", format!("{}/repo///", api.url));
+        assert_updated(run(command).await, &bin, "/checksum-file");
+        assert_eq!(api.count("/repo/releases/latest"), 1);
+        assert_eq!(origin.count("/checksum-file"), 1);
+        assert_eq!(origin.count("/release-file"), 1);
     }
-    assert_eq!(
-        std::fs::read(&installed).unwrap(),
-        original,
-        "the installed binary must be untouched"
-    );
+
+    #[tokio::test]
+    async fn mirror_and_api_precedence_drive_both_downloads_and_do_not_persist() {
+        if !update::supported() {
+            return;
+        }
+        let cli = Cli::new();
+        let bin = installed(&cli);
+        let archive = tar_gz(&[("nico", NEXT)]);
+        let sums = support::sha256sums(&asset(), &archive);
+        let info = release(
+            "https://github.com/kenwaytis/nico-agents/releases/download/v9.9.9/official.tar.gz",
+            "https://github.com/kenwaytis/nico-agents/releases/download/v9.9.9/SHA256SUMS",
+        );
+        let mirror = MockServer::start(move |req| {
+            let path = req.path.as_str();
+            let prefix = "/proxy/https://github.com/kenwaytis/nico-agents/releases/download";
+            match path {
+                "/repo/releases/latest" | "/cli/repo/releases/tags/v9.9.9" => Response::json(200, &info),
+                "/redirected-sums" => Response::text(200, "text/plain", &sums),
+                _ if path == format!("{prefix}/{TAG}/SHA256SUMS") => raw("HTTP/1.1 302 Found\r\nLocation: /redirected-sums\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                _ if path == format!("{prefix}/{TAG}/{}", asset()) => Response::body(200, "application/gzip", archive.clone()),
+                _ => Response::text(404, "text/plain", "unexpected"),
+            }
+        }).await;
+        let base = format!(
+            "{}/proxy/https://github.com/kenwaytis/nico-agents/releases/download",
+            mirror.url
+        );
+        let repo = format!("{}/repo", mirror.url);
+        let wrong = format!("{}/must-not-be-requested", mirror.url);
+        for mode in ["persisted", "env", "flag", "mirror"] {
+            mirror.clear();
+            let config_api = if mode == "mirror" { &wrong } else { &repo };
+            let config_download = if mode == "persisted" { &base } else { &wrong };
+            cli.configure(&format!("[update] # keep this table\napi_url = {config_api:?}\ndownload_url = {config_download:?}\n"));
+            let before = std::fs::read(cli.config_path()).unwrap();
+            std::fs::copy(env!("CARGO_BIN_EXE_nico-agents"), &bin).unwrap();
+            let mut command = cli.command_at(&bin);
+            command.args(["update", "--yes"]);
+            match mode {
+                "persisted" => {}
+                "env" => {
+                    command.env("NICO_RELEASE_DOWNLOAD", format!("{base}///"));
+                }
+                "flag" => {
+                    command
+                        .env("NICO_RELEASE_DOWNLOAD", &wrong)
+                        .args(["--download-url", &base]);
+                }
+                "mirror" => {
+                    command
+                        .env("NICO_RELEASE_API", &wrong)
+                        .env("NICO_RELEASE_DOWNLOAD", &wrong)
+                        .args([
+                            "--api-url",
+                            &format!("{}/cli/repo/", mirror.url),
+                            "--mirror",
+                            &format!("{}/proxy///", mirror.url),
+                            "--version",
+                            "9.9.9",
+                        ]);
+                }
+                _ => unreachable!(),
+            }
+            assert_updated(run(command).await, &bin, &base);
+            let paths = mirror
+                .requests()
+                .into_iter()
+                .map(|req| req.path)
+                .collect::<Vec<_>>();
+            let api_path = if mode == "mirror" {
+                "/cli/repo/releases/tags/v9.9.9"
+            } else {
+                "/repo/releases/latest"
+            };
+            let prefix = "/proxy/https://github.com/kenwaytis/nico-agents/releases/download";
+            assert_eq!(
+                paths,
+                [
+                    api_path.to_owned(),
+                    format!("{prefix}/{TAG}/SHA256SUMS"),
+                    "/redirected-sums".into(),
+                    format!("{prefix}/{TAG}/{}", asset())
+                ],
+                "{mode}"
+            );
+            assert_eq!(std::fs::read(cli.config_path()).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_downloads_preserve_the_binary_and_retry_only_transient_errors() {
+        if !update::supported() {
+            return;
+        }
+        let cli = Cli::new();
+        let bin = installed(&cli);
+        let archive = tar_gz(&[("nico", NEXT)]);
+        let sums = support::sha256sums(&asset(), &archive);
+        let tries = AtomicUsize::new(0);
+        let server = MockServer::start(move |req| {
+            let path = req.path.as_str();
+            if path == "/repo/releases/latest" {
+                // When mirrored, even missing download URLs are not needed.
+                return Response::json(200, &serde_json::json!({"tag_name": TAG, "assets": [{"name": "SHA256SUMS"}, {"name": asset()}]}));
+            }
+            if path.starts_with("/missing/") {
+                return Response::text(404, "text/plain", "gone");
+            }
+            if path.starts_with("/busy/") || (path.starts_with("/retry/") && tries.fetch_add(1, Ordering::Relaxed) < 2) {
+                return Response::text(503, "text/plain", "try later");
+            }
+            if path.ends_with("/SHA256SUMS") {
+                let body = if path.starts_with("/corrupt/") { format!("{}  {}\n", "0".repeat(64), asset()) } else { sums.clone() };
+                return Response::text(200, "text/plain", &body);
+            }
+            if path.starts_with("/interrupt/") {
+                return raw("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort");
+            }
+            Response::body(200, "application/gzip", archive.clone())
+        }).await;
+        let blocked = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = format!("http://{}", blocked.local_addr().unwrap());
+        drop(blocked);
+        let api = format!("{}/repo", server.url);
+        let original = std::fs::read(&bin).unwrap();
+        for (mode, message, sums_count, asset_count) in [
+            ("missing", "HTTP 404", 1, 0),
+            ("busy", "HTTP 503", 3, 0),
+            ("interrupt", "interrupted or incomplete", 1, 3),
+            ("corrupt", "checksum mismatch", 1, 1),
+            ("refused", "cannot connect", 0, 0),
+        ] {
+            let base = if mode == "refused" {
+                refused.clone()
+            } else {
+                format!("{}/{mode}", server.url)
+            };
+            let mut command = cli.command_at(&bin);
+            command.args([
+                "update",
+                "--yes",
+                "--api-url",
+                &api,
+                "--download-url",
+                &base,
+            ]);
+            let result = run(command).await;
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert_eq!(result.status.code(), Some(1), "{stdout}");
+            assert!(
+                stdout.contains(message) && stdout.contains("not touched"),
+                "{stdout}"
+            );
+            assert_eq!(
+                server.count(&format!("/{mode}/{TAG}/SHA256SUMS")),
+                sums_count
+            );
+            assert_eq!(
+                server.count(&format!("/{mode}/{TAG}/{}", asset())),
+                asset_count
+            );
+            assert_eq!(std::fs::read(&bin).unwrap(), original);
+            assert_eq!(std::fs::read_dir(bin.parent().unwrap()).unwrap().count(), 1);
+        }
+        let base = format!("{}/retry", server.url);
+        for (args, code) in [(&["update", "--check"][..], 0), (&["update"][..], 1)] {
+            let mut command = cli.command_at(&bin);
+            command
+                .args(args)
+                .args(["--api-url", &api, "--download-url", &base]);
+            let result = run(command).await;
+            assert_eq!(result.status.code(), Some(code));
+            if code != 0 {
+                assert!(String::from_utf8_lossy(&result.stderr).contains("--yes"));
+            }
+            assert_eq!(server.count(&format!("/retry/{TAG}/SHA256SUMS")), 0);
+        }
+        let mut command = cli.command_at(&bin);
+        command.args([
+            "update",
+            "--yes",
+            "--api-url",
+            &api,
+            "--download-url",
+            &base,
+        ]);
+        assert_updated(run(command).await, &bin, &base);
+        assert_eq!(server.count(&format!("/retry/{TAG}/SHA256SUMS")), 3);
+    }
 }
 
 #[test]

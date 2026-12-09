@@ -77,11 +77,12 @@ nico config path                印出設定檔路徑
 nico config edit                以 $EDITOR 開啟設定檔
 nico config get <key>           印出單一項目的生效值
 nico config set <key> <value>   驗證並儲存單一項目
+nico config unset <key>         移除已儲存的發布來源
 
 修改只會改寫對應的鍵；註解與未知的鍵都會保留。
 可用的鍵：language、provider、model、reasoning_effort、timeout_secs、home、
 workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
-context.*、dream.*（完整清單請見 `nico config`）。
+context.*、dream.*, update.api_url, update.download_url（完整清單請見 `nico config`）。
 
 '''
 auth = '''
@@ -146,6 +147,11 @@ nico update — 更新至最新的穩定版本
   --check             只回報是否有可用更新
   --version <tag>     安裝指定的版本
   --yes               不再詢問確認
+  --api-url <base>    發布 API 儲存庫基本網址（不含 /releases/latest）
+  --download-url <base>  發布下載基本網址（不含 /<tag>/<asset>）
+  --mirror <prefix>   在官方下載基本網址前加上可信代理前綴
+
+每類發布來源獨立依以下優先順序解析：命令列 > NICO_RELEASE_API / NICO_RELEASE_DOWNLOAD > 設定檔 > 官方預設。
 
 更新不會動到工作區、憑證或記憶。
 以 cargo 或套件管理員安裝的程式不會被取代。
@@ -196,6 +202,10 @@ cannot_create = "無法建立 {path}"
 cannot_write = "無法寫入 {path}"
 
 [cli.err]
+update_unknown = "未知的更新選項：{arg}"
+update_conflict = "--mirror 與 --download-url 只能擇一使用"
+config_set_batch = "只有發布來源設定可以一次儲存多項"
+config_unset_usage = "用法：nico config unset <update.api_url|update.download_url>"
 needs_value = "{flag} 需要一個值"
 bad_lang = "不支援的語言 `{value}`；支援的語言：{supported}"
 config_get_usage = "用法：nico config get <key>"
@@ -214,6 +224,7 @@ unknown_command = '''
 '''
 
 [config]
+unset = "{saved} 已從 {path} 移除 {key}"
 title = "Nico 設定"
 not_created = "（尚未建立）"
 seconds = "{n} 秒"
@@ -236,6 +247,8 @@ edited_invalid = "編輯後的設定無法使用"
 valid = "設定有效"
 
 [config.row]
+release_download = "發布下載來源"
+release_api = "發布查詢 API"
 file = "設定檔"
 state = "狀態目錄"
 workspace = "工作區"
@@ -250,6 +263,8 @@ dreaming = "做夢整理"
 dream_model = "做夢模型"
 
 [config.err]
+read = "無法讀取設定檔：{path}"
+update_table = "`update` 設定必須為 TOML 表格"
 endpoint_parse = "端點 URL 無效"
 endpoint_url = "端點必須是完整的 http(s) URL"
 env_int = "{name} 必須是整數"
@@ -439,6 +454,7 @@ dir_perms = "目錄權限"
 file_perms = "檔案權限"
 
 [doctor.detail]
+dir_not_writable = "{path} 無法寫入：{error}"
 libc_musl = "靜態連結 (musl)：無外部執行庫相依性"
 libc_dynamic = "動態連結；正式發布的 Linux 版本為靜態建置"
 root = "目前以 root 執行：Nico 的 bash 工具將以 root 權限執行指令"
@@ -470,7 +486,6 @@ process_unmanaged = "未受託管（無服務管理員）"
 dir_missing = "{path} 不存在"
 dir_not_dir = "{path} 不是目錄"
 dir_writable = "{path}（可寫入）"
-dir_not_writable = "{path} 無法寫入：{error}"
 perms_open = "{path} 權限為 {mode}（同群組或其他使用者可讀取）"
 
 [doctor.advice]
@@ -790,9 +805,9 @@ system = "此副本由套件管理員管理；請透過對應的套件管理員�
 other = "此副本為手動安裝。"
 
 [install.err]
+cannot_stage = "無法在 {dir} 暫存更新；請以具有寫入權限的安裝帳號執行"
 no_exe = "無法判斷目前執行的執行檔路徑"
 no_parent = "已安裝的執行檔沒有上層目錄"
-dir_not_writable = "{dir} 無法寫入；請使用安裝指令碼重裝或自行使用 sudo"
 cannot_exec = "無法執行 {path}"
 version_exit = "`--version` 結束異常：{status}"
 version_mismatch = "新程式回報的版本為 `{got}`，預期應為 {expected}"
@@ -807,7 +822,9 @@ will_replace = "將把 {path} 取代為 v{version}。"
 prompt = "現在安裝此更新嗎？"
 
 [update]
-spinner.checking = "正在向 GitHub 查詢最新版本"
+mirror_hint = "請稍後重試，或用 `nico update --mirror <可信代理前綴>`；可用 `nico config set update.download_url <基本網址>` 儲存可信下載來源。"
+checksums_from = "SHA256SUMS 來源：{url}"
+spinner.checking = "正在查詢發布 API"
 prerelease_warn = "{tag} 是預發行版本；僅在明確指定時才會安裝。"
 up_to_date = "Nico 已是最新版本（v{current}）。"
 newer_local = "目前版本 v{current} 比已發布的 v{published} 更新；不會降級。"
@@ -831,13 +848,26 @@ done_note = "舊版本已保留於 {backup}。工作區、憑證與記憶均未�
 done = "已更新至 v{version}。"
 
 [update.err]
+old_service_start = "無法重新啟動原有版本；請執行 `nico logs`：{error}"
+not_found = "{url} 傳回 HTTP {status}；請確認此來源已有對應版本與資源"
+connect = "無法連線至 {url}；請檢查網路連線與 TLS 憑證"
+redirect = "{url} 的重新導向過多或不安全；請檢查發布來源"
+dns = "無法解析 {url}；請檢查主機名稱與 DNS 設定"
+timeout = "向 {url} 發出請求逾時；請檢查網路或稍後重試"
+connect_timeout = "連線至 {url} 逾時；請檢查網路或代理"
+asset_url = "發布 API 未提供 {name} 的有效下載網址"
+wrong_tag = "發布 API 傳回的是 {got}，而非 {expected}"
+draft = "此版本為草稿，拒絕安裝"
+invalid_tag = "發布標籤無效；請使用類似 v0.4.3 的版本號"
+no_tag = "發布 API 回應中沒有 tag_name"
+base_url = "{origin} 必須為不含憑證、查詢參數或片段的絕對 HTTP(S) 基本網址"
 request_failed = "請求 {url} 失敗"
-rate_limit = "GitHub 拒絕了請求（HTTP 403，可能觸發了速率限制）；請稍後再試"
+rate_limit = "{url} 傳回 HTTP {status}（API 請求額度已用盡）；請稍後重試或指定其他 API 來源"
 http = "{url} 回傳了 HTTP {status}"
 too_large_len = "{url} 大小為 {length} 位元組，超出 {limit} 位元組限制"
-read_failed = "無法讀取來自 {url} 的回應"
+read_failed = "來自 {url} 的回應中斷或不完整；請稍後重試"
 too_large = "{url} 回傳的資料超出了 {limit} 位元組限制"
-invalid_json = "GitHub 回傳了無效的 JSON"
+invalid_json = "發布 API 傳回無效的 JSON"
 prerelease_latest = "最新版本標記為預發行版本，拒絕自動安裝"
 archive_too_large = "壓縮檔超過 {mib} MiB 大小限制"
 invalid_gzip = "發行套件不是有效的 gzip 檔案"
@@ -1067,6 +1097,15 @@ legacy_allow_write = '''
 '''
 
 [installer]
+err_source_save = "Nico 已安裝，但無法透過 {path} 儲存發布來源；請使用 v0.4.3 或更新版本並檢查上述設定錯誤"
+release_prompt = "儲存這些發布來源供日後更新使用（取代對應設定）？[y/N]"
+release_trust = "僅儲存您信任的發布來源；同一來源提供的雜湊值無法證明發布者身分。"
+release_download = "發布下載來源：{url}"
+release_api = "發布查詢 API：{url}"
+err_release_tag = "發布標籤無效；請使用類似 v0.4.3 的版本號"
+err_source_missing = "--save-release-source 需要至少一個明確指定的 HTTP(S) 發布來源"
+err_source_url = "{source} 的發布來源網址無效；請使用不含查詢參數或片段的絕對 HTTP(S) 網址"
+err_source_conflict = "--mirror 與 --download-url 只能擇一使用"
 usage = '''
 Nico Agents 安裝程式
 
@@ -1074,7 +1113,11 @@ Nico Agents 安裝程式
 
 選項：
   --lang <code>      介面語言：en、zh-CN、zh-TW、ja
-  --version <tag>    安裝指定版本（例如 v0.4.2）
+  --version <tag>    安裝指定版本（例如 v0.4.3）
+  --api-url <base>    發布 API 儲存庫基本網址（不含 /releases/latest）
+  --download-url <base>  發布下載基本網址（不含 /<tag>/<asset>）
+  --mirror <prefix>   在官方下載基本網址前加上可信代理前綴
+  --save-release-source  儲存指定的 HTTP(S) 發布來源供後續更新（v0.4.3 起）
   --no-setup         僅安裝程式，不啟動互動式設定精靈
   --dir <path>       安裝至指定目錄 <path>
   -h, --help         顯示此說明
@@ -1101,7 +1144,7 @@ err_missing_checksum_tool = "需要 sha256sum 或 shasum 來驗證下載檔案"
 err_unsupported_os = "不支援的作業系統：{os}（Nico 支援 Linux 與 macOS）"
 err_unsupported_arch = "不支援的 CPU 架構：{arch}（Nico 支援 x86_64 與 aarch64）"
 platform = "平台：{os} {arch}"
-err_resolve_version = "無法從 {api} 取得最新版本（可能是網路、代理或限流問題）。可傳入 --version v0.4.2 指定版本。"
+err_resolve_version = "無法從 {api} 取得最新版本（可能是網路、代理或限流問題）。可傳入 --version v0.4.3 指定版本。"
 prerelease_warn = "{version} 為預發行版本，僅因你明確指定而安裝。"
 release = "版本：{version}"
 err_mktemp = "無法建立暫存目錄"

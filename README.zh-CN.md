@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN --no-setup
 
 # 安装指定版本
-curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+curl -fsSL .../install.sh | bash -s -- --version v0.4.3
 
 # 安装到自定义目录
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -79,6 +79,44 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 `NICO_LANG` 环境变量同样可在安装或运行命令时临时指定语言，但 `--no-setup` 时仅作用于当次安装过程，不写入持久化配置。升级已有安装时会自动沿用 `config.toml` 中已保存的语言设置。
 
 支持平台：**Linux x86_64 与 aarch64**（静态 musl 构建，主要验证目标），以及用于命令行和前台运行的 **macOS x86_64 / aarch64**。暂不支持 Windows。
+
+## 受限网络下的安装与更新
+
+中国大陆 VPS 若下载 GitHub Release 超时，可使用你信任的代理。`ghfast.top` 仅为示例，绝非默认源。以下命令也适用于从 v0.4.1/v0.4.2 迁移：旧版更新器不能可靠使用下载镜像，请以原部署账号（root 系统服务用 root）运行一次 **v0.4.3 安装器**，沿用现有 HOME、XDG 或 `NICO_CONFIG`，原地升级。首次安装可去掉 `--no-setup` 启动向导，或稍后运行 `nico setup`。若代理无法提供脚本，先从可信网络传入 `install.sh`，再使用相同安装参数。
+
+```sh
+(
+  set -eu
+  mirror=https://ghfast.top
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    -o "$installer"
+  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  nico --version
+  nico config get update.download_url
+  nico update --check
+)
+```
+
+`--mirror` 为官方下载基址加上代理前缀；若镜像直接托管文件，用 `--download-url <基址>`（不含 `/<tag>/<asset>`）。查询 API 独立：若 GitHub API 也不可达，可用 `--api-url <仓库基址>` 或 `nico config set update.api_url '<仓库基址>'`，Nico 会追加 `/releases/latest` 或 `/releases/tags/<tag>`。上面的固定版本安装不依赖 API；更新器未配置下载源时仍使用 API 提供的资源地址。
+
+`--save-release-source` 仅把显式指定的 HTTP(S) 源原子写入现有配置的 `[update]`，不保存默认值。交互安装会询问是否保存（默认否），非交互安装未经显式授权不会写入。此处保存的配置供 `nico update` 使用；安装器再次运行时须重新传入需要的覆盖项。
+
+每个更新源分别按 **CLI 参数 > 环境变量（`NICO_RELEASE_API` 或 `NICO_RELEASE_DOWNLOAD`）> 配置文件 > 官方默认** 生效。下面展示临时使用、持久化、查看及清除；恢复官方源时也要清除 shell 或自动化中的临时覆盖。配置完成后，平时直接执行 `nico update`，无终端时用 `nico update --yes`。
+
+```sh
+nico update --mirror https://ghfast.top/                    # 仅本次更新
+nico config set update.download_url 'https://ghfast.top/https://github.com/kenwaytis/nico-agents/releases/download'
+nico config get update.api_url
+nico config get update.download_url
+nico config unset update.api_url
+nico config unset update.download_url
+unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
+```
+
+**信任边界：** 如果二进制与 `SHA256SUMS` 均来自不可信镜像，SHA-256 只能检查两者是否匹配，不能独立证明发布者身份。安装脚本来源也必须可信。优先选用 HTTPS 和自己控制或已审核的镜像；Nico 不会关闭 TLS 验证或自行切换第三方源。本版本未实现发布签名。
 
 ## 首次运行
 

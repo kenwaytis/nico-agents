@@ -77,11 +77,12 @@ nico config path                打印配置文件路径
 nico config edit                用 $EDITOR 打开配置文件
 nico config get <key>           打印某一项的生效值
 nico config set <key> <value>   校验并保存某一项
+nico config unset <key>         移除已保存的发布源
 
 修改只会改写对应的键；注释和未知的键都会保留。
 可用的键：language、provider、model、reasoning_effort、timeout_secs、home、
 workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
-context.*、dream.*（完整列表见 `nico config`）。
+context.*、dream.*, update.api_url, update.download_url（完整列表见 `nico config`）。
 
 '''
 auth = '''
@@ -146,6 +147,11 @@ nico update — 更新到最新的稳定版本
   --check             只报告是否有可用更新
   --version <tag>     安装指定的版本
   --yes               不再询问确认
+  --api-url <base>    发布 API 仓库基址（不含 /releases/latest）
+  --download-url <base>  发布下载基址（不含 /<tag>/<asset>）
+  --mirror <prefix>   在官方下载基址前加上可信代理前缀
+
+每类发布源独立按以下优先级解析：命令行 > NICO_RELEASE_API / NICO_RELEASE_DOWNLOAD > 配置文件 > 官方默认。
 
 更新不会触碰工作区、凭据或记忆。
 通过 cargo 或包管理器安装的程序不会被替换。
@@ -196,6 +202,10 @@ cannot_create = "无法创建 {path}"
 cannot_write = "无法写入 {path}"
 
 [cli.err]
+update_unknown = "未知的更新选项：{arg}"
+update_conflict = "--mirror 与 --download-url 只能选用其一"
+config_set_batch = "只有发布源配置项可以一次保存多项"
+config_unset_usage = "用法：nico config unset <update.api_url|update.download_url>"
 needs_value = "{flag} 需要一个值"
 bad_lang = "不支持的语言 `{value}`；支持的语言：{supported}"
 config_get_usage = "用法：nico config get <key>"
@@ -214,6 +224,7 @@ unknown_command = '''
 '''
 
 [config]
+unset = "{saved} 已从 {path} 移除 {key}"
 title = "Nico 配置"
 not_created = "（尚未创建）"
 seconds = "{n} 秒"
@@ -236,6 +247,8 @@ edited_invalid = "编辑后的配置无效"
 valid = "配置有效"
 
 [config.row]
+release_download = "发布下载源"
+release_api = "发布查询 API"
 file = "配置文件"
 state = "状态目录"
 workspace = "工作区"
@@ -250,6 +263,8 @@ dreaming = "做梦整理"
 dream_model = "做梦模型"
 
 [config.err]
+read = "无法读取配置文件：{path}"
+update_table = "`update` 配置必须为 TOML 表"
 endpoint_parse = "端点 URL 无效"
 endpoint_url = "端点必须是完整的 http(s) URL"
 env_int = "{name} 必须是整数"
@@ -439,6 +454,7 @@ dir_perms = "目录权限"
 file_perms = "文件权限"
 
 [doctor.detail]
+dir_not_writable = "{path} 不可写：{error}"
 libc_musl = "静态链接 (musl)：无外部运行库依赖"
 libc_dynamic = "动态链接；正式发布的 Linux 版本为静态构建"
 root = "当前以 root 运行：Nico 的 bash 工具将以 root 权限执行命令"
@@ -470,7 +486,6 @@ process_unmanaged = "未受托管（无服务管理器）"
 dir_missing = "{path} 不存在"
 dir_not_dir = "{path} 不是目录"
 dir_writable = "{path}（可写）"
-dir_not_writable = "{path} 不可写：{error}"
 perms_open = "{path} 权限为 {mode}（同组或其他用户可读）"
 
 [doctor.advice]
@@ -790,9 +805,9 @@ system = "该副本由包管理器管理；请通过对应的包管理器更新�
 other = "该副本为手动安装。"
 
 [install.err]
+cannot_stage = "无法在 {dir} 暂存更新；请用具有写权限的安装账号运行"
 no_exe = "无法确定当前运行的可执行文件路径"
 no_parent = "已安装的可执行文件没有上级目录"
-dir_not_writable = "{dir} 不可写；请使用安装脚本重装或自行使用 sudo"
 cannot_exec = "无法执行 {path}"
 version_exit = "`--version` 退出异常：{status}"
 version_mismatch = "新程序报告的版本为 `{got}`，预期应为 {expected}"
@@ -807,7 +822,9 @@ will_replace = "将把 {path} 替换为 v{version}。"
 prompt = "现在安装此更新吗？"
 
 [update]
-spinner.checking = "正在向 GitHub 查询最新版本"
+mirror_hint = "请稍后重试，或用 `nico update --mirror <可信代理前缀>`；可用 `nico config set update.download_url <基址>` 保存可信下载源。"
+checksums_from = "SHA256SUMS 来源：{url}"
+spinner.checking = "正在查询发布 API"
 prerelease_warn = "{tag} 是预发布版本；仅在显式指定时才会安装。"
 up_to_date = "Nico 已是最新版本（v{current}）。"
 newer_local = "当前版本 v{current} 比已发布的 v{published} 更新；不会降级。"
@@ -831,13 +848,26 @@ done_note = "旧版本已保留在 {backup}。工作区、凭据和记忆均未�
 done = "已更新到 v{version}。"
 
 [update.err]
+old_service_start = "无法重新启动原有版本；请运行 `nico logs`：{error}"
+not_found = "{url} 返回 HTTP {status}；请确认该源已有对应版本和资源"
+connect = "无法连接 {url}；请检查网络连通性和 TLS 证书"
+redirect = "{url} 的重定向过多或不安全；请检查发布源"
+dns = "无法解析 {url}；请检查主机名和 DNS 配置"
+timeout = "请求 {url} 超时；请检查网络或稍后重试"
+connect_timeout = "连接 {url} 超时；请检查网络或代理"
+asset_url = "发布 API 未提供 {name} 的有效下载地址"
+wrong_tag = "发布 API 返回的是 {got}，而不是 {expected}"
+draft = "该版本为草稿，拒绝安装"
+invalid_tag = "无效的发布标签；请使用类似 v0.4.3 的版本号"
+no_tag = "发布 API 响应中没有 tag_name"
+base_url = "{origin} 必须为不含凭据、查询参数或片段的绝对 HTTP(S) 基址"
 request_failed = "请求 {url} 失败"
-rate_limit = "GitHub 拒绝了请求（HTTP 403，可能触发了速率限制）；请稍后再试"
+rate_limit = "{url} 返回 HTTP {status}（API 请求额度已用尽）；请稍后重试或指定其他 API 源"
 http = "{url} 返回了 HTTP {status}"
 too_large_len = "{url} 大小为 {length} 字节，超出 {limit} 字节限制"
-read_failed = "无法读取来自 {url} 的响应"
+read_failed = "来自 {url} 的响应中断或不完整；请稍后重试"
 too_large = "{url} 返回的数据超出了 {limit} 字节限制"
-invalid_json = "GitHub 返回了无效的 JSON"
+invalid_json = "发布 API 返回了无效的 JSON"
 prerelease_latest = "最新版本标记为预发布版本，拒绝自动安装"
 archive_too_large = "压缩包超过 {mib} MiB 大小限制"
 invalid_gzip = "发布包不是有效的 gzip 文件"
@@ -1067,6 +1097,15 @@ legacy_allow_write = '''
 '''
 
 [installer]
+err_source_save = "Nico 已安装，但未能通过 {path} 保存发布源；请使用 v0.4.3 或更高版本，并检查上述配置错误"
+release_prompt = "保存这些发布源供以后更新使用（替换对应配置项）？[y/N]"
+release_trust = "只保存您信任的发布源；同一来源提供的校验和无法证明发布者身份。"
+release_download = "发布下载源：{url}"
+release_api = "发布查询 API：{url}"
+err_release_tag = "无效的发布标签；请使用类似 v0.4.3 的版本号"
+err_source_missing = "--save-release-source 需要至少一个显式指定的 HTTP(S) 发布源"
+err_source_url = "{source} 的发布源地址无效；请使用不带查询参数或片段的绝对 HTTP(S) 地址"
+err_source_conflict = "--mirror 与 --download-url 只能选用其一"
 usage = '''
 Nico Agents 安装程序
 
@@ -1074,7 +1113,11 @@ Nico Agents 安装程序
 
 选项：
   --lang <code>      界面语言：en、zh-CN、zh-TW、ja
-  --version <tag>    安装指定版本（例如 v0.4.2）
+  --version <tag>    安装指定版本（例如 v0.4.3）
+  --api-url <base>    发布 API 仓库基址（不含 /releases/latest）
+  --download-url <base>  发布下载基址（不含 /<tag>/<asset>）
+  --mirror <prefix>   在官方下载基址前加上可信代理前缀
+  --save-release-source  保存指定的 HTTP(S) 发布源供后续更新（v0.4.3 起）
   --no-setup         仅安装程序，不启动交互式配置向导
   --dir <path>       安装到指定目录 <path>
   -h, --help         显示本帮助
@@ -1101,7 +1144,7 @@ err_missing_checksum_tool = "需要 sha256sum 或 shasum 来校验下载文件"
 err_unsupported_os = "不支持的操作系统：{os}（Nico 支持 Linux 和 macOS）"
 err_unsupported_arch = "不支持的 CPU 架构：{arch}（Nico 支持 x86_64 和 aarch64）"
 platform = "平台：{os} {arch}"
-err_resolve_version = "无法从 {api} 获取最新版本（可能是网络、代理或限流原因）。可传入 --version v0.4.2 指定版本。"
+err_resolve_version = "无法从 {api} 获取最新版本（可能是网络、代理或限流原因）。可传入 --version v0.4.3 指定版本。"
 prerelease_warn = "{version} 为预发布版本，仅因你明确指定而安装。"
 release = "版本：{version}"
 err_mktemp = "无法创建临时目录"

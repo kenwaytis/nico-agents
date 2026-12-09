@@ -162,12 +162,22 @@ esac
 H6="$WORK/h6"
 mkdir -p "$H6" "$WORK/sys-bin" "$WORK/sys-unit"
 PTY_OUT="$(python3 - "$ROOT/install.sh" "$H6" "$WORK" "$RELDIR" "$RELVER" <<'PY'
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os, pty, select, subprocess, sys, threading, time
 
 install_sh, home, work, reldir, relver = sys.argv[1:6]
 master, slave = pty.openpty()
 r_pipe, w_pipe = os.pipe()
 script_bytes = open(install_sh, "rb").read()
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=reldir))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{server.server_port}"
 
 env = {
     "PATH": f"{work}/clean-path:/usr/bin:/bin",
@@ -176,7 +186,7 @@ env = {
     "XDG_DATA_HOME": f"{home}/.local/share",
     "XDG_STATE_HOME": f"{home}/.local/state",
     "NICO_RELEASE_API": f"file://{work}/latest.json",
-    "NICO_RELEASE_DOWNLOAD": f"file://{reldir}",
+    "NICO_RELEASE_DOWNLOAD": base,
     "NICO_SYSTEM_BIN_DIR": f"{work}/sys-bin",
     "NICO_SYSTEM_UNIT_DIR": f"{work}/sys-unit",
     "NICO_VERSION": f"v{relver}",
@@ -226,6 +236,7 @@ threading.Thread(
 out = bytearray()
 chose_lang = False
 sent_sigint = False
+saved_source = False
 deadline = time.time() + 15.0
 while time.time() < deadline:
     r, _, _ = select.select([master], [], [], 0.1)
@@ -247,6 +258,9 @@ while time.time() < deadline:
             # Pick 2 = 简体中文 via controlling /dev/tty
             os.write(master, b"2\n")
             chose_lang = True
+        elif chose_lang and not saved_source and "保存这些发布源供以后更新使用" in text:
+            os.write(master, b"y\n")
+            saved_source = True
         elif chose_lang and not sent_sigint and "希望 Nico 把家安在哪里" in text:
             # Language propagated to `nico setup` without re-asking language!
             # Interrupt setup cleanly.
@@ -271,13 +285,20 @@ if p.poll() is None:
     p.wait()
 text = out.decode("utf-8", "replace")
 sys.stdout.write(text)
-if not chose_lang or "校验和已验证" not in text or "欢迎使用 NICO" not in text:
+if not chose_lang or not saved_source or "校验和已验证" not in text or "欢迎使用 NICO" not in text:
     sys.exit(1)
+# Check what the installed updater sees with the installer-only environment gone.
+env.pop("NICO_RELEASE_API")
+env.pop("NICO_RELEASE_DOWNLOAD")
+candidate = f"{home}/.local/bin/nico"
+if not os.path.isfile(candidate):
+    candidate = f"{work}/sys-bin/nico"
+assert subprocess.check_output([candidate, "config", "get", "update.download_url"], env=env, text=True).strip() == base
 PY
 )" && PTY_ST=0 || PTY_ST=$?
 
 if [ "$PTY_ST" = "0" ]; then
-    ok "curl|sh PTY test: language selection is first, reads /dev/tty, propagates zh-CN to installer and setup"
+    ok "curl|sh PTY test: language selection is first, reads /dev/tty, saves the chosen mirror and propagates zh-CN to setup"
 else
     bad "curl|sh PTY test failed (status=$PTY_ST): $PTY_OUT"
 fi

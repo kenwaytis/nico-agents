@@ -24,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Format
@@ -33,7 +35,9 @@ jobs:
       - name: Tests
         run: cargo test --all-targets
       - name: The tag matches the Cargo version
-        run: bash scripts/check-version.sh "${GITHUB_REF_NAME:-${{ inputs.tag }}}"
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash scripts/check-version.sh "$TAG"
       - name: Installer test
         run: |
           cargo build --release
@@ -61,6 +65,8 @@ jobs:
             runner: native
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
@@ -114,6 +120,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -134,10 +142,10 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -eu
-          tag="${TAG:-${{ inputs.tag }}}"
+          tag="$TAG"
           notes=".github/release-notes-${tag}.md"
           if [ -f "$notes" ]; then
             set -- --notes-file "$notes"

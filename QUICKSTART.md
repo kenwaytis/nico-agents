@@ -19,7 +19,7 @@ Install in a chosen language, without the setup step, or a specific release:
 ```sh
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.4.2
+curl -fsSL .../install.sh | bash -s -- --version v0.4.3
 ```
 
 Switch or inspect the interface language at any time (priority: `--lang` > `NICO_LANG` > `config.toml` > `en`):
@@ -28,6 +28,36 @@ Switch or inspect the interface language at any time (priority: `--lang` > `NICO
 nico config set language ja
 nico --lang zh-TW status
 ```
+
+## If GitHub downloads time out
+
+Use a proxy you trust (here `ghfast.top` is only an example). This works for a
+first installation and is the one-time migration for v0.4.1/v0.4.2 when their
+updater cannot reach GitHub. Run as the original deployment user and keep the
+original HOME/XDG/`NICO_CONFIG` (root for a root-managed service).
+
+```sh
+(
+  set -eu
+  mirror=https://ghfast.top
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    -o "$installer"
+  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  nico --version
+  nico config get update.download_url
+  nico update --check
+)
+```
+
+Run `nico setup` after a fresh install. On an existing installation, the script
+preserves your setup and reuses the installed binary's directory. After the
+migration, run `nico update` as usual, or `nico update --yes` in automation.
+To change only this run: `nico update --mirror https://ghfast.top/`. For separate
+API configuration, removing a saved source, and the SHA-256 trust limitation,
+see [Release sources on restricted networks](README.md#release-sources-on-restricted-networks).
 
 ## After the first run
 

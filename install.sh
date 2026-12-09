@@ -12,9 +12,12 @@
 #
 # Options:
 #   --lang <code>      interface language: en, zh-CN, zh-TW, ja
-#   --version <tag>    install a specific release (for example v0.4.2)
+#   --version <tag>    install a specific release (for example v0.4.3)
 #   --no-setup         install only; do not start the interactive setup
 #   --dir <path>       install into <path> instead of the default directory
+#   --mirror <prefix>  proxy prefix for official GitHub Release assets
+#   --api-url <base> / --download-url <base>   override each release endpoint
+#   --save-release-source   save the explicitly supplied release endpoints
 #   -h, --help         show this help
 #
 # Where it installs, in priority order:
@@ -24,7 +27,7 @@
 #   3. /usr/local/bin for root, ~/.local/bin for everyone else
 #
 # Environment:
-#   NICO_LANG              same as --lang (does not persist with --no-setup)
+#   NICO_LANG              interface language for this invocation
 #   NICO_INSTALL_DIR       same as --dir
 #   NICO_VERSION           same as --version
 #   NICO_NO_SETUP=1        same as --no-setup
@@ -34,8 +37,15 @@
 set -eu
 
 REPO="${NICO_REPO:-kenwaytis/nico-agents}"
-API_BASE="${NICO_RELEASE_API:-https://api.github.com/repos/${REPO}}"
-DOWNLOAD_BASE="${NICO_RELEASE_DOWNLOAD:-https://github.com/${REPO}/releases/download}"
+OFFICIAL_API="https://api.github.com/repos/${REPO}"
+OFFICIAL_DOWNLOAD="https://github.com/${REPO}/releases/download"
+API_BASE="${NICO_RELEASE_API:-}"
+DOWNLOAD_BASE="${NICO_RELEASE_DOWNLOAD:-}"
+ARG_DOWNLOAD=0
+MIRROR=""
+ARG_MIRROR=0
+EMPTY_SOURCE_FLAG=""
+SAVE_SOURCE=0
 INSTALL_DIR="${NICO_INSTALL_DIR:-}"
 # Where root gets its command entry. The variables below exist so the installer
 # can be tested without touching the real system directories.
@@ -140,9 +150,14 @@ i18n_raw() {
         en:installer.err_needs_value) printf '%s' '{flag} needs a value' ;;
         en:installer.err_no_home) printf '%s' 'HOME is not set; use --dir to choose an install directory' ;;
         en:installer.err_not_writable) printf '%s' '{dir} is not writable (use --dir with a directory you own)' ;;
+        en:installer.err_release_tag) printf '%s' 'invalid release tag; use a version such as v0.4.3' ;;
         en:installer.err_removed_broken) printf '%s' 'the installed binary does not run; it was removed' ;;
-        en:installer.err_resolve_version) printf '%s' 'cannot determine the latest release from {api} (network, proxy or rate limit?). Pass --version v0.4.2 to choose one.' ;;
+        en:installer.err_resolve_version) printf '%s' 'cannot determine the latest release from {api} (network, proxy or rate limit?). Pass --version v0.4.3 to choose one.' ;;
         en:installer.err_restored) printf '%s' 'the installed binary does not run; the previous version {prev} was restored' ;;
+        en:installer.err_source_conflict) printf '%s' 'use either --mirror or --download-url, not both' ;;
+        en:installer.err_source_missing) printf '%s' '--save-release-source needs at least one explicit HTTP(S) release source' ;;
+        en:installer.err_source_save) printf '%s' 'Nico was installed, but release sources could not be saved with {path}; use v0.4.3 or later and check the configuration above' ;;
+        en:installer.err_source_url) printf '%s' 'invalid release base URL for {source}; use an absolute HTTP(S) URL without a query or fragment' ;;
         en:installer.err_sums_missing) printf '%s' 'SHA256SUMS does not list {asset}' ;;
         en:installer.err_unexpected_entry) printf '%s' 'the archive contains an unexpected entry: {member}' ;;
         en:installer.err_unexpected_type) printf '%s' 'the archive contains an unexpected entry type: {entry}' ;;
@@ -162,6 +177,10 @@ i18n_raw() {
         en:installer.prev_service_restarted) printf '%s' 'Previous service started again' ;;
         en:installer.reinstalled) printf '%s' 'Reinstalled {new} in {path}' ;;
         en:installer.release) printf '%s' 'Release: {version}' ;;
+        en:installer.release_api) printf '%s' 'Release API: {url}' ;;
+        en:installer.release_download) printf '%s' 'Release download: {url}' ;;
+        en:installer.release_prompt) printf '%s' 'Save these supplied sources for future updates (replacing these settings)? [y/N]' ;;
+        en:installer.release_trust) printf '%s' 'Save only sources you trust. A checksum from the same source does not authenticate the publisher.' ;;
         en:installer.root_hint) printf '%s' 'Use a dedicated non-root account if you want OS-level isolation.' ;;
         en:installer.root_warn) printf '%s' 'Running as root: Nico'"'"'s bash tool executes commands with root privileges.' ;;
         en:installer.run_new_with) printf '%s' 'Run the new one with: {path}' ;;
@@ -180,7 +199,11 @@ Usage: install.sh [options]
 
 Options:
   --lang <code>      interface language: en, zh-CN, zh-TW, ja
-  --version <tag>    install a specific release (for example v0.4.2)
+  --version <tag>    install a specific release (for example v0.4.3)
+  --api-url <base>    release API repository base (before /releases/latest)
+  --download-url <base>  release download base (before /<tag>/<asset>)
+  --mirror <prefix>   prefix the official download base with a trusted proxy URL
+  --save-release-source  save supplied HTTP(S) sources for future updates (v0.4.3+)
   --no-setup         install only; do not start the interactive setup
   --dir <path>       install into <path> instead of the default directory
   -h, --help         show this help
@@ -231,9 +254,14 @@ credentials or memories.
         zh-CN:installer.err_needs_value) printf '%s' '{flag} 需要一个值' ;;
         zh-CN:installer.err_no_home) printf '%s' '未设置 HOME；请使用 --dir 指定安装目录' ;;
         zh-CN:installer.err_not_writable) printf '%s' '{dir} 不可写（请用 --dir 指定你有权限的目录）' ;;
+        zh-CN:installer.err_release_tag) printf '%s' '无效的发布标签；请使用类似 v0.4.3 的版本号' ;;
         zh-CN:installer.err_removed_broken) printf '%s' '新安装的程序无法运行；已将其移除' ;;
-        zh-CN:installer.err_resolve_version) printf '%s' '无法从 {api} 获取最新版本（可能是网络、代理或限流原因）。可传入 --version v0.4.2 指定版本。' ;;
+        zh-CN:installer.err_resolve_version) printf '%s' '无法从 {api} 获取最新版本（可能是网络、代理或限流原因）。可传入 --version v0.4.3 指定版本。' ;;
         zh-CN:installer.err_restored) printf '%s' '新安装的程序无法运行；已自动恢复为上一版本 {prev}' ;;
+        zh-CN:installer.err_source_conflict) printf '%s' '--mirror 与 --download-url 只能选用其一' ;;
+        zh-CN:installer.err_source_missing) printf '%s' '--save-release-source 需要至少一个显式指定的 HTTP(S) 发布源' ;;
+        zh-CN:installer.err_source_save) printf '%s' 'Nico 已安装，但未能通过 {path} 保存发布源；请使用 v0.4.3 或更高版本，并检查上述配置错误' ;;
+        zh-CN:installer.err_source_url) printf '%s' '{source} 的发布源地址无效；请使用不带查询参数或片段的绝对 HTTP(S) 地址' ;;
         zh-CN:installer.err_sums_missing) printf '%s' 'SHA256SUMS 中未列出 {asset}' ;;
         zh-CN:installer.err_unexpected_entry) printf '%s' '压缩包包含未预期的条目：{member}' ;;
         zh-CN:installer.err_unexpected_type) printf '%s' '压缩包包含异常的条目类型：{entry}' ;;
@@ -253,6 +281,10 @@ credentials or memories.
         zh-CN:installer.prev_service_restarted) printf '%s' '已重新启动原来的服务' ;;
         zh-CN:installer.reinstalled) printf '%s' '已在 {path} 重新安装 {new}' ;;
         zh-CN:installer.release) printf '%s' '版本：{version}' ;;
+        zh-CN:installer.release_api) printf '%s' '发布查询 API：{url}' ;;
+        zh-CN:installer.release_download) printf '%s' '发布下载源：{url}' ;;
+        zh-CN:installer.release_prompt) printf '%s' '保存这些发布源供以后更新使用（替换对应配置项）？[y/N]' ;;
+        zh-CN:installer.release_trust) printf '%s' '只保存您信任的发布源；同一来源提供的校验和无法证明发布者身份。' ;;
         zh-CN:installer.root_hint) printf '%s' '如需系统级权限隔离，请改用专用的非 root 账户。' ;;
         zh-CN:installer.root_warn) printf '%s' '当前以 root 运行：Nico 的 bash 工具会以 root 权限执行命令。' ;;
         zh-CN:installer.run_new_with) printf '%s' '请用此路径运行新版本：{path}' ;;
@@ -271,7 +303,11 @@ credentials or memories.
 
 选项：
   --lang <code>      界面语言：en、zh-CN、zh-TW、ja
-  --version <tag>    安装指定版本（例如 v0.4.2）
+  --version <tag>    安装指定版本（例如 v0.4.3）
+  --api-url <base>    发布 API 仓库基址（不含 /releases/latest）
+  --download-url <base>  发布下载基址（不含 /<tag>/<asset>）
+  --mirror <prefix>   在官方下载基址前加上可信代理前缀
+  --save-release-source  保存指定的 HTTP(S) 发布源供后续更新（v0.4.3 起）
   --no-setup         仅安装程序，不启动交互式配置向导
   --dir <path>       安装到指定目录 <path>
   -h, --help         显示本帮助
@@ -321,9 +357,14 @@ credentials or memories.
         zh-TW:installer.err_needs_value) printf '%s' '{flag} 需要一個值' ;;
         zh-TW:installer.err_no_home) printf '%s' '未設定 HOME；請使用 --dir 指定安裝目錄' ;;
         zh-TW:installer.err_not_writable) printf '%s' '{dir} 無法寫入（請用 --dir 指定你有權限的目錄）' ;;
+        zh-TW:installer.err_release_tag) printf '%s' '發布標籤無效；請使用類似 v0.4.3 的版本號' ;;
         zh-TW:installer.err_removed_broken) printf '%s' '新安裝的程式無法執行；已將其移除' ;;
-        zh-TW:installer.err_resolve_version) printf '%s' '無法從 {api} 取得最新版本（可能是網路、代理或限流問題）。可傳入 --version v0.4.2 指定版本。' ;;
+        zh-TW:installer.err_resolve_version) printf '%s' '無法從 {api} 取得最新版本（可能是網路、代理或限流問題）。可傳入 --version v0.4.3 指定版本。' ;;
         zh-TW:installer.err_restored) printf '%s' '新安裝的程式無法執行；已自動復原為上一版本 {prev}' ;;
+        zh-TW:installer.err_source_conflict) printf '%s' '--mirror 與 --download-url 只能擇一使用' ;;
+        zh-TW:installer.err_source_missing) printf '%s' '--save-release-source 需要至少一個明確指定的 HTTP(S) 發布來源' ;;
+        zh-TW:installer.err_source_save) printf '%s' 'Nico 已安裝，但無法透過 {path} 儲存發布來源；請使用 v0.4.3 或更新版本並檢查上述設定錯誤' ;;
+        zh-TW:installer.err_source_url) printf '%s' '{source} 的發布來源網址無效；請使用不含查詢參數或片段的絕對 HTTP(S) 網址' ;;
         zh-TW:installer.err_sums_missing) printf '%s' 'SHA256SUMS 中未列出 {asset}' ;;
         zh-TW:installer.err_unexpected_entry) printf '%s' '壓縮檔包含未預期的項目：{member}' ;;
         zh-TW:installer.err_unexpected_type) printf '%s' '壓縮檔包含異常的項目類型：{entry}' ;;
@@ -343,6 +384,10 @@ credentials or memories.
         zh-TW:installer.prev_service_restarted) printf '%s' '已重新啟動原本的服務' ;;
         zh-TW:installer.reinstalled) printf '%s' '已在 {path} 重新安裝 {new}' ;;
         zh-TW:installer.release) printf '%s' '版本：{version}' ;;
+        zh-TW:installer.release_api) printf '%s' '發布查詢 API：{url}' ;;
+        zh-TW:installer.release_download) printf '%s' '發布下載來源：{url}' ;;
+        zh-TW:installer.release_prompt) printf '%s' '儲存這些發布來源供日後更新使用（取代對應設定）？[y/N]' ;;
+        zh-TW:installer.release_trust) printf '%s' '僅儲存您信任的發布來源；同一來源提供的雜湊值無法證明發布者身分。' ;;
         zh-TW:installer.root_hint) printf '%s' '若需系統層級的權限隔離，請改用專用的非 root 帳戶。' ;;
         zh-TW:installer.root_warn) printf '%s' '目前以 root 執行：Nico 的 bash 工具會以 root 權限執行指令。' ;;
         zh-TW:installer.run_new_with) printf '%s' '請用此路徑執行新版本：{path}' ;;
@@ -361,7 +406,11 @@ credentials or memories.
 
 選項：
   --lang <code>      介面語言：en、zh-CN、zh-TW、ja
-  --version <tag>    安裝指定版本（例如 v0.4.2）
+  --version <tag>    安裝指定版本（例如 v0.4.3）
+  --api-url <base>    發布 API 儲存庫基本網址（不含 /releases/latest）
+  --download-url <base>  發布下載基本網址（不含 /<tag>/<asset>）
+  --mirror <prefix>   在官方下載基本網址前加上可信代理前綴
+  --save-release-source  儲存指定的 HTTP(S) 發布來源供後續更新（v0.4.3 起）
   --no-setup         僅安裝程式，不啟動互動式設定精靈
   --dir <path>       安裝至指定目錄 <path>
   -h, --help         顯示此說明
@@ -411,9 +460,14 @@ credentials or memories.
         ja:installer.err_needs_value) printf '%s' '{flag} には値が必要です' ;;
         ja:installer.err_no_home) printf '%s' 'HOME が設定されていません。--dir でインストール先を指定してください' ;;
         ja:installer.err_not_writable) printf '%s' '{dir} に書き込めません（--dir で書き込み可能なディレクトリを指定してください）' ;;
+        ja:installer.err_release_tag) printf '%s' '無効なリリースタグです。v0.4.3 のようなバージョンを指定してください' ;;
         ja:installer.err_removed_broken) printf '%s' 'インストールしたバイナリが動作しないため削除しました' ;;
-        ja:installer.err_resolve_version) printf '%s' '{api} から最新リリースを取得できません（ネットワーク、プロキシ、またはレート制限）。--version v0.4.2 のように指定してください。' ;;
+        ja:installer.err_resolve_version) printf '%s' '{api} から最新リリースを取得できません（ネットワーク、プロキシ、またはレート制限）。--version v0.4.3 のように指定してください。' ;;
         ja:installer.err_restored) printf '%s' 'インストールしたバイナリが動作しないため、以前のバージョン {prev} に復元しました' ;;
+        ja:installer.err_source_conflict) printf '%s' '--mirror と --download-url は同時に指定できません' ;;
+        ja:installer.err_source_missing) printf '%s' '--save-release-source には少なくとも一つの HTTP(S) 配信元の明示指定が必要です' ;;
+        ja:installer.err_source_save) printf '%s' 'Nico はインストール済みですが、{path} で配信元を保存できませんでした。v0.4.3 以降を使い、上記の設定エラーを確認してください' ;;
+        ja:installer.err_source_url) printf '%s' '{source} のベース URL が無効です。クエリとフラグメントを含まない絶対 HTTP(S) URL を指定してください' ;;
         ja:installer.err_sums_missing) printf '%s' 'SHA256SUMS に {asset} が記載されていません' ;;
         ja:installer.err_unexpected_entry) printf '%s' 'アーカイブに予期しないファイルが含まれています: {member}' ;;
         ja:installer.err_unexpected_type) printf '%s' 'アーカイブに予期しないエントリ種別が含まれています: {entry}' ;;
@@ -433,6 +487,10 @@ credentials or memories.
         ja:installer.prev_service_restarted) printf '%s' '以前のサービスを再び起動しました' ;;
         ja:installer.reinstalled) printf '%s' '{path} に {new} を再インストールしました' ;;
         ja:installer.release) printf '%s' 'リリース: {version}' ;;
+        ja:installer.release_api) printf '%s' 'リリース API: {url}' ;;
+        ja:installer.release_download) printf '%s' 'リリースの配信元: {url}' ;;
+        ja:installer.release_prompt) printf '%s' '指定された配信元を今後の更新用に保存しますか（該当設定を上書き）？ [y/N]' ;;
+        ja:installer.release_trust) printf '%s' '信頼できる配信元だけを保存してください。同じ配信元のチェックサムは発行元を証明しません。' ;;
         ja:installer.root_hint) printf '%s' 'OS レベルの分離が必要な場合は専用の非 root アカウントをご利用ください。' ;;
         ja:installer.root_warn) printf '%s' 'root で実行中: Nico の bash ツールは root 権限でコマンドを実行します。' ;;
         ja:installer.run_new_with) printf '%s' '新しい方を実行するにはこちらを使ってください: {path}' ;;
@@ -451,7 +509,11 @@ credentials or memories.
 
 オプション:
   --lang <code>      表示言語: en、zh-CN、zh-TW、ja
-  --version <tag>    指定したリリースをインストール（例: v0.4.2）
+  --version <tag>    指定したリリースをインストール（例: v0.4.3）
+  --api-url <base>    リポジトリ API のベース URL（/releases/latest は含めない）
+  --download-url <base>  配信元のベース URL（/<tag>/<asset> は含めない）
+  --mirror <prefix>   公式配信 URL に信頼できるプロキシの接頭辞を付ける
+  --save-release-source  指定した HTTP(S) 配信元を今後の更新用に保存（v0.4.3 以降）
   --no-setup         インストールのみ行い、初期設定を開始しない
   --dir <path>       デフォルト以外のディレクトリにインストール
   -h, --help         このヘルプを表示
@@ -577,6 +639,25 @@ while [ $# -gt 0 ]; do
             INSTALL_DIR="${1#*=}"
             shift
             ;;
+        --api-url | --download-url | --mirror | --api-url=* | --download-url=* | --mirror=*)
+            _flag="${1%%=*}"
+            case "$1" in
+                *=*) _value="${1#*=}"; shift ;;
+                *)
+                    if [ "$#" -lt 2 ]; then MISSING_FLAG="$_flag"; break; fi
+                    _value="$2"; shift 2 ;;
+            esac
+            if [ -z "$_value" ]; then EMPTY_SOURCE_FLAG="$_flag"; fi
+            case "$_flag" in
+                --api-url) API_BASE="$_value" ;;
+                --download-url) DOWNLOAD_BASE="$_value"; ARG_DOWNLOAD=1 ;;
+                --mirror) MIRROR="$_value"; ARG_MIRROR=1 ;;
+            esac
+            ;;
+        --save-release-source)
+            SAVE_SOURCE=1
+            shift
+            ;;
         --no-setup)
             DO_SETUP=0
             shift
@@ -647,6 +728,58 @@ fi
 if [ -n "$BAD_OPT" ]; then
     die "$(msg "installer.err_unknown_option" "opt=$BAD_OPT")"
 fi
+
+# Preserve proxy path prefixes (including embedded https://) and remove only
+# trailing slashes. file:/// inputs remain usable for offline, one-shot installs.
+trim_base() {
+    _base="$1"
+    while [ "${_base%/}" != "$_base" ]; do _base="${_base%/}"; done
+    printf '%s' "$_base"
+}
+
+if [ -n "$EMPTY_SOURCE_FLAG" ]; then
+    die "$(msg "installer.err_needs_value" "flag=$EMPTY_SOURCE_FLAG")"
+fi
+if [ "$ARG_MIRROR" = 1 ] && [ "$ARG_DOWNLOAD" = 1 ]; then
+    die "$(msg "installer.err_source_conflict")"
+fi
+if [ "$ARG_MIRROR" = 1 ]; then
+    case "$MIRROR" in
+        http://?* | https://?*) DOWNLOAD_BASE="$(trim_base "$MIRROR")/$OFFICIAL_DOWNLOAD" ;;
+        *) die "$(msg "installer.err_source_url" "source=--mirror")" ;;
+    esac
+fi
+
+validate_base() {
+    _authority="${1#*://}"
+    _authority="${_authority%%/*}"
+    case "$_authority" in *@*) die "$(msg "installer.err_source_url" "source=$2")" ;; esac
+    case "$1" in
+        *[[:space:][:cntrl:]]* | *'?'* | *'#'* | *'\'*) ;;
+        http://?* | https://?*) [ -n "$_authority" ] && return 0 ;;
+        file:///?*) return 0 ;;
+    esac
+    die "$(msg "installer.err_source_url" "source=$2")"
+}
+
+# Save only supplied HTTP(S) overrides, never an inferred or file:// source.
+SAVE_API=""
+SAVE_DOWNLOAD=""
+if [ -n "$API_BASE" ]; then
+    validate_base "$API_BASE" NICO_RELEASE_API/--api-url
+    API_BASE="$(trim_base "$API_BASE")"
+    case "$API_BASE" in http://* | https://*) SAVE_API="$API_BASE" ;; esac
+fi
+if [ -n "$DOWNLOAD_BASE" ]; then
+    validate_base "$DOWNLOAD_BASE" NICO_RELEASE_DOWNLOAD/--download-url
+    DOWNLOAD_BASE="$(trim_base "$DOWNLOAD_BASE")"
+    case "$DOWNLOAD_BASE" in http://* | https://*) SAVE_DOWNLOAD="$DOWNLOAD_BASE" ;; esac
+fi
+if [ "$SAVE_SOURCE" = 1 ] && [ -z "$SAVE_API$SAVE_DOWNLOAD" ]; then
+    die "$(msg "installer.err_source_missing")"
+fi
+API_BASE="${API_BASE:-$OFFICIAL_API}"
+DOWNLOAD_BASE="${DOWNLOAD_BASE:-$OFFICIAL_DOWNLOAD}"
 
 # --- language selection (first interactive step) ---------------------------
 
@@ -877,9 +1010,16 @@ step "$(msg "installer.platform" "os=$OS_NAME" "arch=$ARCH_NAME")"
 
 # --- release ---------------------------------------------------------------
 
-api_get() {
-    # fetch <url>
-    curl -fsSL --max-time 60 -H "user-agent: nico-installer" "$1"
+release_get() {
+    _url="$1"
+    shift
+    case "$_url" in
+        https://*) _redirect_protocols='=https' ;;
+        *) _redirect_protocols='=http,https' ;;
+    esac
+    curl -q -fsSL --globoff --proto '=http,https,file' --proto-redir "$_redirect_protocols" \
+        --max-redirs 10 --connect-timeout 8 --retry 2 --retry-connrefused \
+        --retry-max-time 45 -H 'user-agent: nico-installer' "$@" "$_url"
 }
 
 resolve_version() {
@@ -890,7 +1030,7 @@ resolve_version() {
         esac
         return 0
     fi
-    body="$(api_get "${API_BASE}/releases/latest" 2>/dev/null)" || return 1
+    body="$(release_get "${API_BASE}/releases/latest" --max-time 25)" || return 1
     # Only the tag name is needed; avoid depending on a JSON parser.
     tag="$(printf '%s' "$body" |
         grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' |
@@ -905,6 +1045,11 @@ resolve_version() {
 if ! VERSION="$(resolve_version)"; then
     die "$(msg "installer.err_resolve_version" "api=${API_BASE}")"
 fi
+case "$VERSION" in
+    *[!a-zA-Z0-9.+-]*) die "$(msg "installer.err_release_tag")" ;;
+    v[0-9]*) ;;
+    *) die "$(msg "installer.err_release_tag")" ;;
+esac
 case "$VERSION" in
     *-*)
         warn "$(msg "installer.prerelease_warn" "version=$VERSION")"
@@ -962,12 +1107,12 @@ ASSET="${BINARY_NAME}-agents-${TARGET}.tar.gz"
 ASSET_URL="${DOWNLOAD_BASE}/${VERSION}/${ASSET}"
 SUM_URL="${DOWNLOAD_BASE}/${VERSION}/SHA256SUMS"
 
-if ! curl -fsSL --max-time 300 -o "$TMP_DIR/$ASSET" "$ASSET_URL"; then
+if ! release_get "$ASSET_URL" --max-time 120 -o "$TMP_DIR/$ASSET"; then
     die "$(msg "installer.err_download_asset" "url=$ASSET_URL" "target=$TARGET" "version=$VERSION")"
 fi
 step "$(msg "installer.downloaded" "asset=$(dim "$ASSET")")"
 
-if ! curl -fsSL --max-time 60 -o "$TMP_DIR/SHA256SUMS" "$SUM_URL"; then
+if ! release_get "$SUM_URL" --max-time 25 -o "$TMP_DIR/SHA256SUMS"; then
     die "$(msg "installer.err_download_sums" "url=$SUM_URL")"
 fi
 
@@ -1238,6 +1383,28 @@ persist_explicit_language() {
         fi
     fi
 }
+
+persist_release_source() {
+    [ -n "$SAVE_API$SAVE_DOWNLOAD" ] || return 0
+    if [ "$SAVE_SOURCE" != "1" ]; then
+        has_controlling_tty || return 0
+        [ -z "$SAVE_API" ] || say "  $(msg "installer.release_api" "url=$SAVE_API")"
+        [ -z "$SAVE_DOWNLOAD" ] || say "  $(msg "installer.release_download" "url=$SAVE_DOWNLOAD")"
+        say "  $(msg "installer.release_trust")"
+        printf '  %s ' "$(msg "installer.release_prompt")" >/dev/tty
+        IFS= read -r _save_answer </dev/tty || return 0
+        case "$_save_answer" in y | Y | yes | YES) ;; *) return 0 ;; esac
+    fi
+    set --
+    if [ -n "$SAVE_API" ]; then set -- "$@" update.api_url "$SAVE_API"; fi
+    if [ -n "$SAVE_DOWNLOAD" ]; then set -- "$@" update.download_url "$SAVE_DOWNLOAD"; fi
+    if "$INSTALLED_BIN" --lang "$INSTALL_LANG" config set "$@" </dev/null; then
+        return 0
+    fi
+    die "$(msg "installer.err_source_save" "path=$INSTALLED_BIN")"
+}
+
+persist_release_source
 
 summary() {
     say "  $(msg "installer.summary_installed" "version=$NEW_VERSION")"

@@ -189,15 +189,31 @@ fn bounded_usize(name: &str, value: usize, min: usize, max: usize) -> Result<usi
     Ok(value)
 }
 
+pub(crate) fn read_text(path: &std::path::Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => {
+            Err(error).with_context(|| tr("config.err.read", &[("path", &path.display())]))
+        }
+    }
+}
+
+fn parse_document(path: &std::path::Path, text: &str) -> Result<toml::Value> {
+    text.parse()
+        .with_context(|| tr("config.err.invalid_toml", &[("path", &path.display())]))
+}
+
+pub(crate) fn load_document() -> Result<(PathBuf, toml::Value)> {
+    let path = crate::paths::config_file()?;
+    let data = parse_document(&path, &read_text(&path)?)?;
+    Ok((path, data))
+}
+
 impl Config {
     pub fn load() -> Result<Self> {
-        let path = crate::paths::config_file()?;
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error.into()),
-        };
-        Self::parse(&path, &text)
+        let (path, data) = load_document()?;
+        Self::from_document(&path, &data)
     }
 
     /// Parses configuration text without touching the filesystem.
@@ -209,14 +225,12 @@ impl Config {
     }
 
     fn parse(path: &std::path::Path, text: &str) -> Result<Self> {
-        let data = if text.trim().is_empty() {
-            toml::Value::Table(Default::default())
-        } else {
-            text.parse::<toml::Value>()
-                .with_context(|| tr("config.err.invalid_toml", &[("path", &path.display())]))?
-        };
+        Self::from_document(path, &parse_document(path, text)?)
+    }
+
+    pub(crate) fn from_document(path: &std::path::Path, data: &toml::Value) -> Result<Self> {
         let path = path.to_path_buf();
-        let top = Reader::new(Some(&data));
+        let top = Reader::new(Some(data));
         let language = match data.get("language") {
             None => crate::i18n::Lang::En,
             Some(value) => value
@@ -274,7 +288,7 @@ impl Config {
             .map(|value| crate::paths::expand_tilde(&value))
             .transpose()?
             .unwrap_or_else(|| workspace.join("sessions"));
-        let context = Reader::new(Some(&data)).section("context");
+        let context = top.section("context");
         let context = ContextConfig {
             core_token_budget: match context
                 .integer("NICO_CONTEXT_TOKEN_BUDGET", "core_token_budget")?
@@ -310,7 +324,7 @@ impl Config {
                 None => ContextConfig::default().skills_index_bytes,
             },
         };
-        let dream = Reader::new(Some(&data)).section("dream");
+        let dream = top.section("dream");
         let provider_override = dream.text("NICO_DREAM_PROVIDER", "provider");
         if let Some(value) = &provider_override
             && !matches!(value.as_str(), "deepseek" | "openai")

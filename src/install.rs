@@ -14,6 +14,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -92,43 +93,39 @@ pub fn method(binary: &Path) -> Method {
     Method::Other
 }
 
-/// True when a directory accepts new files from this user.
-pub fn directory_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".nico-probe.{}", std::process::id()));
-    match std::fs::write(&probe, b"probe") {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+/// Writes a new executable on the same filesystem. The guard cleans up on
+/// early return and closes the writable handle before the smoke test can exec.
+pub fn stage(target: &Path, bytes: &[u8]) -> Result<tempfile::TempPath> {
+    stage_from(target, |file| file.write_all(bytes))
 }
 
-/// Writes a new binary next to the target, so the final rename stays on one
-/// filesystem and is therefore atomic.
-pub fn stage(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
+fn stage_from(
+    target: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<tempfile::TempPath> {
     let dir = target
         .parent()
         .with_context(|| t("install.err.no_parent"))?;
-    if !directory_writable(dir) {
-        bail!(
-            "{}",
-            tr("install.err.dir_not_writable", &[("dir", &dir.display())])
-        );
-    }
-    let staged = dir.join(format!(
-        ".{}.new.{}",
-        target
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "nico".to_owned()),
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&staged);
-    std::fs::write(&staged, bytes)
-        .with_context(|| tr("common.err.cannot_write", &[("path", &staged.display())]))?;
-    set_executable(&staged)?;
-    Ok(staged)
+    let mut staged = tempfile::Builder::new()
+        .prefix(".nico-update-")
+        .tempfile_in(dir)
+        .with_context(|| tr("install.err.cannot_stage", &[("dir", &dir.display())]))?;
+    write(staged.as_file_mut())
+        .and_then(|()| staged.as_file().sync_all())
+        .with_context(|| {
+            tr(
+                "common.err.cannot_write",
+                &[("path", &staged.path().display())],
+            )
+        })?;
+    set_executable(staged.path())?;
+    Ok(staged.into_temp_path())
+}
+
+fn stage_copy(target: &Path, from: &Path) -> Result<tempfile::TempPath> {
+    stage_from(target, |file| {
+        std::io::copy(&mut std::fs::File::open(from)?, file).map(|_| ())
+    })
 }
 
 #[cfg(unix)]
@@ -157,7 +154,7 @@ pub fn smoke_test(candidate: &Path, expected_version: &str) -> Result<String> {
         );
     }
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !text.contains(expected_version) {
+    if text.split_whitespace().nth(1) != Some(expected_version) {
         bail!(
             "{}",
             tr(
@@ -173,7 +170,7 @@ pub fn smoke_test(candidate: &Path, expected_version: &str) -> Result<String> {
 ///
 /// Returns the backup path. The rename happens last, so an interrupted swap
 /// leaves either the old or the new binary, never a partial file.
-pub fn swap(target: &Path, staged: &Path) -> Result<PathBuf> {
+pub fn swap(target: &Path, staged: tempfile::TempPath) -> Result<PathBuf> {
     let backup = target.with_file_name(format!(
         "{}.prev",
         target
@@ -181,16 +178,17 @@ pub fn swap(target: &Path, staged: &Path) -> Result<PathBuf> {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "nico".to_owned())
     ));
-    std::fs::copy(target, &backup).with_context(|| {
-        tr(
-            "install.err.cannot_backup",
-            &[("target", &target.display()), ("backup", &backup.display())],
-        )
-    })?;
-    let _ = set_executable(&backup);
-    #[cfg(windows)]
-    std::fs::remove_file(target).ok();
-    std::fs::rename(staged, target).with_context(|| {
+    // Replace the backup atomically as well; never follow an existing .prev
+    // link or write through a hard link to a different file.
+    stage_copy(&backup, target)
+        .and_then(|copy| Ok(copy.persist(&backup)?))
+        .with_context(|| {
+            tr(
+                "install.err.cannot_backup",
+                &[("target", &target.display()), ("backup", &backup.display())],
+            )
+        })?;
+    staged.persist(target).with_context(|| {
         tr(
             "install.err.cannot_replace",
             &[("target", &target.display()), ("backup", &backup.display())],
@@ -201,23 +199,13 @@ pub fn swap(target: &Path, staged: &Path) -> Result<PathBuf> {
 
 /// Puts the previous binary back after a failed start.
 pub fn restore(target: &Path, backup: &Path) -> Result<()> {
-    let staging = target.with_file_name(format!(
-        "{}.rollback",
-        target
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "nico".to_owned())
-    ));
-    std::fs::copy(backup, &staging).with_context(|| {
+    let staged = stage_copy(target, backup).with_context(|| {
         tr(
             "install.err.cannot_copy_back",
             &[("backup", &backup.display())],
         )
     })?;
-    set_executable(&staging)?;
-    #[cfg(windows)]
-    std::fs::remove_file(target).ok();
-    std::fs::rename(&staging, target).with_context(|| {
+    staged.persist(target).with_context(|| {
         tr(
             "install.err.cannot_restore",
             &[("target", &target.display())],
@@ -344,11 +332,12 @@ mod tests {
         std::fs::write(&target, b"old").unwrap();
         set_executable(&target).unwrap();
         let staged = stage(&target, b"new").unwrap();
-        let backup = swap(&target, &staged).unwrap();
+        let staging_path = staged.to_path_buf();
+        let backup = swap(&target, staged).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
         assert!(
-            !staged.exists(),
+            !staging_path.exists(),
             "the staged file must be consumed by the rename"
         );
         restore(&target, &backup).unwrap();
