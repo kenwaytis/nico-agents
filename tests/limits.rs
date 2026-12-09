@@ -92,7 +92,10 @@ async fn a_huge_tool_result_is_capped_before_it_reaches_the_model() {
                     "tool result was {} bytes",
                     result.len()
                 );
-                assert!(result.contains("[read: output limited"), "{result}");
+                assert!(
+                    result.contains("32.0KB limit") || result.contains("Use offset="),
+                    "{result}"
+                );
                 sse_text("先看一部分")
             }
         })
@@ -221,7 +224,7 @@ async fn oversized_tool_arguments_are_refused_before_they_bloat_the_request() {
                 let small = json!({"path": "small-note.md", "content": "短内容"}).to_string();
                 support::sse_tool("c2", "write", &small)
             } else {
-                assert!(last_tool_result(request).contains("created small-note.md"));
+                assert!(last_tool_result(request).contains("Created small-note.md"));
                 sse_text("分成小份写好了")
             }
         })
@@ -256,7 +259,7 @@ async fn a_turn_that_grows_past_the_budget_fails_cleanly() {
             let text = "说".repeat(8_000);
             let payload = format!(
                 "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                json!({"choices":[{"delta":{"content":text,"tool_calls":[{"index":0,"id":"c","function":{"name":"list","arguments":"{}"}}]}}]}),
+                json!({"choices":[{"delta":{"content":text,"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{\"path\":\"MEMORY.md\"}"}}]}}]}),
                 json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})
             );
             support::Response {

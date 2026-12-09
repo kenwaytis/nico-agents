@@ -36,8 +36,10 @@ async fn dreaming_consolidates_experience_and_a_later_session_recalls_it() {
                     1 => {
                         let edit = json!({
                             "path": "MEMORY.md",
-                            "old": "## 知识导航",
-                            "new": "## 知识导航\n\n- memory/coffee.md — 用户的咖啡偏好"
+                            "edits": [{
+                                "oldText": "## 知识导航",
+                                "newText": "## 知识导航\n\n- memory/coffee.md — 用户的咖啡偏好"
+                            }]
                         });
                         sse_tool("d2", "edit", &edit.to_string())
                     }
@@ -135,8 +137,7 @@ async fn dreaming_consolidates_experience_and_a_later_session_recalls_it() {
 
 #[tokio::test]
 async fn remembered_documents_stay_editable_as_knowledge_grows() {
-    // The agent may reorganize its own knowledge: move, edit and delete its files,
-    // while user-owned and historical documents stay untouched.
+    // The agent reorganizes its own knowledge using write, bash (mv/rm), and edit.
     let fixture = Fixture::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let mock = {
@@ -146,20 +147,29 @@ async fn remembered_documents_stay_editable_as_knowledge_grows() {
                 let write = json!({"path": "inbox/note.md", "content": "临时笔记：要整理成 projects/book.md"});
                 sse_tool("c1", "write", &write.to_string())
             }
-            1 => sse_tool("c2", "move", r#"{"from":"inbox/note.md","to":"projects/book.md"}"#),
+            1 => sse_tool(
+                "c2",
+                "bash",
+                r#"{"command":"mkdir -p projects && mv inbox/note.md projects/book.md"}"#,
+            ),
             2 => {
-                assert!(support::last_tool_result(request).contains("moved inbox/note.md -> projects/book.md"));
+                assert!(
+                    support::last_tool_result(request).contains("(no output)"),
+                    "{}",
+                    support::last_tool_result(request)
+                );
                 let edit = json!({
                     "path": "projects/book.md",
-                    "old": "临时笔记：",
-                    "new": "# 写书计划\n\n"
+                    "edits": [{
+                        "oldText": "临时笔记：",
+                        "newText": "# 写书计划\n\n"
+                    }]
                 });
                 sse_tool("c3", "edit", &edit.to_string())
             }
-            3 => sse_tool("c4", "delete", r#"{"path":"inbox"}"#),
             _ => {
                 assert!(
-                    support::last_tool_result(request).contains("never deleted recursively"),
+                    support::last_tool_result(request).contains("Edited projects/book.md"),
                     "{}",
                     support::last_tool_result(request)
                 );
@@ -175,10 +185,7 @@ async fn remembered_documents_stay_editable_as_knowledge_grows() {
     assert_eq!(reply, "整理完成");
     let plan = std::fs::read_to_string(fixture.workspace_file("projects/book.md")).unwrap();
     assert!(plan.starts_with("# 写书计划"), "{plan}");
-    assert!(
-        fixture.workspace_file("inbox").is_dir(),
-        "directories are not removed"
-    );
+    assert!(!fixture.workspace_file("inbox/note.md").exists());
 }
 
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) {

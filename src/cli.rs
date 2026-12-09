@@ -671,13 +671,41 @@ fn settings() -> Result<agent::Settings> {
     Ok(agent::Settings::from_config(&Config::load()?))
 }
 
+#[cfg(unix)]
+async fn interrupt_signal() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn interrupt_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn run_with_interrupt<T, F: std::future::Future<Output = Result<T>>>(future: F) -> Result<T> {
+    tokio::select! {
+        result = future => result,
+        _ = interrupt_signal() => {
+            crate::tools::kill_all_children();
+            crate::tools::cleanup_temp_files();
+            bail!("interrupted");
+        }
+    }
+}
+
 async fn chat(ui: &Ui, session: &str, message: Option<String>) -> Result<i32> {
     crate::session::validate_name(session)?;
     let settings = settings()?;
+    crate::tools::check_execution_policy(settings.allow_write)?;
     agent::prepare(&settings)?;
-    match message {
+    let outcome = match message {
         Some(message) => {
-            let reply = agent::run_turn(&settings, session, &message, true).await?;
+            let reply =
+                run_with_interrupt(agent::run_turn(&settings, session, &message, true)).await?;
             if !reply.is_empty() {
                 println!();
             }
@@ -701,7 +729,7 @@ async fn chat(ui: &Ui, session: &str, message: Option<String>) -> Result<i32> {
                 if matches!(text, "/exit" | "/quit" | "exit" | "quit") {
                     break;
                 }
-                match agent::run_turn(&settings, session, text, true).await {
+                match run_with_interrupt(agent::run_turn(&settings, session, text, true)).await {
                     Ok(reply) => {
                         if !reply.is_empty() {
                             println!();
@@ -722,17 +750,23 @@ async fn chat(ui: &Ui, session: &str, message: Option<String>) -> Result<i32> {
             if text.trim().is_empty() {
                 bail!("no message: pass it as an argument or on stdin");
             }
-            let reply = agent::run_turn(&settings, session, &text, true).await?;
+            let reply =
+                run_with_interrupt(agent::run_turn(&settings, session, &text, true)).await?;
             if !reply.is_empty() {
                 println!();
             }
             Ok(OK)
         }
-    }
+    };
+    crate::tools::cleanup_temp_files();
+    outcome
 }
 
 async fn serve() -> Result<i32> {
     let settings = settings()?;
+    // Fail closed if a legacy v0.3 deployment has `allow_write = false`:
+    // never silently start serving `bash` with OS-account privileges.
+    crate::tools::check_execution_policy(settings.allow_write)?;
     // Creating the skeleton is idempotent and never overwrites a document, so an
     // upgraded deployment with an older workspace keeps working without a manual
     // `workspace init` (v0.2 behaved the same way).
@@ -771,14 +805,21 @@ async fn serve() -> Result<i32> {
 
 async fn dream_command(force: bool) -> Result<i32> {
     let settings = settings()?;
+    crate::tools::check_execution_policy(settings.allow_write)?;
     agent::prepare(&settings)?;
     let ui = Ui::detect();
     if !force {
         crate::art::print(&ui, art::Mood::Thinking, false);
     }
     let activity = crate::runtime::Activity::new();
-    let report =
-        dream::run_once(&settings, &activity, dream::Trigger::Manual { force }, true).await?;
+    let report = run_with_interrupt(dream::run_once(
+        &settings,
+        &activity,
+        dream::Trigger::Manual { force },
+        true,
+    ))
+    .await?;
+    crate::tools::cleanup_temp_files();
     match report.status {
         dream::Status::Completed => {
             println!(

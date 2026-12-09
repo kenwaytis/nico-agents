@@ -94,7 +94,7 @@ pub const SETTINGS: &[Setting] = &[
         section: None,
         key: "allow_write",
         kind: Kind::Boolean,
-        help: "false disables every workspace write by the agent",
+        help: "legacy v0.3 flag; must be true (or unset) in v0.4.0 — false blocks startup",
     },
     Setting {
         name: "deepseek_base",
@@ -479,11 +479,11 @@ pub fn show(ui: &Ui) -> Result<()> {
     ui_line(ui.row("Effort", &config.effort, 12));
     ui_line(ui.row("Timeout", &format!("{} s", config.timeout), 12));
     ui_line(ui.row(
-        "Writes",
+        "Permissions",
         if config.allow_write {
-            "enabled"
+            "OS-account trust boundary (bash/read/write/edit)"
         } else {
-            "disabled"
+            "blocked (legacy allow_write = false; confirm v0.4.0 model)"
         },
         12,
     ));

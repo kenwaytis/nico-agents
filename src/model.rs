@@ -89,13 +89,189 @@ impl Accumulator {
     }
 }
 
-fn input(system: &str, messages: &[Value]) -> Vec<Value> {
-    let mut input = vec![json!({"role":"system","content":system})];
-    for message in messages {
+/// Vision capability classification for a provider/model pair.
+///
+/// Rather than relying purely on brittle model-name heuristics:
+/// - `Supported`: known vision-capable models on protocols that carry images.
+/// - `Unsupported`: known text-only models (fail fast locally in `read` without
+///   wasting an API round-trip).
+/// - `Unknown`: unrecognized or future models. Nico attaches images on the
+///   first request and automatically falls back to text-only degradation if the
+///   provider rejects the multimodal payload (HTTP 400/422).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageSupport {
+    Supported,
+    Unsupported,
+    Unknown,
+}
+
+pub fn image_support(provider: &str, model: &str) -> ImageSupport {
+    let lower = model.trim().to_ascii_lowercase();
+    match provider {
+        "openai" => {
+            if lower.starts_with("gpt-3.5")
+                || lower.starts_with("text-")
+                || lower == "o1-mini"
+                || lower == "o3-mini"
+                || lower.starts_with("o1-mini-")
+                || lower.starts_with("o3-mini-")
+            {
+                ImageSupport::Unsupported
+            } else if lower.starts_with("gpt-4o")
+                || lower.starts_with("gpt-4.1")
+                || lower.starts_with("gpt-5")
+                || lower == "o3"
+                || lower.starts_with("o3-pro")
+                || lower.starts_with("o4-mini")
+                || lower.starts_with("codex-")
+            {
+                ImageSupport::Supported
+            } else {
+                ImageSupport::Unknown
+            }
+        }
+        "deepseek" => {
+            if lower == "deepseek-chat"
+                || lower == "deepseek-reasoner"
+                || lower.starts_with("deepseek-v3")
+                || lower.starts_with("deepseek-r1")
+            {
+                ImageSupport::Unsupported
+            } else {
+                ImageSupport::Unknown
+            }
+        }
+        _ => ImageSupport::Unsupported,
+    }
+}
+
+/// Whether `read` may attach inline images for `provider`/`model`.
+///
+/// Returns `false` only for known text-only models; unknown/future models are
+/// attempted with automatic runtime fallback if the provider rejects images.
+pub fn supports_image_input(provider: &str, model: &str) -> bool {
+    image_support(provider, model) != ImageSupport::Unsupported
+}
+
+/// Extracts live image attachments (`mime_type` + non-empty `data`) from a
+/// tool message's `_images` field. Persisted history strips `data`, so only
+/// active-turn images are returned.
+pub(crate) fn live_images(message: &Value) -> Vec<(&str, &str)> {
+    message
+        .get("_images")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let mime = item["mime_type"].as_str()?;
+                    let data = item["data"].as_str().filter(|s| !s.is_empty())?;
+                    Some((mime, data))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// True when a persisted historical tool message had its base64 images stripped.
+pub(crate) fn has_omitted_history_images(message: &Value) -> bool {
+    message
+        .get("_images")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .any(|item| item["omitted_from_history"].as_bool() == Some(true))
+        })
+}
+
+pub(crate) fn has_any_live_images(messages: &[Value]) -> bool {
+    messages.iter().any(|m| !live_images(m).is_empty())
+}
+
+pub(crate) fn looks_like_image_rejection(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("image")
+        || lower.contains("vision")
+        || lower.contains("multimodal")
+        || lower.contains("input_image")
+        || lower.contains("image_url")
+        || lower.contains("unknown variant")
+        || lower.contains("invalid_type")
+        || lower.contains("expected a string")
+}
+
+fn append_note(base: &str, note: &str) -> String {
+    if base.is_empty() {
+        note.to_owned()
+    } else {
+        format!("{base}\n{note}")
+    }
+}
+
+fn input(system: &str, messages: &[Value], model: &str, allow_images: bool) -> Vec<Value> {
+    let vision = allow_images && supports_image_input("deepseek", model);
+    let mut out = vec![json!({"role":"system","content":system})];
+    let mut index = 0usize;
+    while index < messages.len() {
+        let message = &messages[index];
         let role = message["role"].as_str().unwrap_or("");
-        if role == "tool" && message["_provider"] == "openai" {
+        if role == "tool" {
+            let mut image_blocks: Vec<Value> = Vec::new();
+            while index < messages.len() && messages[index]["role"] == "tool" {
+                let tool_msg = &messages[index];
+                index += 1;
+                if tool_msg["_provider"] == "openai" {
+                    continue;
+                }
+                let images = live_images(tool_msg);
+                let mut item = tool_msg.clone();
+                if !images.is_empty() {
+                    if vision {
+                        for (mime, data) in &images {
+                            image_blocks.push(json!({
+                                "type": "image_url",
+                                "image_url": { "url": format!("data:{mime};base64,{data}") }
+                            }));
+                        }
+                    } else {
+                        let base = item["content"].as_str().unwrap_or("");
+                        let note = if !allow_images {
+                            format!(
+                                "[Image omitted: provider/model `{model}` rejected image input; use `bash` CLI tools to inspect metadata/text instead.]"
+                            )
+                        } else {
+                            format!(
+                                "[Image omitted: model `{model}` does not support image inputs.]"
+                            )
+                        };
+                        item["content"] = json!(append_note(base, &note));
+                    }
+                } else if has_omitted_history_images(tool_msg) {
+                    let base = item["content"].as_str().unwrap_or("");
+                    item["content"] = json!(append_note(
+                        base,
+                        "[Image attachment omitted from earlier turn history; call `read` again if needed.]"
+                    ));
+                }
+                if let Some(map) = item.as_object_mut() {
+                    map.retain(|k, _| !k.starts_with('_'));
+                }
+                out.push(item);
+            }
+            if !image_blocks.is_empty() {
+                let mut content = vec![json!({
+                    "type": "text",
+                    "text": "Attached image(s) from tool result:"
+                })];
+                content.extend(image_blocks);
+                out.push(json!({"role": "user", "content": content}));
+            }
             continue;
         }
+
+        index += 1;
         let mut item = message.clone();
         if role == "assistant" && message["_provider"] == "openai" {
             if item["content"].as_str().is_none_or(|v| v.is_empty()) {
@@ -108,9 +284,9 @@ fn input(system: &str, messages: &[Value]) -> Vec<Value> {
         if let Some(map) = item.as_object_mut() {
             map.retain(|k, _| !k.starts_with('_'));
         }
-        input.push(item);
+        out.push(item);
     }
-    input
+    out
 }
 
 fn transient(status: u16) -> bool {
@@ -135,9 +311,17 @@ pub async fn complete(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout))
         .build()?;
-    let body = json!({"model":model,"messages":input(system, messages),"tools":crate::tools::definitions(),"stream":true});
-    let mut last_error = None;
-    for attempt in 0..2 {
+    let sending_images = supports_image_input("deepseek", model) && has_any_live_images(messages);
+    let mut allow_images = true;
+    let mut degraded_images = false;
+    let mut transient_retried = false;
+    loop {
+        let body = json!({
+            "model": model,
+            "messages": input(system, messages, model, allow_images),
+            "tools": crate::tools::definitions(),
+            "stream": true
+        });
         let response = client
             .post(format!("{base}/chat/completions"))
             .bearer_auth(key)
@@ -148,26 +332,42 @@ pub async fn complete(
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
                 let status = response.status();
-                if attempt == 0 && transient(status.as_u16()) {
+                if allow_images && sending_images && matches!(status.as_u16(), 400 | 422) {
+                    let err_body = response.text().await.unwrap_or_default();
+                    if image_support("deepseek", model) == ImageSupport::Unknown
+                        || looks_like_image_rejection(&err_body)
+                    {
+                        eprintln!(
+                            "Model `{model}` rejected image input (HTTP {status}); retrying with text-only fallback."
+                        );
+                        allow_images = false;
+                        degraded_images = true;
+                        continue;
+                    }
+                    bail!("model HTTP status {status}");
+                }
+                if !transient_retried && transient(status.as_u16()) {
+                    transient_retried = true;
                     tokio::time::sleep(RETRY_DELAY).await;
                     continue;
                 }
                 bail!("model HTTP status {status}");
             }
             Err(error) => {
-                if attempt == 0 {
-                    last_error = Some(error);
+                if !transient_retried {
+                    transient_retried = true;
                     tokio::time::sleep(RETRY_DELAY).await;
                     continue;
                 }
                 return Err(error).context("model request failed");
             }
         };
-        return read_stream(response, show_stream).await;
+        let mut msg = read_stream(response, show_stream).await?;
+        if degraded_images {
+            msg["_vision_rejected"] = json!(true);
+        }
+        return Ok(msg);
     }
-    Err(last_error
-        .map(anyhow::Error::from)
-        .context("model request failed")?)
 }
 
 async fn read_stream(response: reqwest::Response, show_stream: bool) -> Result<Value> {
@@ -223,5 +423,62 @@ mod tests {
         a.event(r#"{"choices":[{"delta":{"content":"x"},"finish_reason":"stop"}]}"#)
             .unwrap();
         assert!(a.finish().is_err());
+    }
+    #[test]
+    fn vision_capability_and_multimodal_tool_degradation() {
+        assert_eq!(
+            image_support("deepseek", "deepseek-chat"),
+            ImageSupport::Unsupported
+        );
+        assert_eq!(
+            image_support("deepseek", "deepseek-reasoner"),
+            ImageSupport::Unsupported
+        );
+        assert_eq!(
+            image_support("deepseek", "deepseek-future-v5"),
+            ImageSupport::Unknown
+        );
+        assert_eq!(image_support("openai", "gpt-5"), ImageSupport::Supported);
+        assert_eq!(
+            image_support("openai", "o3-mini"),
+            ImageSupport::Unsupported
+        );
+        assert_eq!(
+            image_support("openai", "future-codex-model"),
+            ImageSupport::Unknown
+        );
+        assert!(!supports_image_input("deepseek", "deepseek-chat"));
+        assert!(supports_image_input("deepseek", "deepseek-future-v5"));
+        assert!(supports_image_input("openai", "gpt-5"));
+        assert!(!supports_image_input("openai", "o3-mini"));
+
+        let msgs = vec![json!({
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "Read image file [image/png]",
+            "_provider": "deepseek",
+            "_model": "deepseek-chat",
+            "_images": [{"mime_type": "image/png", "data": "AAAA"}]
+        })];
+        // Text-only DeepSeek model degrades gracefully without image_url.
+        let degraded = input("sys", &msgs, "deepseek-chat", true);
+        assert_eq!(degraded.len(), 2);
+        assert!(degraded[1]["content"].as_str().unwrap().contains("omitted"));
+        assert!(!degraded.iter().any(|m| m.to_string().contains("image_url")));
+
+        // Unknown/future model attempts image_url, and degrades cleanly when allow_images=false.
+        let vision = input("sys", &msgs, "deepseek-future-v5", true);
+        assert_eq!(vision.len(), 3);
+        assert_eq!(vision[2]["role"], "user");
+        assert!(vision[2]["content"][1]["image_url"]["url"] == "data:image/png;base64,AAAA");
+
+        let fallback = input("sys", &msgs, "deepseek-future-v5", false);
+        assert_eq!(fallback.len(), 2);
+        assert!(
+            fallback[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("rejected image input")
+        );
     }
 }

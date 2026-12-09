@@ -79,8 +79,12 @@ pub async fn login() -> Result<()> {
             "confirmed" => {
                 let bot_token = value["bot_token"]
                     .as_str()
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.trim().is_empty())
                     .context("missing bot token")?;
+                let owner_id = value["ilink_user_id"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .context("missing owner id in WeChat login response")?;
                 let baseurl = value["baseurl"].as_str().unwrap_or(BASE);
                 let url = reqwest::Url::parse(baseurl)?;
                 if url.scheme() != "https"
@@ -90,7 +94,7 @@ pub async fn login() -> Result<()> {
                 {
                     bail!("invalid iLink base URL");
                 }
-                let stored = json!({"bot_token": bot_token, "baseurl": baseurl, "ilink_bot_id":value["ilink_bot_id"], "ilink_user_id":value["ilink_user_id"]});
+                let stored = json!({"bot_token": bot_token, "baseurl": baseurl, "ilink_bot_id":value["ilink_bot_id"], "ilink_user_id": owner_id});
                 crate::auth::save("ilink.json", &serde_json::to_vec(&stored)?)?;
                 eprintln!("WeChat credentials saved privately.");
                 return Ok(());
@@ -152,6 +156,12 @@ pub struct Endpoint {
 
 impl Endpoint {
     pub fn new(base: &str, token: &str, owner: &str, secret: PathBuf) -> Result<Self> {
+        if token.trim().is_empty() {
+            bail!("missing iLink token; reauthenticate");
+        }
+        if owner.trim().is_empty() {
+            bail!("missing owner id; reauthenticate");
+        }
         Ok(Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(40))
@@ -185,12 +195,15 @@ impl Endpoint {
         Self::new(
             credential["baseurl"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .context("invalid iLink base URL")?,
             credential["bot_token"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .context("invalid iLink token")?,
             credential["ilink_user_id"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .context("missing owner id; reauthenticate")?,
             secret,
         )
@@ -376,6 +389,13 @@ where
             Ok(())
         }
         RecoveryAction::Process => {
+            if state["pending"]["user"].as_str() != Some(ep.owner.as_str()) {
+                eprintln!(
+                    "Quarantining pending WeChat message whose sender does not match the currently bound owner."
+                );
+                quarantine_pending(ep, state)?;
+                return Ok(());
+            }
             let session = state["pending"]["session"]
                 .as_str()
                 .context("missing pending session")?
@@ -400,7 +420,16 @@ where
             }
             deliver(ep, state).await
         }
-        RecoveryAction::Send => deliver(ep, state).await,
+        RecoveryAction::Send => {
+            if state["pending"]["user"].as_str() != Some(ep.owner.as_str()) {
+                eprintln!(
+                    "Quarantining unsent WeChat reply whose recipient does not match the currently bound owner."
+                );
+                quarantine_pending(ep, state)?;
+                return Ok(());
+            }
+            deliver(ep, state).await
+        }
     }
 }
 
@@ -624,6 +653,8 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
     )
     .await;
     dreaming.abort();
+    crate::tools::kill_all_children();
+    crate::tools::cleanup_temp_files();
     recorder.finish();
     result
 }

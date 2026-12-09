@@ -148,6 +148,12 @@ const AWAKE_TURN_TOKENS: usize = 36_000;
 /// Same for Dreaming, whose prompt already carries the selected experience.
 const DREAM_TURN_TOKENS: usize = 44_000;
 const MAX_PARALLEL_CALLS: usize = 8;
+/// Maximum number of images returned by tools within a single turn.
+const MAX_TURN_IMAGES: usize = 4;
+/// Cumulative base64 image payload accepted in one turn (8 MiB).
+const MAX_TURN_IMAGE_BASE64_BYTES: usize = 8 * 1024 * 1024;
+/// Estimated token cost per active inline image for request budget tracking.
+const ESTIMATED_IMAGE_TOKENS: usize = 1_000;
 
 /// Creates directories and the workspace skeleton; safe to call repeatedly.
 ///
@@ -210,6 +216,7 @@ pub async fn run_prompt(
     if prompt.trim().is_empty() || prompt.len() > limit {
         bail!("invalid message: {} bytes, limit {limit}", prompt.len());
     }
+    tools::check_execution_policy(settings.allow_write)?;
     prepare(settings)?;
     let choice = match mode {
         Mode::Awake => settings.awake_model(),
@@ -233,6 +240,8 @@ pub async fn run_prompt(
         &settings.sessions,
         tools::Policy {
             allow_write: settings.allow_write,
+            supports_vision: model::supports_image_input(&choice.provider, &choice.model),
+            model_label: format!("{}/{}", choice.provider, choice.model),
         },
     )?;
     // Core documents were read into the system prompt: treat that as the baseline
@@ -248,6 +257,8 @@ pub async fn run_prompt(
     let mut model_calls = 0u32;
     let mut tool_calls = 0u32;
     let mut tool_output = 0usize;
+    let mut turn_images = 0usize;
+    let mut turn_image_bytes = 0usize;
     let mut trimmed = false;
     loop {
         if model_calls >= limits.model_calls {
@@ -276,7 +287,7 @@ pub async fn run_prompt(
                 messages.len()
             );
         }
-        let response = call_model(
+        let mut response = call_model(
             settings,
             &choice,
             key.as_deref(),
@@ -286,6 +297,20 @@ pub async fn run_prompt(
             limits.cancel.as_ref(),
         )
         .await?;
+        if response
+            .as_object_mut()
+            .and_then(|m| m.remove("_vision_rejected"))
+            .and_then(|v| v.as_bool())
+            == Some(true)
+        {
+            // Provider rejected inline images for this model: disable vision for
+            // remaining tool calls in this turn and strip already-buffered image
+            // payloads so subsequent requests do not re-trigger the 400.
+            docs.disable_vision();
+            for msg in &mut messages[start..] {
+                strip_live_image_data(msg);
+            }
+        }
         let calls = response
             .get("tool_calls")
             .and_then(Value::as_array)
@@ -297,7 +322,8 @@ pub async fn run_prompt(
             if text.is_empty() {
                 bail!("model returned an empty final response");
             }
-            store.append(&messages[start..])?;
+            let persisted = sanitize_for_history(&messages[start..]);
+            store.append(&persisted)?;
             return Ok(TurnReport {
                 reply: text.to_owned(),
                 model_calls,
@@ -307,11 +333,11 @@ pub async fn run_prompt(
         if calls.len() > MAX_PARALLEL_CALLS {
             bail!("too many tool calls in one response");
         }
-        // One write batch at a time: Awake and Dreaming never interleave writes.
+        // One write batch at a time: Awake and Dreaming never interleave file edits.
         let writes = calls.iter().any(|call| {
             matches!(
                 call["function"]["name"].as_str().unwrap_or(""),
-                "write" | "edit" | "move" | "delete"
+                "write" | "edit"
             )
         });
         let _lock = if writes {
@@ -322,6 +348,11 @@ pub async fn run_prompt(
         let assistant = messages.len() - 1;
         let mut turn_args = 0usize;
         for (index, call) in calls.iter().enumerate() {
+            if let Some((activity, mark)) = limits.cancel.as_ref()
+                && activity.mark() != *mark
+            {
+                bail!("run cancelled: the user is active");
+            }
             let id = call["id"].as_str().context("missing tool call id")?;
             let name = call["function"]["name"]
                 .as_str()
@@ -354,7 +385,7 @@ pub async fn run_prompt(
                     &json!({"state":"started", "call_id":id, "name":name, "_refused": args.len()}),
                 )?;
                 let refusal = format!(
-                    "Tool error: `{name}` received {} bytes of arguments; one call may use at most {MAX_TOOL_CALL_ARGS} bytes and one turn {TURN_TOOL_CALL_ARGS}. Split large documents into smaller pieces, or use edit to append.",
+                    "Tool error: `{name}` received {} bytes of arguments; one call may use at most {MAX_TOOL_CALL_ARGS} bytes and one turn {TURN_TOOL_CALL_ARGS}. Split large documents into smaller pieces, or use edit for targeted changes.",
                     args.len()
                 );
                 store.tool_event(
@@ -365,15 +396,70 @@ pub async fn run_prompt(
             }
             turn_args = turn_args.saturating_add(args.len());
             store.tool_event(&json!({"state":"started", "call_id":id, "name":name, "arguments":serde_json::from_str::<Value>(args).unwrap_or(Value::Null)}))?;
-            let result = docs
-                .execute(name, args)
-                .unwrap_or_else(|e| format!("Tool error: {e}"));
-            let result = bound_tool_output(result, tool_output);
-            tool_output += result.len();
-            store.tool_event(
-                &json!({"state":"finished", "call_id":id, "name":name, "result":result}),
-            )?;
-            messages.push(json!({"role":"tool", "tool_call_id":id, "content":result, "_provider":choice.provider, "_model":choice.model}));
+            let output = match docs.execute(name, args, limits.cancel.as_ref()).await {
+                Ok(output) => output,
+                Err(error) => {
+                    if error.to_string().contains("run cancelled") {
+                        return Err(error);
+                    }
+                    tools::ToolOutput::error(format!("Tool error: {error}"))
+                }
+            };
+            let mut text = bound_tool_output(output.text, tool_output);
+            tool_output += text.len();
+
+            let mut kept_images = Vec::new();
+            let mut omitted_images = 0usize;
+            for img in output.images {
+                if turn_images >= MAX_TURN_IMAGES
+                    || turn_image_bytes.saturating_add(img.data.len()) > MAX_TURN_IMAGE_BASE64_BYTES
+                {
+                    omitted_images += 1;
+                    continue;
+                }
+                turn_images += 1;
+                turn_image_bytes = turn_image_bytes.saturating_add(img.data.len());
+                kept_images.push(img);
+            }
+            if omitted_images > 0 {
+                text.push_str(&format!(
+                    "\n[image budget: {omitted_images} image(s) omitted; limit is {MAX_TURN_IMAGES} images per turn]"
+                ));
+            }
+
+            let image_meta: Vec<Value> = kept_images
+                .iter()
+                .map(|img| json!({"mime_type": img.mime_type, "base64_bytes": img.data.len()}))
+                .collect();
+            let mut finish_event = json!({
+                "state": "finished",
+                "call_id": id,
+                "name": name,
+                "result": text,
+            });
+            if output.is_error {
+                finish_event["is_error"] = json!(true);
+            }
+            if !image_meta.is_empty() {
+                finish_event["images"] = json!(image_meta);
+            }
+            store.tool_event(&finish_event)?;
+
+            let mut tool_message = json!({
+                "role": "tool",
+                "tool_call_id": id,
+                "content": text,
+                "_provider": choice.provider,
+                "_model": choice.model,
+            });
+            if !kept_images.is_empty() {
+                let images_json: Vec<Value> = kept_images
+                    .into_iter()
+                    .map(|img| json!({"mime_type": img.mime_type, "data": img.data}))
+                    .collect();
+                tool_message["_images"] = Value::Array(images_json);
+            }
+            messages.push(tool_message);
         }
     }
 }
@@ -400,6 +486,44 @@ fn bound_tool_output(result: String, used: usize) -> String {
     )
 }
 
+/// Strips live base64 `data` from `_images` on one message, preserving
+/// lightweight metadata.
+fn strip_live_image_data(message: &mut Value) {
+    if let Some(images) = message.get("_images").and_then(Value::as_array) {
+        let slim: Vec<Value> = images
+            .iter()
+            .map(|img| {
+                let mime = img["mime_type"].as_str().unwrap_or("image/unknown");
+                let bytes = img["data"]
+                    .as_str()
+                    .map(str::len)
+                    .or_else(|| img["base64_bytes"].as_u64().map(|n| n as usize))
+                    .unwrap_or(0);
+                json!({
+                    "mime_type": mime,
+                    "base64_bytes": bytes,
+                    "omitted_from_history": true,
+                })
+            })
+            .collect();
+        message["_images"] = Value::Array(slim);
+    }
+}
+
+/// Strips large base64 image payloads before persisting a finished turn to
+/// `sessions/<id>.jsonl`, leaving lightweight metadata so history stays compact
+/// and bounded.
+fn sanitize_for_history(messages: &[Value]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|message| {
+            let mut copy = message.clone();
+            strip_live_image_data(&mut copy);
+            copy
+        })
+        .collect()
+}
+
 /// Estimated tokens of one message as the provider will receive it.
 fn message_tokens(message: &Value) -> usize {
     let mut tokens = 0;
@@ -415,6 +539,13 @@ fn message_tokens(message: &Value) -> usize {
                 tokens += workspace::estimate_tokens(arguments);
             }
         }
+    }
+    if let Some(images) = message.get("_images").and_then(Value::as_array) {
+        let live_count = images
+            .iter()
+            .filter(|img| img["data"].as_str().is_some_and(|d| !d.is_empty()))
+            .count();
+        tokens += live_count * ESTIMATED_IMAGE_TOKENS;
     }
     tokens
 }

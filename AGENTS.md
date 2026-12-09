@@ -180,7 +180,7 @@ Never commit credentials, tokens, private conversations, or personal runtime dat
 
 Do not expose secrets through logs, model context, tool results, or error messages.
 
-Tool execution and filesystem access should have explicit boundaries. Do not grant unrestricted access to the host merely for implementation convenience.
+Tool execution and filesystem access follow an explicit OS-account trust boundary: the workspace is the default working directory and memory space, not a filesystem sandbox. General-purpose tools (`bash`, `read`, `write`, `edit`) run with the deploying OS account's privileges; sensitive credential environment variables are stripped from child shells, and credentials remain outside the workspace. Do not implement pseudo-sandboxes or command blocklists.
 
 Actions with significant external consequences should have appropriate authorization and safeguards.
 

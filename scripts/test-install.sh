@@ -144,8 +144,8 @@ install_run() {
 
 TARGET="x86_64-unknown-linux-musl"
 make_uname Linux x86_64
-make_release v0.3.1 "$TARGET" "$BIN"
-make_api v0.3.1
+make_release v0.4.0 "$TARGET" "$BIN"
+make_api v0.4.0
 
 echo "install.sh"
 echo ""
@@ -166,7 +166,7 @@ case "$OUT" in
     *) bad "checksum line missing" ;;
 esac
 case "$OUT" in
-    *"Installed 0.3.1"*) ok "install reported" ;;
+    *"Installed 0.4.0"*) ok "install reported" ;;
     *) bad "install line missing: $OUT" ;;
 esac
 case "$OUT" in
@@ -198,7 +198,7 @@ case "$OUT" in
     *"Upgraded 0.2.0"*) ok "upgrade detected" ;;
     *) bad "upgrade not reported: $OUT" ;;
 esac
-"$WORK/install-b/nico" --version | grep -q "0.3.1" && ok "upgraded binary is the new one" || bad "binary was not replaced"
+"$WORK/install-b/nico" --version | grep -q "0.4.0" && ok "upgraded binary is the new one" || bad "binary was not replaced"
 if [ -x "$WORK/install-b/nico.prev" ]; then
     if "$WORK/install-b/nico.prev" --version | grep -q "0.2.0"; then
         ok "previous binary kept as nico.prev"
@@ -211,10 +211,10 @@ fi
 
 # --- 4. checksum mismatch --------------------------------------------------
 
-mkdir -p "$WORK/bad-release/v0.3.1"
-cp "$WORK/release/v0.3.1/"*.tar.gz "$WORK/bad-release/v0.3.1/"
+mkdir -p "$WORK/bad-release/v0.4.0"
+cp "$WORK/release/v0.4.0/"*.tar.gz "$WORK/bad-release/v0.4.0/"
 printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" \
-    "nico-agents-$TARGET.tar.gz" >"$WORK/bad-release/v0.3.1/SHA256SUMS"
+    "nico-agents-$TARGET.tar.gz" >"$WORK/bad-release/v0.4.0/SHA256SUMS"
 mkdir -p "$WORK/install-c"
 OUT="$(PATH="$WORK/bin:$ORIG_PATH" NICO_RELEASE_API="$(file_url "$WORK/api")" \
     NICO_RELEASE_DOWNLOAD="$(file_url "$WORK/bad-release")" HOME="$WORK/home" NO_COLOR=1 \
@@ -255,6 +255,10 @@ make_uname Linux x86_64
 make_id 0
 OUT="$(install_run "$WORK/install-f" 2>&1)" && STATUS=0 || STATUS=$?
 [ "$STATUS" = "0" ] && ok "root installs by default" || bad "root install failed: $OUT"
+case "$OUT" in
+    *"bash tool executes commands with root privileges"*) ok "root install warns about bash privileges" ;;
+    *) bad "root privilege warning missing: $OUT" ;;
+esac
 OUT="$(install_run "$WORK/install-f" --allow-root 2>&1)" && STATUS=0 || STATUS=$?
 [ "$STATUS" = "0" ] && ok "legacy root flag accepted" || bad "legacy flag failed: $OUT"
 rm -f "$WORK/bin/id"
@@ -269,10 +273,10 @@ chmod 755 "$WORK/evil/stage/nico"
     cd "$WORK/evil/stage"
     tar -czf "$WORK/evil/nico-agents-$TARGET.tar.gz" nico evil.sh
 )
-mkdir -p "$WORK/evil-release/v0.3.1"
-cp "$WORK/evil/nico-agents-$TARGET.tar.gz" "$WORK/evil-release/v0.3.1/"
+mkdir -p "$WORK/evil-release/v0.4.0"
+cp "$WORK/evil/nico-agents-$TARGET.tar.gz" "$WORK/evil-release/v0.4.0/"
 (
-    cd "$WORK/evil-release/v0.3.1"
+    cd "$WORK/evil-release/v0.4.0"
     sha256sum -- *.tar.gz >SHA256SUMS 2>/dev/null ||
         sha256sum ./*.tar.gz | sed 's#\./##' >SHA256SUMS
 )
@@ -283,9 +287,9 @@ OUT="$(PATH="$WORK/bin:$ORIG_PATH" NICO_RELEASE_API="$(file_url "$WORK/api")" \
 
 # --- 9. --version selects a release ---------------------------------------
 
-OUT="$(install_run "$WORK/install-h" --version v0.3.1 2>&1)" && STATUS=0 || STATUS=$?
+OUT="$(install_run "$WORK/install-h" --version v0.4.0 2>&1)" && STATUS=0 || STATUS=$?
 case "$OUT" in
-    *"Release: v0.3.1"*) ok "--version selects the release" ;;
+    *"Release: v0.4.0"*) ok "--version selects the release" ;;
     *) bad "--version ignored: $OUT" ;;
 esac
 OUT="$(install_run "$WORK/install-h" --version 0.2.0 2>&1)" && STATUS=0 || STATUS=$?
@@ -348,10 +352,10 @@ chmod 755 "$WORK/mismatch/stage/nico"
     cd "$WORK/mismatch/stage"
     tar -czf "$WORK/mismatch/asset.tar.gz" nico
 )
-mkdir -p "$WORK/mismatch-release/v0.3.1"
-cp "$WORK/mismatch/asset.tar.gz" "$WORK/mismatch-release/v0.3.1/nico-agents-$TARGET.tar.gz"
+mkdir -p "$WORK/mismatch-release/v0.4.0"
+cp "$WORK/mismatch/asset.tar.gz" "$WORK/mismatch-release/v0.4.0/nico-agents-$TARGET.tar.gz"
 (
-    cd "$WORK/mismatch-release/v0.3.1"
+    cd "$WORK/mismatch-release/v0.4.0"
     sha256sum -- *.tar.gz >SHA256SUMS 2>/dev/null ||
         sha256sum ./*.tar.gz | sed 's#\./##' >SHA256SUMS
 )
@@ -362,7 +366,7 @@ OUT="$(PATH="$WORK/sbin:$WORK/bin:$ORIG_PATH" NICO_RELEASE_API="$(file_url "$WOR
     sh "$ROOT/install.sh" --dir "$WORK/install-k" --no-setup 2>&1)" && STATUS=0 || STATUS=$?
 [ "$STATUS" != "0" ] && ok "a binary reporting the wrong version is refused" || bad "version mismatch accepted"
 case "$OUT" in
-    *"but the release is 0.3.1"*) ok "version mismatch is explained" ;;
+    *"but the release is 0.4.0"*) ok "version mismatch is explained" ;;
     *) bad "unexpected message: $OUT" ;;
 esac
 [ ! -e "$WORK/install-k/nico" ] && ok "nothing installed after the refusal" || bad "binary installed anyway"
@@ -417,7 +421,7 @@ for candidate in python3 python; do
     fi
 done
 if [ -n "$PYTHON" ]; then
-    mkdir -p "$WORK/link" "$WORK/link-release/v0.3.1" "$WORK/install-l"
+    mkdir -p "$WORK/link" "$WORK/link-release/v0.4.0" "$WORK/install-l"
     "$PYTHON" - "$WORK/link/asset.tar.gz" <<'PY'
 import sys, tarfile
 with tarfile.open(sys.argv[1], "w:gz") as tar:
@@ -426,9 +430,9 @@ with tarfile.open(sys.argv[1], "w:gz") as tar:
     info.linkname = "/etc/passwd"
     tar.addfile(info)
 PY
-    cp "$WORK/link/asset.tar.gz" "$WORK/link-release/v0.3.1/nico-agents-$TARGET.tar.gz"
+    cp "$WORK/link/asset.tar.gz" "$WORK/link-release/v0.4.0/nico-agents-$TARGET.tar.gz"
     (
-        cd "$WORK/link-release/v0.3.1"
+        cd "$WORK/link-release/v0.4.0"
         sha256sum -- *.tar.gz >SHA256SUMS 2>/dev/null ||
             sha256sum ./*.tar.gz | sed 's#\./##' >SHA256SUMS
     )

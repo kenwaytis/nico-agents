@@ -10,7 +10,7 @@
 # or workspace documents, and nothing here reads standard input: safe to pipe.
 #
 # Options:
-#   --version <tag>    install a specific release (for example v0.3.1)
+#   --version <tag>    install a specific release (for example v0.4.0)
 #   --no-setup         install only; do not start the interactive setup
 #   --dir <path>       install into <path> instead of ~/.local/bin
 #   -h, --help         show this help
@@ -101,7 +101,7 @@ Nico Agents installer
 Usage: install.sh [options]
 
 Options:
-  --version <tag>    install a specific release (for example v0.3.1)
+  --version <tag>    install a specific release (for example v0.4.0)
   --no-setup         install only; do not start the interactive setup
   --dir <path>       install into <path> instead of ~/.local/bin
   -h, --help         show this help
@@ -166,6 +166,8 @@ SYSTEMCTL_SCOPE="--user"
 LEGACY_UNIT=""
 LEGACY_IS_OURS=0
 if [ "$(id -u)" = 0 ]; then
+    warn "Running as root: Nico's bash tool executes commands with root privileges."
+    say "    $(dim 'Use a dedicated non-root account if you want OS-level isolation.')"
     SYSTEMCTL_SCOPE=""
     LEGACY_UNIT="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user/nico.service"
     if [ -f "$LEGACY_UNIT" ] && grep -q '^# Managed by Nico Agents' "$LEGACY_UNIT"; then
@@ -239,7 +241,7 @@ resolve_version() {
 }
 
 if ! VERSION="$(resolve_version)"; then
-    die "cannot determine the latest release from ${API_BASE} (network, proxy or rate limit?). Pass --version v0.3.1 to choose one."
+    die "cannot determine the latest release from ${API_BASE} (network, proxy or rate limit?). Pass --version v0.4.0 to choose one."
 fi
 case "$VERSION" in
     *-*)

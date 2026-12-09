@@ -309,40 +309,67 @@ impl Client {
         messages: &[Value],
         show: bool,
     ) -> Result<Value> {
-        let input = convert(messages, model)?;
         let tools: Vec<Value> = crate::tools::definitions()
             .as_array()
             .context("invalid tools")?
             .iter()
             .map(|v| json!({"type":"function", "name":v["function"]["name"], "description":v["function"]["description"], "parameters":v["function"]["parameters"], "strict":false}))
             .collect();
-        let body = json!({"model":model,"instructions":system,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":{"effort":effort,"summary":"auto"}});
+        let sending_images = crate::model::supports_image_input("openai", model)
+            && crate::model::has_any_live_images(messages);
+        let mut allow_images = true;
+        let mut degraded_images = false;
         let mut access = self.ensure_access(None).await?;
-        let mut response = self.request(&access, &body).await?;
-        if response.status().as_u16() == 401 {
-            // Auth failure after the access token was issued: one refresh and one retry.
-            access = self.ensure_access(Some(&access.token)).await?;
-            response = self.request(&access, &body).await?;
+        loop {
+            let input = convert(messages, model, allow_images)?;
+            let body = json!({"model":model,"instructions":system,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":{"effort":effort,"summary":"auto"}});
+            let mut response = self.request(&access, &body).await?;
             if response.status().as_u16() == 401 {
-                bail!("OpenAI authentication failed after refresh; run nico-agents auth openai");
+                // Auth failure after the access token was issued: one refresh and one retry.
+                access = self.ensure_access(Some(&access.token)).await?;
+                response = self.request(&access, &body).await?;
+                if response.status().as_u16() == 401 {
+                    bail!(
+                        "OpenAI authentication failed after refresh; run nico-agents auth openai"
+                    );
+                }
             }
+            if !response.status().is_success() {
+                let status = response.status();
+                let raw_err = response.text().await.unwrap_or_default();
+                if allow_images
+                    && sending_images
+                    && matches!(status.as_u16(), 400 | 422)
+                    && (crate::model::image_support("openai", model)
+                        == crate::model::ImageSupport::Unknown
+                        || crate::model::looks_like_image_rejection(&raw_err))
+                {
+                    eprintln!(
+                        "Model `{model}` rejected image input (HTTP {status}); retrying with text-only fallback."
+                    );
+                    allow_images = false;
+                    degraded_images = true;
+                    continue;
+                }
+                let error: Value = serde_json::from_str(&raw_err).unwrap_or(Value::Null);
+                let code = error["error"]["code"]
+                    .as_str()
+                    .filter(|s| {
+                        s.len() < 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    })
+                    .unwrap_or("unknown");
+                bail!("Codex HTTP status {status}, code {code}");
+            }
+            let mut msg = read_stream(response, show, model).await?;
+            if degraded_images {
+                msg["_vision_rejected"] = json!(true);
+            }
+            return Ok(msg);
         }
-        if !response.status().is_success() {
-            let status = response.status();
-            let error: Value = response.json().await.unwrap_or(Value::Null);
-            let code = error["error"]["code"]
-                .as_str()
-                .filter(|s| {
-                    s.len() < 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                })
-                .unwrap_or("unknown");
-            bail!("Codex HTTP status {status}, code {code}");
-        }
-        read_stream(response, show, model).await
     }
 }
 
-fn convert(messages: &[Value], model: &str) -> Result<Vec<Value>> {
+fn convert(messages: &[Value], model: &str, allow_images: bool) -> Result<Vec<Value>> {
     let mut input = Vec::new();
     for msg in messages {
         match msg["role"].as_str().unwrap_or("") {
@@ -359,9 +386,54 @@ fn convert(messages: &[Value], model: &str) -> Result<Vec<Value>> {
                     input.push(json!({"role":"assistant", "content":text}));
                 }
             }
-            "tool" if msg["_provider"] == "openai" && msg["_model"] == model => input.push(
-                json!({"type":"function_call_output","call_id":msg["tool_call_id"],"output":msg["content"]}),
-            ),
+            "tool" if msg["_provider"] == "openai" && msg["_model"] == model => {
+                let images = crate::model::live_images(msg);
+                let text = msg["content"].as_str().unwrap_or("");
+                let output = if !images.is_empty()
+                    && allow_images
+                    && crate::model::supports_image_input("openai", model)
+                {
+                    let mut parts = Vec::with_capacity(images.len() + 1);
+                    if !text.trim().is_empty() {
+                        parts.push(json!({"type": "input_text", "text": text}));
+                    }
+                    for (mime, data) in images {
+                        parts.push(json!({
+                            "type": "input_image",
+                            "detail": "auto",
+                            "image_url": format!("data:{mime};base64,{data}")
+                        }));
+                    }
+                    Value::Array(parts)
+                } else if !images.is_empty() {
+                    let note = if !allow_images {
+                        format!(
+                            "[Image omitted: provider/model `{model}` rejected image input; use `bash` CLI tools to inspect metadata/text instead.]"
+                        )
+                    } else {
+                        format!("[Image omitted: model `{model}` does not support image inputs.]")
+                    };
+                    json!(if text.is_empty() {
+                        note
+                    } else {
+                        format!("{text}\n{note}")
+                    })
+                } else if crate::model::has_omitted_history_images(msg) {
+                    let note = "[Image attachment omitted from earlier turn history; call `read` again if needed.]";
+                    json!(if text.is_empty() {
+                        note.to_owned()
+                    } else {
+                        format!("{text}\n{note}")
+                    })
+                } else {
+                    msg["content"].clone()
+                };
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": msg["tool_call_id"],
+                    "output": output
+                }));
+            }
             "tool" => {}
             _ => bail!("unknown session message"),
         }
@@ -461,15 +533,50 @@ mod tests {
             json!({"role":"assistant","content":"hello","_provider":"openai","_model":"one","_openai_items":[{"type":"reasoning","encrypted_content":"secret"}]}),
             json!({"role":"tool","content":"result","tool_call_id":"c","_provider":"openai","_model":"one"}),
         ];
-        let same = convert(&history, "one").unwrap();
+        let same = convert(&history, "one", true).unwrap();
         assert_eq!(same[0]["type"], "reasoning");
         assert_eq!(same[1]["type"], "function_call_output");
-        let different = convert(&history, "two").unwrap();
+        let different = convert(&history, "two", true).unwrap();
         assert_eq!(different.len(), 1);
         assert_eq!(different[0]["content"], "hello");
     }
     #[test]
     fn malformed_claims_are_rejected() {
         assert!(claims("invalid").is_err());
+    }
+    #[test]
+    fn multimodal_tool_output_uses_input_image_or_degrades() {
+        let history = vec![json!({
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "Read image file [image/png]",
+            "_provider": "openai",
+            "_model": "gpt-5",
+            "_images": [{"mime_type": "image/png", "data": "AAAA"}]
+        })];
+        let vision = convert(&history, "gpt-5", true).unwrap();
+        let parts = vision[0]["output"].as_array().unwrap();
+        assert_eq!(parts[0]["type"], "input_text");
+        assert_eq!(parts[1]["type"], "input_image");
+        assert_eq!(parts[1]["image_url"], "data:image/png;base64,AAAA");
+
+        let history_text_only = vec![json!({
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "Read image file [image/png]",
+            "_provider": "openai",
+            "_model": "o3-mini",
+            "_images": [{"mime_type": "image/png", "data": "AAAA"}]
+        })];
+        let degraded = convert(&history_text_only, "o3-mini", true).unwrap();
+        assert!(degraded[0]["output"].as_str().unwrap().contains("omitted"));
+
+        let rejected = convert(&history, "gpt-5", false).unwrap();
+        assert!(
+            rejected[0]["output"]
+                .as_str()
+                .unwrap()
+                .contains("rejected image input")
+        );
     }
 }

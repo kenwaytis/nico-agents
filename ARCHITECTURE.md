@@ -19,11 +19,10 @@ lasting consequences; [AGENTS.md](AGENTS.md) records the project's philosophy an
       system prompt │      tools│      session
                     │           │           │
         ┌───────────▼──┐  ┌─────▼──────┐  ┌─▼──────────────┐
-        │  workspace   │  │ docs tools │  │ session store  │
-        │  documents   │◀─│ 7 prims    │─▶│ JSONL, read-   │
-        │  skills      │  │ + policy   │  │ only as        │
-        └──────────────┘  └────────────┘  │ sessions/      │
-                                          └┬───────────────┘
+        │  workspace   │  │ 4 tools    │  │ session store  │
+        │  documents   │◀─│ bash, read │─▶│ JSONL append-  │
+        │  skills      │  │ write,edit │  │ only history   │
+        └──────────────┘  └────────────┘  └┬───────────────┘
                 ┌──────────────────────────▼───────────────┐
                 │ Dreaming: checkpoint, digest, scheduler  │
                 └──────────────────────────────────────────┘
@@ -51,7 +50,7 @@ Modules:
 | `src/config.rs` | Configuration file plus environment overrides, validated ranges |
 | `src/agent.rs` | One agent loop for both modes: context, model call, tool batch, budgets, cancellation |
 | `src/workspace.rs` | Workspace initialization, default documents, context assembly, skills index |
-| `src/tools.rs` | The seven document primitives, path resolution, policy, stale-write detection, limits |
+| `src/tools/` | Four general-purpose tools (`bash`, `read`, `write`, `edit`), truncation, image processing, env auditing, process-group cleanup |
 | `src/session.rs` | Append-only JSONL conversation store, incremental reads, transcript view |
 | `src/dream.rs` | Dreaming checkpoint, experience selection, run lifecycle, scheduler, run lock |
 | `src/runtime.rs` | Activity/cancellation signal, workspace write lock, time helpers |
@@ -80,33 +79,57 @@ three of them are user-owned.
 They would make the runtime the author of the structure, which contradicts
 "structure emerges over time" and "everything is doc".
 
-### D2 — Seven generic primitives instead of business tools
+### D2 — Four general-purpose tools (`bash`, `read`, `write`, `edit`) (revised in v0.4.0)
 
-**Requirement:** memory, knowledge, projects and tasks should be expressed by the
-model through documents, not through runtime APIs.
+**Requirement:** as model capabilities improve, the harness should get simpler
+rather than accumulate specialized business or filesystem wrapper tools.
+Everything is Doc remains Nico's data and memory philosophy, expressed through
+the workspace and system prompt rather than tool-API constraints.
 
-**Decision:** `list`, `read`, `write`, `edit`, `search`, `move`, `delete`. There is
-no `memory_save`, `task_update` or `project_create`.
+**Decision:** expose strictly four native tools modelled after Pi (`pi-mono`):
+`bash` (fresh non-interactive shell, workspace cwd, process-group cleanup,
+timeout/cancellation, tail truncation + private temp-file spill), `read`
+(streaming UTF-8 text pagination + native image reading/resizing), `write`
+(atomic `O_CREAT | O_EXCL` create-only — intentionally refusing overwrite unlike
+Pi), and `edit` (exact, unique, non-overlapping multi-replacement with BOM/CRLF
+preservation, concurrency checks, permission preservation, and windowed diff —
+intentionally without Pi's fuzzy matching). The v0.2/v0.3 tools (`list`,
+`search`, `move`, `delete`) were removed with no aliases; OS tools (`ls`, `find`,
+`rg`, `grep`, `mv`, `rm`) replace them via `bash`.
 
-**Trade-off:** some operations need two steps (`read` then `edit`), and the model
-must decide when to record something. Explicit guidance lives in the default
-`AGENTS.md`, which the user can edit.
+**Trade-off:** existing sessions referencing legacy tool names still load and
+replay cleanly, but models only ever receive the four new tools.
 
-### D3 — Policy in the runtime, presentation in the documents
+### D3 — OS account as the trust boundary, semantic guardrails for core docs (revised in v0.4.0)
 
-**Requirement:** the agent must not be able to rewrite its own behavior rules or
-its history, and this must not depend on prompt compliance.
+**Requirement:** introducing `bash` turns Nico into a general-purpose computer
+agent; tool-layer path confinement (`cap-std`) is no longer a complete security
+boundary because `bash` can reach anything the OS account can.
 
-**Decision:** the tool layer refuses writes to `AGENTS.md`, `SOUL.md`, `DREAM.md`
-(and any move onto them), refuses every write under `sessions/`, and rejects
-symlinked path components for all mutations. `allow_write = false` closes all
-writes. Reads are confined with capability-based directory handles (`cap-std`), so
-`..`, absolute paths and escaping symlinks fail inside the filesystem layer.
+**Decision:** drop `cap-std` pseudo-sandboxing and adopt an explicit, honest
+trust model: the workspace is the default working directory and memory space,
+not a sandbox, and the deploying OS account provides the real isolation
+boundary. `bash` strips known API keys and Nico/iLink secret environment
+variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `OPENAI_ACCESS_TOKEN`,
+`OPENAI_REFRESH_TOKEN`, `NICO_*TOKEN*`, `ILINK_*TOKEN*`, etc.) from child
+environments. `write` and `edit` retain lightweight semantic guardrails refusing
+direct mutation of `<workspace>/{AGENTS,SOUL,DREAM}.md` and `<sessions>/`, and
+system prompts instruct Nico on boundaries and prompt-injection defense. Legacy
+deployments with `allow_write = false` fail closed at startup rather than
+silently enabling `bash`, requiring explicit operator confirmation of the v0.4.0
+OS-account permission model. Running as `root` emits clear warnings during
+install, setup, and `doctor` because `bash` runs with root privileges.
 
-**Rejected:** tool-set differences per mode. Both modes get the same primitives;
-the protection table is identical, so there is one place to reason about
-permissions. External actions would need genuinely different tools, and those are
-out of scope for this phase.
+**Rejected:** command blocklists/allowlists, shell AST inspection, pseudo-chroot
+wrappers, or per-mode tool-set divergence. Both Awake and Dreaming receive the
+same four tools. While a shell is running, timeout, Dreaming cancellation, and
+runtime shutdown send `SIGKILL` to its Unix process group (`kill(-pgid, SIGKILL)`).
+On normal shell exit, Nico immediately disarms the guard after reaping the shell
+(avoiding PID/PGID reuse races) and closes inherited pipe read ends after the
+idle grace window or timeout; background processes intentionally spawned with
+`&` that outlive a normally-exited shell, as well as descendants detached via
+`setsid()`/`setpgid()`, are not forcefully killed by Nico (under systemd,
+stopping the service unit cleans up the cgroup).
 
 ### D4 — Context: core documents in, everything else on demand
 
@@ -127,8 +150,10 @@ window, however long the session or however large a document:
 | --- | --- | --- |
 | earlier messages per request | ~12k tokens, whole turns dropped | long sessions stay usable |
 | current turn per request | ~36k tokens (Awake), ~44k (Dreaming), else the turn fails before the next call | tool calls and results must stay paired, so this one cannot be trimmed |
-| one `read` result | 32 KiB | a single document cannot flood a request |
-| tool output per turn | 48 KiB | a sequence of calls cannot either |
+| one `read` / `bash` result | 2000 lines or 32 KiB | a single file or command cannot flood a request; `read` streams fixed-size chunks with bounded scan/memory; `bash` spills full output to a private `0600` temp file (10 MiB cap, bounded ring + stale cleanup) |
+| image decoding in `read` | 20 MiB raw, 16384 px edge, 32 MP, 128 MiB decode alloc; resized to ≤2000×2000 / 2 MiB base64 | prevents decompression bombs from OOM-killing a small VPS |
+| tool output per turn | 48 KiB text; at most 4 images / 8 MiB base64 | a sequence of calls or images cannot exhaust context or VPS RAM |
+| persisted image history | base64 stripped before writing `<session>.jsonl` | keeps session logs compact; models can re-`read` an image if needed later |
 | tool-call arguments | 48 KiB per call, 64 KiB per turn | model-emitted bodies enter the *next* request, so they are bounded too |
 
 The Dreaming ceiling is higher because its user message is the runtime-composed
@@ -211,23 +236,22 @@ scheduler additionally requires an idle window and no foreground work.
 Atomic writes only protect the file; they do not protect the *content*. An Awake
 turn, a Dreaming run and a separate `chat` process can each hold a view of the same
 document and write back a version that silently loses the other's change. The
-document store therefore records the digest of every document this run saw — read
-through a tool *or* injected into the system prompt — and refuses `write`, `edit`
-and `delete` when the file no longer matches: the model gets "changed since you
-read it; read it again" and has to merge explicitly.
+tool store therefore records the SHA-256 digest of every file this run saw — read
+through `read`, created/updated through `write`/`edit`, *or* injected into the
+system prompt — and refuses `edit` when the file no longer matches: the model gets
+"changed since you read it; read it again" and has to merge explicitly. `edit`
+also re-checks the file's revision metadata immediately before atomic rename.
 
 What is and is not covered:
 
-- Covered: any document the run read (including the core documents loaded into the
-  context) that is modified afterwards, by the user, by another process, or by the
-  other mode.
-- Covered: write-write races, because the comparison happens while the workspace
-  lock is held, so a competing mutation either finished before (and fails the
-  comparison) or waits until after.
-- Not covered, by design: a deliberate `write` to a document this run never saw
-  (replacement without reading — the model is told to read first), documents larger
-  than the 256 KiB read window, and hard links or bind mounts inside the workspace,
-  which require host access and are outside the threat model.
+- Covered: any file the run read (up to 2 MiB, including core documents loaded
+  into the context) that is modified afterwards by the user, another process, or
+  the other mode before `edit`.
+- Covered: `write`/`edit` races, because the workspace lock serializes `write`/`edit`
+  tool batches, and `write` uses atomic `O_CREAT | O_EXCL` so it never overwrites
+  an existing file.
+- Not covered, by design: arbitrary shell mutations executed through `bash`, files
+  larger than the 2 MiB digest window, or hard links / bind mounts.
 
 **Rejected:** a background thread with a second model client, priority queues, a
 job system. All of it would be more machinery for one cooperative writer.
@@ -243,20 +267,21 @@ serving, because writes are locked per batch and the model call is independent o
 the receive loop. Adding a cross-process cancel channel was rejected: it would be a
 new control plane for a case where interaction latency is already unaffected.
 
-### D8 — Sessions stay append-only, and the workspace sees them read-only
+### D8 — Sessions stay append-only, and `write`/`edit` refuse direct mutation (revised in v0.4.0)
 
-**Requirement:** raw history must stay traceable and unmodifiable by the agent,
-while being reachable during recall.
+**Requirement:** raw history must stay traceable and protected from accidental
+agent edits, while being reachable during recall.
 
 **Decision:** the session store keeps its v0.1.0 format (one JSON array per line,
 one line per turn) and lives at `<workspace>/sessions` by default, so the workspace
-is a complete archive of personality, memory, knowledge and raw experience. The
-document tools mount it read-only at `sessions/`, rendering provider-internal fields
-away and keeping timestamps; the physical directory is shadowed by the mount, so
-the agent still cannot write it. A configuration value can place history elsewhere
-(for example the v0.1.0 `<home>/sessions` layout). Dreaming transcripts live in
-`<state>/dreams/`, outside the workspace and outside the user's history, because
-they are runtime records rather than experience.
+is a complete archive of personality, memory, knowledge and raw experience. In
+v0.4.0 there is no virtual read-only mount shadowing `sessions/`: `read` and
+`bash` inspect raw session records on demand, while `write` and `edit` refuse
+any path inside `<sessions>/` as a lightweight semantic guardrail (not a sandbox
+against `bash`). A configuration value (`sessions` / `NICO_SESSIONS`) can place
+history elsewhere (for example the v0.1.0 `<home>/sessions` layout). Dreaming
+transcripts live in `<state>/dreams/`, outside the workspace and outside the
+user's history, because they are runtime records rather than experience.
 
 **Rejected:** keeping history outside the workspace by default (a backup then needs
 two directories and mixed ownership gets harder to reason about), letting the agent
@@ -394,15 +419,15 @@ second copy of the binary under the old name.
 
 ```text
 <workspace>/
-├── AGENTS.md       # from template, user-owned, read-only to the agent
-├── SOUL.md         # from template, user-owned, read-only to the agent
+├── AGENTS.md       # from template, user-owned (write/edit guardrail)
+├── SOUL.md         # from template, user-owned (write/edit guardrail)
 ├── USER.md         # from template, agent-maintained afterwards
 ├── MEMORY.md       # from template, agent-maintained afterwards
-├── DREAM.md        # from template, user-owned, read-only to the agent
+├── DREAM.md        # from template, user-owned (write/edit guardrail)
 └── skills/         # empty until the agent writes a skill
 ```
 
-Conversation history sits inside the workspace by default (the mount shadows it):
+Conversation history sits inside the workspace by default (`write`/`edit` refuse direct mutation):
 
 ```text
 <workspace>/sessions/

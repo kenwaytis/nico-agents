@@ -212,10 +212,23 @@ pub fn render_turn(turn: &[Value], max_text: usize) -> Vec<String> {
                 let id = message["tool_call_id"].as_str().unwrap_or("");
                 let call = calls.get(id).cloned().unwrap_or_else(|| "tool".to_owned());
                 let result = message["content"].as_str().unwrap_or("");
-                lines.push(format!(
-                    "{at}tool {call} -> {}",
-                    truncate_chars(&collapse(result), max_text.min(300))
-                ));
+                let mut rendered = truncate_chars(&collapse(result), max_text.min(300));
+                if let Some(images) = message.get("_images").and_then(Value::as_array)
+                    && !images.is_empty()
+                    && !rendered.contains("image/")
+                {
+                    let mimes: Vec<&str> = images
+                        .iter()
+                        .filter_map(|i| i["mime_type"].as_str())
+                        .collect();
+                    if !mimes.is_empty() {
+                        if !rendered.is_empty() {
+                            rendered.push(' ');
+                        }
+                        rendered.push_str(&format!("[images: {}]", mimes.join(", ")));
+                    }
+                }
+                lines.push(format!("{at}tool {call} -> {rendered}"));
             }
             _ => {}
         }

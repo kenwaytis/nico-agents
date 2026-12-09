@@ -14,11 +14,13 @@ The installer downloads the release for your platform, verifies its SHA-256,
 installs `~/.local/bin/nico` and then runs the interactive setup. No sudo, no
 Rust toolchain, no Docker. Root and ordinary users run the same command; configuration and memory follow that user's HOME/XDG directories.
 
+> **Security note (v0.4.0):** Nico includes a general-purpose `bash` tool that runs with the OS permissions of the deploying user. Running as `root` means Nico can execute commands with `root` privileges; use a dedicated non-root account if you want OS-level isolation.
+
 Install without the setup step, or a specific release:
 
 ```sh
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.3.1
+curl -fsSL .../install.sh | bash -s -- --version v0.4.0
 ```
 
 ## After the first run
@@ -46,7 +48,7 @@ text editor, without Nico running.
 
 ## Documentation
 
-The full manual — configuration, document tools, Dreaming, security, backup and
+The full manual — configuration, general-purpose tools (`bash`, `read`, `write`, `edit`), Dreaming, security, backup and
 troubleshooting — is the repository README:
 
 https://github.com/kenwaytis/nico-agents#readme

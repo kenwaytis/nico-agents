@@ -414,7 +414,7 @@ async fn concurrent_runs_are_rejected() {
 }
 
 #[tokio::test]
-async fn dreaming_only_gets_document_tools() {
+async fn dreaming_gets_strictly_the_four_general_purpose_tools() {
     let fixture = Fixture::new();
     let seen = Arc::new(std::sync::Mutex::new(None));
     let mock = {
@@ -438,10 +438,7 @@ async fn dreaming_only_gets_document_tools() {
     .unwrap();
     assert_eq!(report.status, Status::Completed);
     let names = seen.lock().unwrap().clone().unwrap();
-    assert_eq!(
-        names,
-        vec!["list", "read", "write", "edit", "search", "move", "delete"]
-    );
+    assert_eq!(names, vec!["bash", "read", "write", "edit"]);
     assert!(
         !names
             .iter()

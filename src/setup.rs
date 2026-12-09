@@ -97,7 +97,30 @@ pub async fn run(ui: Ui, options: Options) -> Result<i32> {
     welcome(&terminal, &ui);
 
     if !terminal.is_interactive() {
-        return non_interactive(&ui);
+        return non_interactive(&ui, &config);
+    }
+
+    if !config.allow_write {
+        terminal.blank();
+        terminal.say(format!(
+            "  {}",
+            ui.warn(
+                "This configuration has legacy `allow_write = false` from v0.3.x. \
+                 In v0.4.0, Nico introduces a general-purpose `bash` tool that runs with \
+                 the deploying OS account's privileges, so `allow_write = false` can no \
+                 longer enforce read-only operation."
+            )
+        ));
+        if !terminal.confirm(
+            "Adopt the v0.4.0 OS-account permission model and enable tools?",
+            false,
+        )? {
+            bail!(
+                "setup cancelled: legacy `allow_write = false` was kept. \
+                 Stay on v0.3.1 if you require a read-only document agent."
+            );
+        }
+        configure::set("allow_write", "true")?;
     }
 
     let plan = initial_plan(&config, &options)?;
@@ -148,6 +171,16 @@ fn welcome(terminal: &Terminal, ui: &Ui) {
         "  {}",
         ui.dim("Ctrl-C at any point keeps what is already configured.")
     ));
+    if service::is_root() {
+        terminal.say("");
+        terminal.say(format!(
+            "  {}",
+            ui.warn(
+                "Running as root: Nico's bash tool executes commands with root privileges. \
+                 Use a dedicated non-root account if you want OS-level isolation."
+            )
+        ));
+    }
 }
 
 fn initial_plan(config: &crate::config::Config, options: &Options) -> Result<Plan> {
@@ -213,7 +246,7 @@ pub fn default_model(provider: &str) -> String {
 ///
 /// It never prompts and never waits: that is the whole point on a server, in a
 /// cron job or under `curl | bash`.
-fn non_interactive(ui: &Ui) -> Result<i32> {
+fn non_interactive(ui: &Ui, config: &crate::config::Config) -> Result<i32> {
     let snapshot = status::collect()?;
     crate::ux::line("");
     crate::ux::line(format!("  {}", ui.title("Nico setup")));
@@ -223,6 +256,13 @@ fn non_interactive(ui: &Ui) -> Result<i32> {
         ui.dim("stdin/stdout is not a terminal, so nothing can be asked.")
     ));
     crate::ux::line("");
+    if !config.allow_write {
+        crate::ux::line(ui.row(
+            "Permissions",
+            &ui.fail("blocked (legacy allow_write = false; confirm v0.4.0 OS-account model)"),
+            18,
+        ));
+    }
     let checks = [
         ("Workspace", snapshot.workspace_ready),
         ("Model credentials", !snapshot.credentials.is_missing()),
@@ -241,7 +281,7 @@ fn non_interactive(ui: &Ui) -> Result<i32> {
         crate::ux::line(ui.row(name, &mark, 18));
     }
     crate::ux::line("");
-    if snapshot.service == status::ServiceView::Running {
+    if config.allow_write && snapshot.service == status::ServiceView::Running {
         crate::ux::line(format!(
             "  {}",
             ui.ok("Nico is already running; nothing to do.")
@@ -1063,7 +1103,8 @@ pub fn one_line(error: &anyhow::Error) -> String {
 
 /// `nico setup --check`: what is missing, without asking anything.
 pub fn report(ui: &Ui) -> Result<i32> {
-    non_interactive(ui)
+    let config = crate::config::Config::load()?;
+    non_interactive(ui, &config)
 }
 
 /// A compact greeting used by `nico chat` when it starts interactively.

@@ -106,6 +106,17 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
         );
     }
 
+    if service::is_root() {
+        report
+            .push(
+                "host",
+                "Account",
+                Level::Warn,
+                "running as root: Nico's bash tool executes commands with root privileges",
+            )
+            .advice("Use a dedicated non-root account if you want OS-level privilege isolation");
+    }
+
     // --- binary -----------------------------------------------------------
     let binary = std::env::current_exe().ok();
     match &binary {
@@ -177,6 +188,18 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                 Level::Info,
                 format!("{} / {}", config.provider, config.model),
             );
+            if !config.allow_write {
+                report
+                    .push(
+                        "config",
+                        "Permissions",
+                        Level::Fail,
+                        "legacy allow_write = false blocks startup in v0.4.0 (bash runs with OS-account privileges)",
+                    )
+                    .advice(
+                        "Confirm the v0.4.0 OS-account model with `nico config set allow_write true` (or remove allow_write), or stay on v0.3.1",
+                    );
+            }
         }
         Err(error) => {
             report
@@ -223,6 +246,27 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                     format!("missing: {}", missing.join(", ")),
                 )
                 .advice("Run `nico workspace init` (it never overwrites an existing document)");
+        }
+        let legacy_docs = crate::workspace::legacy_tool_references(&config.workspace);
+        if !legacy_docs.is_empty() {
+            let verb = if legacy_docs.len() == 1 {
+                "mentions"
+            } else {
+                "mention"
+            };
+            report
+                .push(
+                    "workspace",
+                    "Tool guidance",
+                    Level::Warn,
+                    format!(
+                        "{} still {verb} removed v0.3 document tools (runtime prompt overrides them with bash/read/write/edit)",
+                        legacy_docs.join(", ")
+                    ),
+                )
+                .advice(
+                    "Optional: review those user-owned docs at your convenience; Nico never overwrites them",
+                );
         }
         if config.sessions.is_dir() {
             let records = crate::session::list(&config.sessions).unwrap_or_default();

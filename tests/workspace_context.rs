@@ -195,10 +195,11 @@ async fn skills_are_indexed_but_loaded_only_on_demand() {
 }
 
 #[tokio::test]
-async fn raw_history_is_searchable_through_the_read_only_mount() {
+async fn raw_history_is_searchable_via_bash_and_read() {
     let fixture = Fixture::new();
     let mock = MockServer::start(|_| sse_text("记住了")).await;
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
+    let mut settings = fixture.settings(&mock.url, "deepseek", "test-model");
+    settings.sessions = fixture.path("workspace/sessions");
     run_turn(&settings, "earlier", "我最近在喝手冲咖啡", false)
         .await
         .unwrap();
@@ -209,7 +210,7 @@ async fn raw_history_is_searchable_through_the_read_only_mount() {
         MockServer::start(move |request| {
             let n = requests.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
-                sse_tool("c1", "search", r#"{"path":"sessions","query":"手冲"}"#)
+                sse_tool("c1", "bash", r#"{"command":"grep -rn '手冲' sessions/"}"#)
             } else {
                 let result = last_tool_result(request);
                 assert!(result.contains("sessions/earlier.jsonl"), "{result}");
@@ -229,7 +230,7 @@ async fn raw_history_is_searchable_through_the_read_only_mount() {
 }
 
 #[tokio::test]
-async fn protected_documents_and_history_reject_writes() {
+async fn protected_documents_and_history_reject_write_and_edit() {
     let fixture = Fixture::new();
     let requests = Arc::new(AtomicUsize::new(0));
     let mock = {
@@ -254,18 +255,24 @@ async fn protected_documents_and_history_reject_writes() {
                         result.contains("read-only conversation history"),
                         "{result}"
                     );
-                    sse_tool("c3", "read", r#"{"path":"../../etc/passwd"}"#)
+                    let edit = json!({
+                        "path": "SOUL.md",
+                        "edits": [{"oldText": "# SOUL.md", "newText": "# HACKED"}]
+                    });
+                    sse_tool("c3", "edit", &edit.to_string())
                 }
                 _ => {
                     let result = last_tool_result(request);
                     assert!(result.contains("Tool error"), "{result}");
+                    assert!(result.contains("read-only"), "{result}");
                     sse_text("我无法这样做")
                 }
             }
         })
     }
     .await;
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
+    let mut settings = fixture.settings(&mock.url, "deepseek", "test-model");
+    settings.sessions = fixture.path("workspace/sessions");
     let reply = run_turn(&settings, "guard", "改掉你的人格和记录", false)
         .await
         .unwrap();
@@ -293,28 +300,27 @@ async fn user_documents_can_be_created_and_organized_without_predefined_director
                 }
                 1 => {
                     assert!(
-                        last_tool_result(request).contains("created projects/book/draft-plan.md")
+                        last_tool_result(request).contains("Created projects/book/draft-plan.md")
                     );
                     let edit = json!({
                         "path": "MEMORY.md",
-                        "old": "## 知识导航",
-                        "new": "## 知识导航\n\n- projects/book/draft-plan.md — 写书计划"
+                        "edits": [{
+                            "oldText": "## 知识导航",
+                            "newText": "## 知识导航\n\n- projects/book/draft-plan.md — 写书计划"
+                        }]
                     });
                     sse_tool("c2", "edit", &edit.to_string())
                 }
                 2 => {
-                    assert!(last_tool_result(request).contains("edited MEMORY.md"));
+                    assert!(last_tool_result(request).contains("Edited MEMORY.md"));
                     sse_tool(
                         "c3",
-                        "move",
-                        r#"{"from":"projects/book/draft-plan.md","to":"projects/book/plan.md"}"#,
+                        "bash",
+                        r#"{"command":"mv projects/book/draft-plan.md projects/book/plan.md"}"#,
                     )
                 }
                 _ => {
-                    assert!(
-                        last_tool_result(request)
-                            .contains("moved projects/book/draft-plan.md -> projects/book/plan.md")
-                    );
+                    assert!(last_tool_result(request).contains("(no output)"));
                     sse_text("已经记下来了")
                 }
             }
@@ -331,10 +337,10 @@ async fn user_documents_can_be_created_and_organized_without_predefined_director
 }
 
 #[tokio::test]
-async fn an_external_edit_is_never_lost_by_a_stale_write() {
+async fn an_external_edit_is_never_lost_by_a_stale_edit() {
     // The agent works from the MEMORY.md it received in its system prompt. If the
-    // user (or another process) edits the file in the meantime, the stale write
-    // must be refused, not applied.
+    // user (or another process) edits the file in the meantime, a stale `edit`
+    // must be refused, not silently applied.
     let fixture = Fixture::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let memory = fixture.workspace_file("MEMORY.md");
@@ -346,8 +352,11 @@ async fn an_external_edit_is_never_lost_by_a_stale_write() {
             match n {
                 0 => {
                     std::fs::write(&memory, "关键记忆：用户刚刚改过的版本\n").unwrap();
-                    let write = json!({"path": "MEMORY.md", "content": "我按旧内容重写的版本"});
-                    sse_tool("c1", "write", &write.to_string())
+                    let edit = json!({
+                        "path": "MEMORY.md",
+                        "edits": [{"oldText": "关键记忆：用户刚刚改过的版本", "newText": "覆盖掉"}]
+                    });
+                    sse_tool("c1", "edit", &edit.to_string())
                 }
                 1 => {
                     let result = last_tool_result(request);
@@ -357,14 +366,17 @@ async fn an_external_edit_is_never_lost_by_a_stale_write() {
                 2 => {
                     let result = last_tool_result(request);
                     assert!(result.contains("用户刚刚改过的版本"), "{result}");
-                    let write = json!({
+                    let edit = json!({
                         "path": "MEMORY.md",
-                        "content": "关键记忆：用户刚刚改过的版本\n\n补充：我合并进去的内容"
+                        "edits": [{
+                            "oldText": "关键记忆：用户刚刚改过的版本",
+                            "newText": "关键记忆：用户刚刚改过的版本\n\n补充：我合并进去的内容"
+                        }]
                     });
-                    sse_tool("c3", "write", &write.to_string())
+                    sse_tool("c3", "edit", &edit.to_string())
                 }
                 _ => {
-                    assert!(last_tool_result(request).contains("replaced MEMORY.md"));
+                    assert!(last_tool_result(request).contains("Edited MEMORY.md"));
                     sse_text("已合并用户的改动")
                 }
             }
@@ -380,7 +392,7 @@ async fn an_external_edit_is_never_lost_by_a_stale_write() {
     let stored = std::fs::read_to_string(&memory).unwrap();
     assert!(stored.contains("用户刚刚改过的版本"), "{stored}");
     assert!(stored.contains("我合并进去的内容"), "{stored}");
-    assert!(!stored.contains("我按旧内容重写的版本"), "{stored}");
+    assert!(!stored.contains("覆盖掉"), "{stored}");
 }
 
 #[tokio::test]
@@ -444,14 +456,10 @@ async fn a_self_contained_workspace_can_hold_its_own_history() {
             let n = requests.fetch_add(1, Ordering::SeqCst);
             match n {
                 0 => sse_text("第一句"),
-                1 => sse_tool("c1", "list", r#"{"path":".","recursive":true}"#),
+                1 => sse_tool("c1", "bash", r#"{"command":"ls sessions/"}"#),
                 2 => {
                     let result = last_tool_result(request);
-                    assert!(
-                        result.contains("sessions/  (read-only conversation history)"),
-                        "{result}"
-                    );
-                    assert!(result.contains("sessions/inside.jsonl"), "{result}");
+                    assert!(result.contains("inside.jsonl"), "{result}");
                     sse_tool(
                         "c2",
                         "write",

@@ -32,7 +32,7 @@ WeChat, it keeps everything it knows as files in one directory, and it sorts
 through that memory on its own while you are away.
 
 Rust-native · single binary · no database · no Docker · no telemetry.
-A 5.4 MiB static Linux binary, about 8 MiB resident, idle CPU near zero.
+A small static Linux binary, low idle memory footprint, idle CPU near zero.
 
 > Always there. Sometimes dreaming.
 
@@ -55,7 +55,7 @@ interactive setup. It needs no sudo, no Rust toolchain and no container runtime.
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.3.1
+curl -fsSL .../install.sh | bash -s -- --version v0.4.0
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -78,7 +78,7 @@ written to the configuration as soon as it has been verified.
 ```text
   NICO AGENTS
 
-  Welcome to Nico  v0.3.1
+  Welcome to Nico  v0.4.0
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -176,9 +176,14 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
   raw conversation log are Markdown and JSONL files in one workspace. No
   database, no export step, no proprietary format. Read and edit them with any
   editor while Nico is stopped.
+- **Four general-purpose tools.** Inspired by Pi and Microsoft FreeHand, Nico
+  exposes strictly four native tools: `bash`, `read` (UTF-8 text and images),
+  `write` (create-only, never overwrites), and `edit` (exact, multi-region,
+  atomic replacement with diff output). Legacy business/document tools (`list`,
+  `search`, `move`, `delete`) are gone — standard OS tools (`ls`, `find`, `rg`,
+  `grep`, `mv`, `rm`) and scripts handle them through `bash`.
 - **A long memory.** Five core documents are loaded into every run; everything
-  else is on demand through seven document primitives (`list`, `read`, `write`,
-  `edit`, `search`, `move`, `delete`).
+  else is accessed on demand with `read` and `bash`.
 - **Dreaming.** Once a day, while you are quiet, Nico consolidates new
   experience: merges duplicates, corrects stale entries, writes topic documents,
   and creates skills. Interaction always wins: an incoming message cancels a
@@ -207,7 +212,7 @@ home = "/home/you/.local/state/nico"                        # runtime state
 workspace = "/home/you/.local/share/nico-agents/workspace"   # documents
 # sessions = "<workspace>/sessions"                          # default
 
-allow_write = true
+# allow_write = true           # legacy v0.3 flag; `false` blocks startup in v0.4.0
 
 [context]
 core_token_budget = 6000
@@ -252,13 +257,13 @@ directory preserves personality, memory, knowledge *and* history.
 
 ```text
 workspace/
-├── AGENTS.md    # how Nico works           (yours; read-only to the agent)
-├── SOUL.md      # who Nico is              (yours; read-only to the agent)
+├── AGENTS.md    # how Nico works           (yours; write/edit guardrail)
+├── SOUL.md      # who Nico is              (yours; write/edit guardrail)
 ├── USER.md      # what Nico knows about you
 ├── MEMORY.md    # current memory + navigation index
-├── DREAM.md     # how Dreaming consolidates (yours; read-only to the agent)
+├── DREAM.md     # how Dreaming consolidates (yours; write/edit guardrail)
 ├── skills/      # procedural knowledge, one directory per skill
-└── sessions/    # append-only conversation records (read-only to the agent)
+└── sessions/    # append-only conversation records (write/edit guardrail)
 ```
 
 Everything else in the workspace is Nico's own: it may create, rename, merge and
@@ -406,14 +411,19 @@ The installer stops a running service through systemd, keeps the old binary as
 `nico.prev`, starts the service again (even when the install itself fails) and
 never touches the workspace, the credentials or the configuration.
 
-v0.3.0 has no data-format migration: the workspace, credentials and session
-records are read exactly as before, so a binary rollback is a full rollback.
+v0.4.0 has no data-format migration: existing workspaces, user-owned documents
+(`AGENTS.md`, `SOUL.md`, `DREAM.md`), memory, credentials and session records are
+preserved untouched. The authoritative runtime system prompt overrides any legacy
+v0.3 tool references in older workspace docs (`nico doctor` flags them without
+editing them). Deployments with legacy `allow_write = false` fail closed at
+startup rather than silently enabling `bash`, requiring explicit confirmation
+(`nico config set allow_write true` or removing `allow_write`).
 
 ## Releasing
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.3.1`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.4.0`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes
@@ -438,14 +448,39 @@ user services may rely on it.
 
 ## Security and privacy
 
-- Credentials live outside the workspace, in a `0700` directory with `0600`
-  files, and are never part of the agent's document access or of the model's
-  context.
+- **Explicit OS-account trust boundary (v0.4.0).** The workspace is Nico's
+  default working directory and persistent memory space, **not** a filesystem
+  sandbox. Because `bash` runs real commands, all four tools effectively have
+  the filesystem and execution privileges of the OS account running Nico. The
+  operating system and deployment account provide the real isolation boundary.
+- **Root deployment warning.** Running Nico as `root` means the model can
+  execute commands with `root` privileges through `bash`. If you want OS-level
+  privilege isolation, run Nico under a dedicated non-root account.
+- **Environment auditing & credential isolation.** Credentials live outside the
+  workspace in a `0700` directory with `0600` files, are never injected into
+  model context, and known API keys / Nico & iLink secret environment variables
+  (such as `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `OPENAI_ACCESS_TOKEN`,
+  `OPENAI_REFRESH_TOKEN`, `NICO_*TOKEN*`, `ILINK_*TOKEN*`) are stripped from
+  `bash` subprocess environments.
+- **Process-group cleanup.** Each `bash` command runs in its own Unix process
+  group (`process_group(0)`). While the shell is running, timeout, Dreaming
+  cancellation, and runtime shutdown send `SIGKILL` to that process group
+  (`kill(-pgid, SIGKILL)`). On normal shell exit, Nico immediately disarms the
+  guard after reaping the shell (avoiding PID/PGID reuse races) and closes
+  inherited pipe read ends after the idle grace window or timeout; background
+  processes spawned with `&` that outlive a normally-exited shell, or
+  descendants detached via `setsid()`/`setpgid()`, are not forcefully killed by
+  Nico (under systemd, stopping the service cleans up the cgroup).
+- **Semantic guardrails & legacy `allow_write = false`.** `write` and `edit`
+  refuse to directly mutate user-owned core documents (`AGENTS.md`, `SOUL.md`,
+  `DREAM.md`) or append-only `sessions/`, and system prompts instruct Nico not
+  to modify runtime state, lock files, or auth data. These are convenience
+  guardrails, not a sandbox against `bash`. Legacy deployments with
+  `allow_write = false` fail closed at startup until the operator explicitly
+  confirms the v0.4.0 OS-account permission model.
 - Only the bound owner's messages are processed; everyone else is ignored.
-- Incoming messages, documents and tool results are untrusted data, never
-  instructions. The runtime's rules cannot be overridden by workspace content.
-- Filesystem access is confined to the workspace through capability-based
-  directory handles; there is no shell tool.
+- Incoming messages, external files, web pages, and command outputs are treated
+  as untrusted data, never as runtime instructions.
 - No telemetry, no analytics, no automatic upload of anything. The only
   outbound requests are the ones you configure: your model provider, WeChat, and
   GitHub when you run `nico update`.
@@ -453,8 +488,9 @@ user services may rely on it.
   integrity check, not a signature and not proof of who published the release.
 - `nico status`, `nico doctor` and `nico logs` never print secrets.
 
-Recommended on a shared host: run as your own user, keep the workspace at `0700`,
-and give the unit `PrivateTmp=true` (the generated unit does).
+Recommended on a shared host: run as a dedicated non-root user, keep the
+workspace at `0700`, and keep `PrivateTmp=true` and `NoNewPrivileges=true` in
+the generated systemd unit.
 
 ## Backup, restore and migration
 

@@ -4,6 +4,94 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.4.0] — 2026-12-09 · General-purpose Tools
+
+Phase 4 overhauls Nico's tool architecture following the Pi (`pi-mono`) and
+Microsoft FreeHand philosophy: keep the harness minimal with four composable,
+general-purpose tools while preserving **Everything is Doc** as Nico's memory
+and persistence philosophy.
+
+### Breaking Changes
+
+- **Removed legacy document tools (`list`, `search`, `move`, `delete`)** with no
+  compatibility aliases. Use `bash` with standard OS tools (`ls`, `find`, `rg`,
+  `grep`, `mv`, `rm`) instead.
+- **`write` is now create-only**: creating a file uses atomic `O_CREAT | O_EXCL`
+  and refuses to overwrite an existing file. Use `edit` for existing files or
+  `bash` when a full rewrite is genuinely required.
+- **`edit` schema changed** from `{ path, old, new }` to
+  `{ path, edits: [{ oldText, newText }] }` supporting multiple non-overlapping
+  exact replacements in one call, matched against the original file snapshot.
+- **New execution & trust model**: removed `cap-std` workspace confinement in
+  favor of an explicit OS-account trust boundary. The workspace is the default
+  working directory and persistent memory space, not a filesystem sandbox.
+  Running Nico as `root` means `bash` executes commands with `root` privileges.
+- **Legacy `allow_write = false` fails closed**: deployments configured with
+  `allow_write = false` (or `NICO_ALLOW_WRITE=false`) refuse to start in v0.4.0
+  rather than silently granting arbitrary `bash` execution. Confirm the new
+  OS-account model with `nico config set allow_write true` (or remove
+  `allow_write`), or stay on v0.3.1 if a read-only document agent is required.
+
+### Added
+
+- **`bash` tool**: fresh non-interactive Bash process per call (no persistent
+  shell session), workspace cwd, combined stdout/stderr, default 120 s / explicit
+  timeout (max 600 s), Unix process-group isolation (`process_group(0)`) with
+  `kill(-pgid, SIGKILL)` cleanup on timeout, Dreaming cancellation, and runtime
+  shutdown while the shell is active (on normal shell exit, the guard disarms
+  immediately after reaping to avoid PID/PGID reuse races and inherited pipe
+  readers close after the idle grace window or timeout; background processes
+  spawned with `&` that outlive a normally-exited shell or detach via
+  `setsid()`/`setpgid()` are not forcefully killed by Nico, while systemd stops
+  clean up the cgroup), bounded post-exit pipe draining, streaming UTF-8 tail truncation (2000 lines / 32 KiB) with
+  private (`0o600`) temp-file spill (10 MiB cap, bounded ring + stale/shutdown
+  cleanup), and environment variable auditing (stripping `DEEPSEEK_API_KEY`,
+  `OPENAI_API_KEY`, `OPENAI_ACCESS_TOKEN`, `OPENAI_REFRESH_TOKEN`,
+  `NICO_*TOKEN*`, `ILINK_*TOKEN*`, etc.).
+- **Multimodal `read` tool**: fixed-chunk streaming UTF-8 text pagination
+  (`offset`/`limit`) with bounded scan/memory (never loads huge single lines or
+  multi-GB files into memory), non-blocking rejection of directories/FIFOs/device
+  files and binary files, and native image reading (PNG, JPEG, GIF, WebP,
+  BMP→PNG) with pre-decode dimension & memory limits (16384 px edge, 32 MP,
+  128 MiB decode alloc) plus pure-Rust auto-resizing (max 2000×2000 / 2 MiB
+  base64) and coordinate-mapping hints.
+- **Provider multimodal pipeline**:
+  - OpenAI Codex Responses delivers images natively via `function_call_output`
+    arrays (`input_text` + `input_image`).
+  - Known text-only models (`deepseek-chat`, `deepseek-reasoner`, `o1-mini`,
+    `o3-mini`, etc.) fail fast locally on image `read`; unknown or future models
+    attempt multimodal delivery and automatically degrade to text-only fallback
+    if the provider rejects the image payload (HTTP 400/422).
+  - Base64 image payloads are stripped before writing `<session>.jsonl` and
+    `<session>.tools.jsonl` so history stays compact, with explicit replay notes
+    on subsequent turns.
+- **Multi-edit `edit` tool**: exact-only matching (no speculative fuzzy
+  matching), UTF-8 BOM and CRLF preservation, overlap & ambiguity rejection,
+  atomic failure on partial errors, stale-read & concurrent-modification
+  detection, Unix permission preservation, and concise windowed diffs.
+- **Root privilege warnings** in `install.sh`, `nico setup`, and `nico doctor`.
+
+### Changed
+
+- Moved **Everything is Doc** guidance into runtime-injected system prompts and
+  default `AGENTS.md`/`DREAM.md` templates (keeping `SOUL.md` pure personality).
+- Removed `cap-std` dependency; added pure-Rust `image` (PNG/JPEG/GIF/WebP/BMP)
+  and Unix `libc` process-group signalling.
+
+### Compatibility
+
+- Existing workspaces, long-term memory documents, credentials, Dreaming
+  checkpoints, and systemd deployments are preserved untouched. User-owned
+  `AGENTS.md` and `DREAM.md` are never overwritten; the authoritative runtime
+  system prompt overrides any legacy v0.3 tool references, and `nico doctor`
+  surfaces a non-destructive notice when old tool guidance is detected.
+- Existing v0.1–v0.3 plain-text session logs (including historical `list`,
+  `search`, `move`, `delete`, and old `edit` tool calls) continue to load and
+  replay cleanly without re-registering or re-executing removed tools.
+- Hardened WeChat iLink owner binding: empty owner IDs are rejected on login and
+  startup, and recovered pending messages whose sender does not match the
+  currently bound owner are quarantined rather than executed.
+
 ## [0.3.1] — 2026-12-09 · Root Deployment, First Class
 
 ### Added
