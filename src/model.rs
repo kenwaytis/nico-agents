@@ -308,18 +308,48 @@ pub async fn complete(
     model: &str,
     timeout: u64,
 ) -> Result<Value> {
+    complete_with_tools(
+        base,
+        key,
+        Prompt {
+            system,
+            messages,
+            tools: &crate::tools::definitions(),
+        },
+        show_stream,
+        model,
+        timeout,
+    )
+    .await
+}
+
+pub(crate) struct Prompt<'a> {
+    pub system: &'a str,
+    pub messages: &'a [Value],
+    pub tools: &'a Value,
+}
+
+pub(crate) async fn complete_with_tools(
+    base: &str,
+    key: &str,
+    prompt: Prompt<'_>,
+    show_stream: bool,
+    model: &str,
+    timeout: u64,
+) -> Result<Value> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout))
         .build()?;
-    let sending_images = supports_image_input("deepseek", model) && has_any_live_images(messages);
+    let sending_images =
+        supports_image_input("deepseek", model) && has_any_live_images(prompt.messages);
     let mut allow_images = true;
     let mut degraded_images = false;
     let mut transient_retried = false;
     loop {
         let body = json!({
             "model": model,
-            "messages": input(system, messages, model, allow_images),
-            "tools": crate::tools::definitions(),
+            "messages": input(prompt.system, prompt.messages, model, allow_images),
+            "tools": prompt.tools,
             "stream": true
         });
         let response = client

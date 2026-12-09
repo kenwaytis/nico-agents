@@ -1066,7 +1066,11 @@ async fn v031_workspace_upgrade_preserves_user_docs_and_overrides_legacy_tool_hi
     )
     .unwrap();
     assert!(awake.system.contains("Everything is Doc."));
-    assert!(awake.system.contains("Strictly these four tools exist"));
+    assert!(
+        awake
+            .system
+            .contains("Use only the tools exposed by this runtime")
+    );
     assert!(
         awake
             .system

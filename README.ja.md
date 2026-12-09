@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang ja --no-setup
 
 # バージョンを指定してインストール
-curl -fsSL .../install.sh | bash -s -- --version v0.4.3
+curl -fsSL .../install.sh | bash -s -- --version v0.4.4
 
 # 指定ディレクトリへインストール
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 接続が制限されたネットワークでのインストールと更新
 
-GitHub Release のダウンロードがタイムアウトする場合は、信頼できるプロキシを使用してください。`ghfast.top` は例で、既定値ではありません。v0.4.1/v0.4.2 からの移行にも使えます。旧アップデーターは配信ミラーを正しく使えないため、元の配備ユーザー（root のシステムサービスなら root）で **v0.4.3 のインストーラー**を一度実行し、現在の HOME、XDG、`NICO_CONFIG` を引き継ぎます。新規インストールでは `--no-setup` を外すか、後で `nico setup` を実行します。プロキシからスクリプトを取得できない場合は、信頼できる経路で `install.sh` を転送し、同じ引数で実行してください。
+GitHub Release のダウンロードがタイムアウトする場合は、信頼できるプロキシを使用してください。`ghfast.top` は例で、既定値ではありません。v0.4.1/v0.4.2 からの移行にも使えます。旧アップデーターは配信ミラーを正しく使えないため、元の配備ユーザー（root のシステムサービスなら root）で **v0.4.4 のインストーラー**を一度実行し、現在の HOME、XDG、`NICO_CONFIG` を引き継ぎます。新規インストールでは `--no-setup` を外すか、後で `nico setup` を実行します。プロキシからスクリプトを取得できない場合は、信頼できる経路で `install.sh` を転送し、同じ引数で実行してください。
 
 ```sh
 (
@@ -91,9 +91,9 @@ GitHub Release のダウンロードがタイムアウトする場合は、信�
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -220,3 +220,9 @@ sh scripts/test-install.sh
 ```
 
 アーキテクチャ上の設計判断や変更履歴の詳細は [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md)、および英語版 [README.md](README.md) をご覧ください。
+
+## ウェブツール
+
+Awake モードでは、`web_search` と `web_fetch` が DeepSeek の公式独立 API を使用して公開ページを検索・閲覧します。モデルの提供元には依存せず、Dreaming では利用できません。DeepSeek API キーがあれば既定で有効です。OpenAI を使用する場合も `nico setup` または `nico auth deepseek` でキーを追加できます。無効にするには `nico config set web.enabled false` を実行し、サービスを再起動します。`nico status` と `nico doctor` はローカル設定だけを確認し、Web API は呼び出しません。
+
+検索語または URL が DeepSeek に送信され、検索語、URL、結果は会話履歴とモデルのコンテキストに含まれる場合があります。個人情報や秘密のトークンを含む URL は送信しないでください。[公式料金](https://api-docs.deepseek.com/guides/search/#billing)では、検索・取得それぞれ結果のある成功リクエスト 1,000 回あたり 5 人民元で、モデル料金とは別です。

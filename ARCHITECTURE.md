@@ -19,7 +19,7 @@ lasting consequences; [AGENTS.md](AGENTS.md) records the project's philosophy an
       system prompt │      tools│      session
                     │           │           │
         ┌───────────▼──┐  ┌─────▼──────┐  ┌─▼──────────────┐
-        │  workspace   │  │ 4 tools    │  │ session store  │
+        │  workspace   │  │ tools      │  │ session store  │
         │  documents   │◀─│ bash, read │─▶│ JSONL append-  │
         │  skills      │  │ write,edit │  │ only history   │
         └──────────────┘  └────────────┘  └┬───────────────┘
@@ -35,7 +35,7 @@ Modules:
 | `src/main.rs` | Process entry: build the runtime, call `cli::main`, set the exit code |
 | `src/cli.rs` | Command line surface: parser, help, exit codes, dispatch, compatibility commands |
 | `src/i18n.rs` | Supported languages (`en`, `zh-CN`, `zh-TW`, `ja`), compile-time `locales/*.toml` catalogs, priority & fallback resolution |
-| `src/setup.rs` | The wizard: language first on a fresh configuration, then six steps orchestrating workspace, auth, service and status |
+| `src/setup.rs` | The wizard: language first on a fresh configuration, then six steps orchestrating workspace, model/Web auth, service and status |
 | `src/configure.rs` | Surgical TOML editing with validation through the runtime parser |
 | `src/prompt.rs` | Line-based menus, confirmations, hidden input, non-TTY refusal |
 | `src/ux.rs` | The only place with ANSI sequences: palette, symbols, width, spinner |
@@ -51,7 +51,8 @@ Modules:
 | `src/config.rs` | Configuration file plus environment overrides, validated ranges |
 | `src/agent.rs` | One agent loop for both modes: context, model call, tool batch, budgets, cancellation |
 | `src/workspace.rs` | Workspace initialization, default documents, context assembly, skills index |
-| `src/tools/` | Four general-purpose tools (`bash`, `read`, `write`, `edit`), truncation, image processing, env auditing, process-group cleanup |
+| `src/tools/` | Four general-purpose tools, truncation, image processing, env auditing, process-group cleanup |
+| `src/tools/web.rs` | Optional Awake-only standalone DeepSeek Search and Fetch; URL validation, bounded async HTTP, retry and output formatting |
 | `src/session.rs` | Append-only JSONL conversation store, incremental reads, transcript view |
 | `src/dream.rs` | Dreaming checkpoint, experience selection, run lifecycle, scheduler, run lock |
 | `src/runtime.rs` | Activity/cancellation signal, workspace write lock, time helpers |
@@ -87,7 +88,7 @@ rather than accumulate specialized business or filesystem wrapper tools.
 Everything is Doc remains Nico's data and memory philosophy, expressed through
 the workspace and system prompt rather than tool-API constraints.
 
-**Decision:** expose strictly four native tools modelled after Pi (`pi-mono`):
+**Decision:** expose four general-purpose native tools modelled after Pi (`pi-mono`):
 `bash` (fresh non-interactive shell, workspace cwd, process-group cleanup,
 timeout/cancellation, tail truncation + private temp-file spill), `read`
 (streaming UTF-8 text pagination + native image reading/resizing), `write`
@@ -99,7 +100,8 @@ intentionally without Pi's fuzzy matching). The v0.2/v0.3 tools (`list`,
 `rg`, `grep`, `mv`, `rm`) replace them via `bash`.
 
 **Trade-off:** existing sessions referencing legacy tool names still load and
-replay cleanly, but models only ever receive the four new tools.
+replay cleanly, but models no longer receive the removed tools. The optional Web
+tools are described separately in D19.
 
 ### D3 — OS account as the trust boundary, semantic guardrails for core docs (revised in v0.4.0)
 
@@ -122,8 +124,8 @@ OS-account permission model. Running as `root` emits clear warnings during
 install, setup, and `doctor` because `bash` runs with root privileges.
 
 **Rejected:** command blocklists/allowlists, shell AST inspection, pseudo-chroot
-wrappers, or per-mode tool-set divergence. Both Awake and Dreaming receive the
-same four tools. While a shell is running, timeout, Dreaming cancellation, and
+wrappers, or per-mode filesystem policy. Both Awake and Dreaming receive the
+same four local tools. While a shell is running, timeout, Dreaming cancellation, and
 runtime shutdown send `SIGKILL` to its Unix process group (`kill(-pgid, SIGKILL)`).
 On normal shell exit, Nico immediately disarms the guard after reaping the shell
 (avoiding PID/PGID reuse races) and closes inherited pipe read ends after the
@@ -151,7 +153,7 @@ window, however long the session or however large a document:
 | --- | --- | --- |
 | earlier messages per request | ~12k tokens, whole turns dropped | long sessions stay usable |
 | current turn per request | ~36k tokens (Awake), ~44k (Dreaming), else the turn fails before the next call | tool calls and results must stay paired, so this one cannot be trimmed |
-| one `read` / `bash` result | 2000 lines or 32 KiB | a single file or command cannot flood a request; `read` streams fixed-size chunks with bounded scan/memory; `bash` spills full output to a private `0600` temp file (10 MiB cap, bounded ring + stale cleanup) |
+| one `read` / `bash` / Web result | 2000 lines or 32 KiB | a single file or command cannot flood a request; `read` streams fixed-size chunks with bounded scan/memory; `bash` spills full output to a private `0600` temp file (10 MiB cap, bounded ring + stale cleanup) |
 | image decoding in `read` | 20 MiB raw, 16384 px edge, 32 MP, 128 MiB decode alloc; resized to ≤2000×2000 / 2 MiB base64 | prevents decompression bombs from OOM-killing a small VPS |
 | tool output per turn | 48 KiB text; at most 4 images / 8 MiB base64 | a sequence of calls or images cannot exhaust context or VPS RAM |
 | persisted image history | base64 stripped before writing `<session>.jsonl` | keeps session logs compact; models can re-`read` an image if needed later |
@@ -529,3 +531,32 @@ existing deployment account and configuration path, without a separate store.
 A selected release source supplies executable code. HTTPS protects transport;
 SHA-256 verifies integrity against the supplied manifest, not publisher identity.
 No automatic third-party fallback and no release signing are implemented.
+
+### D19 — Standalone DeepSeek Web tools, only in Awake (v0.4.4)
+
+**Requirement:** search for current facts or read a URL with either model provider
+without depending on model-native web tools, a browser, or a new storage layer.
+
+**Decision:** use reqwest and Tokio to POST only the search query/count or the URL
+(with its existing Bearer credential) to the official DeepSeek `/v1/tools/search`
+and `/v1/tools/fetch` endpoints. The Web endpoint is fixed and never inherited from
+a custom model base URL. At the start of an Awake turn, register both tools and
+append runtime-only guidance if `[web].enabled` (default true) and a locally usable
+DeepSeek key are available. Dreaming never registers or executes them. Setup uses
+the existing credential file; Status and Doctor report configuration without
+probing the Web endpoints. No existing workspace document is changed.
+
+Each call has a 2 MiB streaming response cap and a single `timeout_secs` deadline
+covering the request, body and any backoff. Retry at most once for transient
+transport/status errors before a successful response; honor numeric `Retry-After`
+when it fits the deadline, and otherwise return the error. Never follow a redirect
+from the Web API itself. Release the workspace write lock around Web calls, even
+in a mixed tool batch. Tool IDs, bounded results and normal session traces use the
+existing pipeline. Fetch preserves Markdown up to the existing 32 KiB/2000-line
+and turn budgets; Search preserves ranked citations and signals omissions.
+
+**Trade-off:** a query or URL leaves the machine for DeepSeek, and the results can
+enter the normal model context and session history. URLs are screened for obvious
+local targets and embedded credentials; Nico does not resolve target DNS or make
+its own requests to target sites. DeepSeek's service enforces target network
+policy and bills per successful request with results, not per token or result.

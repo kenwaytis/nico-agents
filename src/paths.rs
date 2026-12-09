@@ -98,6 +98,7 @@ pub const SERVICE_INSTANCE_VARS: &[&str] = &[
     "NICO_DEEPSEEK_BASE",
     "NICO_OPENAI_BASE",
     "NICO_OPENAI_AUTH_BASE",
+    "NICO_WEB_ENABLED",
 ];
 
 /// The environment a service unit inherits from the installing shell.

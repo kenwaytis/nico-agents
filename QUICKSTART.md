@@ -19,7 +19,7 @@ Install in a chosen language, without the setup step, or a specific release:
 ```sh
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.4.3
+curl -fsSL .../install.sh | bash -s -- --version v0.4.4
 ```
 
 Switch or inspect the interface language at any time (priority: `--lang` > `NICO_LANG` > `config.toml` > `en`):
@@ -43,9 +43,9 @@ original HOME/XDG/`NICO_CONFIG` (root for a root-managed service).
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -69,6 +69,20 @@ nico config          # every effective setting and the paths behind it
 nico update          # move to the latest release
 nico uninstall       # remove the program, keep the memories
 ```
+
+## Optional: search or read the web
+
+With a DeepSeek API key, `web_search` and `web_fetch` are available in Awake
+mode with either an OpenAI or DeepSeek model. Add a key through `nico setup`
+or `nico auth deepseek`; an existing DeepSeek key is reused. Turn Web Tools off
+with `nico config set web.enabled false` and restart any running service.
+`nico doctor` reports configuration without exercising either Web API.
+
+DeepSeek receives the query or URL, and results become part of your conversation
+history and model context. Do not send private data or secret URLs. Search and
+Fetch each cost CNY 5 per 1,000 successful requests with results under the
+[published pricing](https://api-docs.deepseek.com/guides/search/#billing).
+See the [Web Tools guide](README.md#web-tools) for details.
 
 ## Where things live
 

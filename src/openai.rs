@@ -314,20 +314,40 @@ impl Client {
         messages: &[Value],
         show: bool,
     ) -> Result<Value> {
-        let tools: Vec<Value> = crate::tools::definitions()
+        self.complete_with_tools(
+            model,
+            effort,
+            crate::model::Prompt {
+                system,
+                messages,
+                tools: &crate::tools::definitions(),
+            },
+            show,
+        )
+        .await
+    }
+
+    pub(crate) async fn complete_with_tools(
+        &self,
+        model: &str,
+        effort: &str,
+        prompt: crate::model::Prompt<'_>,
+        show: bool,
+    ) -> Result<Value> {
+        let tools: Vec<Value> = prompt.tools
             .as_array()
             .context("invalid tools")?
             .iter()
             .map(|v| json!({"type":"function", "name":v["function"]["name"], "description":v["function"]["description"], "parameters":v["function"]["parameters"], "strict":false}))
             .collect();
         let sending_images = crate::model::supports_image_input("openai", model)
-            && crate::model::has_any_live_images(messages);
+            && crate::model::has_any_live_images(prompt.messages);
         let mut allow_images = true;
         let mut degraded_images = false;
         let mut access = self.ensure_access(None).await?;
         loop {
-            let input = convert(messages, model, allow_images)?;
-            let body = json!({"model":model,"instructions":system,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":{"effort":effort,"summary":"auto"}});
+            let input = convert(prompt.messages, model, allow_images)?;
+            let body = json!({"model":model,"instructions":prompt.system,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":{"effort":effort,"summary":"auto"}});
             let mut response = self.request(&access, &body).await?;
             if response.status().as_u16() == 401 {
                 // Auth failure after the access token was issued: one refresh and one retry.

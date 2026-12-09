@@ -260,6 +260,12 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                 Level::Info,
                 (pm.clone(), pm),
             );
+            let web = crate::status::WebView::detect(config.web_enabled);
+            let check =
+                report.push_loc("config", "web.label", Level::Info, t_both(web.detail_key()));
+            if web == crate::status::WebView::MissingCredential {
+                check.advice_loc(t_both("web.advice"));
+            }
             if !config.allow_write {
                 report
                     .push_loc(

@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN --no-setup
 
 # 安装指定版本
-curl -fsSL .../install.sh | bash -s -- --version v0.4.3
+curl -fsSL .../install.sh | bash -s -- --version v0.4.4
 
 # 安装到自定义目录
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 受限网络下的安装与更新
 
-中国大陆 VPS 若下载 GitHub Release 超时，可使用你信任的代理。`ghfast.top` 仅为示例，绝非默认源。以下命令也适用于从 v0.4.1/v0.4.2 迁移：旧版更新器不能可靠使用下载镜像，请以原部署账号（root 系统服务用 root）运行一次 **v0.4.3 安装器**，沿用现有 HOME、XDG 或 `NICO_CONFIG`，原地升级。首次安装可去掉 `--no-setup` 启动向导，或稍后运行 `nico setup`。若代理无法提供脚本，先从可信网络传入 `install.sh`，再使用相同安装参数。
+中国大陆 VPS 若下载 GitHub Release 超时，可使用你信任的代理。`ghfast.top` 仅为示例，绝非默认源。以下命令也适用于从 v0.4.1/v0.4.2 迁移：旧版更新器不能可靠使用下载镜像，请以原部署账号（root 系统服务用 root）运行一次 **v0.4.4 安装器**，沿用现有 HOME、XDG 或 `NICO_CONFIG`，原地升级。首次安装可去掉 `--no-setup` 启动向导，或稍后运行 `nico setup`。若代理无法提供脚本，先从可信网络传入 `install.sh`，再使用相同安装参数。
 
 ```sh
 (
@@ -91,9 +91,9 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -220,3 +220,9 @@ sh scripts/test-install.sh
 ```
 
 更多架构决策与完整细节请参阅 [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md) 与英文原版 [README.md](README.md)。
+
+## 联网工具
+
+清醒模式下，`web_search` 和 `web_fetch` 通过 DeepSeek 官方独立 API 搜索和读取公开网页，与主模型无关，Dreaming 不提供这两个工具。已有 DeepSeek API Key 默认启用；使用 OpenAI 时也可在 `nico setup` 中单独添加，或运行 `nico auth deepseek`。使用 `nico config set web.enabled false` 关闭，修改后重启服务。`nico status` 和 `nico doctor` 只检查本地配置，不发起联网工具请求。
+
+DeepSeek 接收搜索词或 URL；查询、URL 和结果可进入本地会话与模型上下文。请勿提交隐私信息或带令牌的 URL。根据 [DeepSeek 官方计费说明](https://api-docs.deepseek.com/zh-cn/guides/search/#billing)，搜索和抓取各为每千次有结果的成功请求 5 元，与模型用量另计。

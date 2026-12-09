@@ -77,7 +77,7 @@ curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.4.3
+curl -fsSL .../install.sh | bash -s -- --version v0.4.4
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -118,7 +118,7 @@ is written to the configuration as soon as it has been verified.
     3. 繁體中文
     4. 日本語
 
-  Welcome to Nico  v0.4.3
+  Welcome to Nico  v0.4.4
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -217,11 +217,13 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
   database, no export step, no proprietary format. Read and edit them with any
   editor while Nico is stopped.
 - **Four general-purpose tools.** Inspired by Pi and Microsoft FreeHand, Nico
-  exposes strictly four native tools: `bash`, `read` (UTF-8 text and images),
+  has four general-purpose primitives: `bash`, `read` (UTF-8 text and images),
   `write` (create-only, never overwrites), and `edit` (exact, multi-region,
   atomic replacement with diff output). Legacy business/document tools (`list`,
   `search`, `move`, `delete`) are gone — standard OS tools (`ls`, `find`, `rg`,
   `grep`, `mv`, `rm`) and scripts handle them through `bash`.
+- **Optional Web Tools.** `web_search` and `web_fetch` use the standalone
+  DeepSeek APIs in Awake mode with either model provider. See [Web Tools](#web-tools).
 - **A long memory.** Five core documents are loaded into every run; everything
   else is accessed on demand with `read` and `bash`.
 - **Dreaming.** Once a day, while you are quiet, Nico consolidates new
@@ -260,6 +262,10 @@ core_token_budget = 6000
 document_bytes = 12288
 skills_index_bytes = 4000
 
+[web]
+enabled = true                 # default; a DeepSeek key is also required
+provider = "deepseek"          # the only supported Web provider
+
 [dream]
 enabled = true
 interval_secs = 86400
@@ -278,7 +284,8 @@ where they are. `nico config` shows the effective values and resolved paths.
 Environment variables: `NICO_LANG`, `NICO_PROVIDER`, `NICO_MODEL`, `NICO_REASONING_EFFORT`,
 `NICO_TIMEOUT_SECS`, `NICO_HOME`, `NICO_WORKSPACE`, `NICO_SESSIONS`,
 `NICO_ALLOW_WRITE`, `NICO_DEEPSEEK_BASE`, `NICO_OPENAI_BASE`,
-`NICO_OPENAI_AUTH_BASE`, `NICO_CONTEXT_*`, `NICO_DREAM_*`, `DEEPSEEK_API_KEY`,
+`NICO_OPENAI_AUTH_BASE`, `NICO_CONTEXT_*`, `NICO_DREAM_*`, `NICO_WEB_ENABLED`,
+`DEEPSEEK_API_KEY`,
 `DEEPSEEK_MODEL`.
 
 Interface language resolution priority: CLI `--lang <code>` > `NICO_LANG` >
@@ -289,6 +296,44 @@ agent's conversation language.
 
 Presentation can be forced with `NO_COLOR`, `NICO_COLOR=always|never`,
 `NICO_ASCII=1`, `NICO_ART=full|compact|ascii|none`, `NICO_WIDTH`.
+
+## Web Tools
+
+Nico offers native `web_search` for current information and `web_fetch` to read
+public HTTP(S) pages as Markdown. Search supports DeepSeek's `site:`, `-site:`,
+`lang:` and quoted phrases. Search returns ranked summaries and links, not full
+pages. Fetch preserves the returned Markdown, subject to Nico's output budget.
+Neither tool is available in Dreaming, and Nico never fetches the target itself.
+
+- With a DeepSeek API key already configured, Web Tools are available by default
+  in Awake mode, regardless of the model provider. Older installations without
+  a key continue working without Web Tools. `nico setup` lets you reuse your key,
+  add one (including with an OpenAI model), or skip Web Tools.
+- Use `nico auth deepseek` to save or replace the key in the existing private
+  credential store. `DEEPSEEK_API_KEY` takes precedence when available in the
+  process environment. For a managed service, prefer the credential store;
+  Nico does not write secrets into the systemd unit.
+- Use `nico config set web.enabled false` to turn Web Tools off, or set it to
+  `true` to enable them with a key. `NICO_WEB_ENABLED` overrides the setting.
+  Restart `nico serve` / the managed service after changing the configuration.
+  `nico status` and `nico doctor` report local availability, not live key
+  validation. Doctor never calls the Web APIs (even with `--network`, which
+  verifies the model only).
+
+**Billing.** As documented in the [DeepSeek Search & Fetch guide](https://api-docs.deepseek.com/guides/search/#billing),
+Search and Fetch each cost CNY 5 per 1,000 HTTP 200 requests **with results**
+(non-empty Search results or a fetched page body), separately from model tokens.
+`count` does not affect the price. Failures, timeouts, and empty searches are
+not billed by DeepSeek. Model-side built-in web tools are not used.
+
+**Privacy.** The search query or requested URL goes to `api.deepseek.com`; the
+key is used only as a Bearer credential. Nico sends no original question,
+localization IP field, conversation, or workspace documents with the Web API
+request. Don't search for private material or submit URLs with private tokens.
+Queries, URLs, and bounded results are part of the normal local session record
+and can appear in model context, including with an OpenAI model. Web content is
+untrusted. Nico rejects obvious local/private URLs without resolving target DNS;
+DeepSeek handles any target DNS lookups, redirects, and policy enforcement.
 
 ## Where things live
 
@@ -472,7 +517,7 @@ startup rather than silently enabling `bash`, requiring explicit confirmation
 If GitHub downloads time out (for example on a mainland China VPS), use a proxy
 that you trust. `ghfast.top` is an example, not a built-in default. The commands
 below also migrate v0.4.1/v0.4.2: their updater cannot reliably use a download
-mirror, so rerun the **v0.4.3 installer** once as the original deployment user
+mirror, so rerun the **v0.4.4 installer** once as the original deployment user
 (root for a root system service). Existing installations are upgraded in place
 using their normal `HOME`/XDG/`NICO_CONFIG`; omit `--no-setup` for guided setup on
 a new machine, or run `nico setup` later. If the proxy cannot serve the installer
@@ -485,9 +530,9 @@ script, transfer `install.sh` from a trusted connection and use the same flags.
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -538,7 +583,7 @@ source. Release signatures are not part of this version.
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.4.3`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.4.4`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes
@@ -565,7 +610,7 @@ user services may rely on it.
 
 - **Explicit OS-account trust boundary (v0.4.0).** The workspace is Nico's
   default working directory and persistent memory space, **not** a filesystem
-  sandbox. Because `bash` runs real commands, all four tools effectively have
+  sandbox. Because `bash` runs real commands, the local tools effectively have
   the filesystem and execution privileges of the OS account running Nico. The
   operating system and deployment account provide the real isolation boundary.
 - **Root deployment warning.** Running Nico as `root` means the model can

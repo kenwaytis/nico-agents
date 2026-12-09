@@ -64,17 +64,20 @@ pub fn set_deepseek() -> Result<()> {
 /// Validates and stores a DeepSeek key (used by `auth` and by `setup`).
 pub fn save_deepseek(key: &str) -> Result<()> {
     let key = key.trim();
-    if key.is_empty() || key.len() > 1024 || key.contains(['\n', '\r']) {
+    if !deepseek_key_usable(key) {
         bail!("{}", t("auth.deepseek.invalid"));
     }
     write_private(&prepare()?, "deepseek.key", key.as_bytes())
 }
 
+/// A locally usable Bearer token. Only the API can verify authentication.
+pub(crate) fn deepseek_key_usable(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 1024 && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// True when a DeepSeek key is available from the environment or the store.
 pub fn deepseek_present() -> bool {
-    env::var("DEEPSEEK_API_KEY").is_ok_and(|key| !key.trim().is_empty())
-        || read_credential("deepseek.key")
-            .is_some_and(|bytes| !String::from_utf8_lossy(&bytes).trim().is_empty())
+    deepseek().is_ok()
 }
 
 /// True when a stored OpenAI credential can still be refreshed or used.
@@ -229,13 +232,18 @@ pub fn deepseek() -> Result<String> {
     if let Ok(key) = env::var("DEEPSEEK_API_KEY")
         && !key.trim().is_empty()
     {
-        return Ok(key);
+        if !deepseek_key_usable(key.trim()) {
+            bail!("{}", t("auth.deepseek.invalid"));
+        }
+        return Ok(key.trim().to_owned());
     }
-    let dir = prepare()?;
-    let key =
-        fs::read_to_string(dir.join("deepseek.key")).with_context(|| t("auth.deepseek.missing"))?;
+    let key = fs::read_to_string(directory()?.join("deepseek.key"))
+        .with_context(|| t("auth.deepseek.missing"))?;
     if key.trim().is_empty() {
         bail!("{}", t("auth.deepseek.empty"));
+    }
+    if !deepseek_key_usable(key.trim()) {
+        bail!("{}", t("auth.deepseek.invalid"));
     }
     Ok(key.trim().to_owned())
 }

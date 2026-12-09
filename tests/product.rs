@@ -58,6 +58,7 @@ impl Cli {
             .env_remove("NICO_RELEASE_DOWNLOAD")
             .env_remove("NICO_LANG")
             .env_remove("DEEPSEEK_API_KEY")
+            .env_remove("NICO_WEB_ENABLED")
             .env_remove("NICO_PROVIDER")
             .env_remove("NICO_MODEL")
             .env("NO_COLOR", "1")
@@ -822,4 +823,68 @@ fn purge_targets_are_inside_the_users_own_directories() {
 #[allow(dead_code)]
 fn exists(path: &Path) -> bool {
     path.exists()
+}
+
+#[test]
+fn web_config_status_and_offline_doctor_reuse_deepseek_credentials() {
+    let cli = Cli::new();
+    cli.configure("");
+    assert_eq!(cli.run(&["config", "get", "web.enabled"]).1.trim(), "true");
+    assert_eq!(
+        cli.run(&["config", "get", "web.provider"]).1.trim(),
+        "deepseek"
+    );
+    assert_ne!(cli.run(&["config", "set", "web.provider", "openai"]).0, 0);
+    assert_eq!(cli.run(&["config", "set", "provider", "openai"]).0, 0);
+    let state = |key: Option<&str>| {
+        let mut cmd = cli.command();
+        if let Some(key) = key {
+            cmd.env("DEEPSEEK_API_KEY", key);
+        }
+        let out = cmd.args(["status", "--json"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("nico-web-only-test-key"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("nico-web-only-test-key"));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["web"].clone()
+    };
+    let key = "nico-web-only-test-key";
+    assert_eq!(state(None)["state"], "missing-credential");
+    assert_eq!(
+        state(Some("bad token\nvalue"))["state"],
+        "missing-credential"
+    );
+    assert_eq!(state(Some(key))["state"], "configured");
+    let cred = cli.path("data/nico-agents/credentials");
+    std::fs::create_dir_all(&cred).unwrap();
+    nico_agents::auth::write_private(&cred, "deepseek.key", key.as_bytes()).unwrap();
+    assert_eq!(state(None)["state"], "configured");
+    for (lang, label) in [
+        ("en", "Web Tools"),
+        ("zh-CN", "联网工具"),
+        ("zh-TW", "網路工具"),
+        ("ja", "ウェブツール"),
+    ] {
+        let (_, doctor, _) = cli.run(&["--lang", lang, "doctor"]);
+        assert!(doctor.contains(label));
+        assert!(!doctor.contains(key));
+        assert!(cli.run(&["--lang", lang, "status"]).1.contains(label));
+    }
+    let (_, report, _) = cli.run(&["doctor", "--json"]);
+    let report: Value = serde_json::from_str(&report).unwrap();
+    let web = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["check"] == "Web Tools")
+        .unwrap();
+    assert_eq!(web["level"], "info");
+    assert_eq!(web["detail"], "DeepSeek API · configured, key unverified");
+    assert_eq!(cli.run(&["config", "set", "web.enabled", "false"]).0, 0);
+    assert_eq!(state(Some(key))["state"], "disabled");
+    assert_eq!(cli.run(&["config", "set", "web.enabled", "true"]).0, 0);
+    assert_eq!(state(None)["state"], "configured");
+    assert!(
+        !std::fs::read_to_string(cli.config_path())
+            .unwrap()
+            .contains(key)
+    );
 }

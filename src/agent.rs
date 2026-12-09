@@ -8,7 +8,10 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// Awake serves interaction; Dreaming consolidates experience into knowledge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +52,9 @@ pub struct Settings {
     pub allow_write: bool,
     pub context: ContextConfig,
     pub dream: DreamConfig,
+    pub web_enabled: bool,
+    #[cfg(test)]
+    pub(crate) web_test_base: Option<String>,
     /// Test/override credentials directory; production uses the XDG store.
     pub credentials_dir: Option<PathBuf>,
     /// Supplied by tests; production resolves the key from the private store.
@@ -71,6 +77,9 @@ impl Settings {
             allow_write: config.allow_write,
             context: config.context.clone(),
             dream: config.dream.clone(),
+            web_enabled: config.web_enabled,
+            #[cfg(test)]
+            web_test_base: None,
             credentials_dir: None,
             deepseek_key: None,
         }
@@ -194,7 +203,7 @@ pub async fn run_turn(
     Ok(report.reply)
 }
 
-/// Runs one agent turn: same loop, context and tools for both modes.
+/// Runs one agent turn: same loop and context pipeline for both modes.
 ///
 /// The session directory and id are explicit so Dreaming can keep its own
 /// transcripts out of the user's conversation history.
@@ -242,7 +251,7 @@ pub async fn run_prompt(
         eprintln!("{}", tr("agent.note.context_budget", &[("note", &note)]));
     }
     let store = session::Session::open(session_dir, session_id)?;
-    let docs = tools::Store::open(
+    let mut docs = tools::Store::open(
         &settings.workspace,
         &settings.sessions,
         tools::Policy {
@@ -251,6 +260,30 @@ pub async fn run_prompt(
             model_label: format!("{}/{}", choice.provider, choice.model),
         },
     )?;
+    if mode == Mode::Awake && settings.web_enabled {
+        let web_key = key
+            .clone()
+            .or_else(|| settings.deepseek_key.clone())
+            .or_else(|| match &settings.credentials_dir {
+                Some(dir) => std::fs::read_to_string(dir.join("deepseek.key"))
+                    .ok()
+                    .map(|k| k.trim().to_owned()),
+                None => auth::deepseek().ok(),
+            });
+        if let Some(web_key) = web_key.filter(|k| auth::deepseek_key_usable(k)) {
+            let timeout = Duration::from_secs(settings.timeout);
+            #[cfg(test)]
+            let web = match settings.web_test_base.as_deref() {
+                Some(base) => tools::web::Web::at(base, &web_key, timeout),
+                None => tools::web::Web::new(&web_key, timeout),
+            };
+            #[cfg(not(test))]
+            let web = tools::web::Web::new(&web_key, timeout);
+            docs.web = web.ok();
+        }
+    }
+    let system = context.system + docs.web_guidance();
+    let tool_definitions = docs.definitions();
     // Core documents were read into the system prompt: treat that as the baseline
     // for stale-write detection, exactly like a `read` tool call.
     for document in &context.documents {
@@ -264,6 +297,7 @@ pub async fn run_prompt(
     let mut model_calls = 0u32;
     let mut tool_calls = 0u32;
     let mut tool_output = 0usize;
+    let mut turn_args = 0usize;
     let mut turn_images = 0usize;
     let mut turn_image_bytes = 0usize;
     let mut trimmed = false;
@@ -307,8 +341,11 @@ pub async fn run_prompt(
             settings,
             &choice,
             key.as_deref(),
-            &context.system,
-            &messages[keep_from..],
+            model::Prompt {
+                system: &system,
+                messages: &messages[keep_from..],
+                tools: &tool_definitions,
+            },
             stream,
             limits.cancel.as_ref(),
         )
@@ -349,20 +386,11 @@ pub async fn run_prompt(
         if calls.len() > MAX_PARALLEL_CALLS {
             bail!("too many tool calls in one response");
         }
-        // One write batch at a time: Awake and Dreaming never interleave file edits.
-        let writes = calls.iter().any(|call| {
-            matches!(
-                call["function"]["name"].as_str().unwrap_or(""),
-                "write" | "edit"
-            )
-        });
-        let _lock = if writes {
-            Some(lock_workspace(&settings.home).await?)
-        } else {
-            None
-        };
+        // Keep the existing write-batch serialization for local tools, but
+        // split a mixed batch at each Web call so network I/O holds no lock.
+        let mut workspace_lock = None;
+        let mut start_local_batch = true;
         let assistant = messages.len() - 1;
-        let mut turn_args = 0usize;
         for (index, call) in calls.iter().enumerate() {
             if let Some((activity, mark)) = limits.cancel.as_ref()
                 && activity.mark() != *mark
@@ -392,11 +420,7 @@ pub async fn run_prompt(
                 let marker = json!({
                     "_refused": format!("{} bytes of arguments exceeded the per-call or per-turn limit", args.len())
                 });
-                if let Some(stored) = messages[assistant]["tool_calls"].as_array_mut()
-                    && let Some(stored) = stored.get_mut(index)
-                {
-                    stored["function"]["arguments"] = json!(marker.to_string());
-                }
+                replace_tool_arguments(&mut messages[assistant], index, id, &marker.to_string());
                 store.tool_event(
                     &json!({"state":"started", "call_id":id, "name":name, "_refused": args.len()}),
                 )?;
@@ -411,8 +435,47 @@ pub async fn run_prompt(
                 continue;
             }
             turn_args = turn_args.saturating_add(args.len());
+            let sensitive = tools::web::is_web(name)
+                && docs
+                    .web
+                    .as_ref()
+                    .is_some_and(|web| web.sensitive_arguments(args));
+            let args = if sensitive {
+                let marker = r#"{"_refused":"arguments contained a credential"}"#;
+                replace_tool_arguments(&mut messages[assistant], index, id, marker);
+                marker
+            } else {
+                args
+            };
             store.tool_event(&json!({"state":"started", "call_id":id, "name":name, "arguments":serde_json::from_str::<Value>(args).unwrap_or(Value::Null)}))?;
-            let output = match docs.execute(name, args, limits.cancel.as_ref()).await {
+            if tools::web::is_web(name) {
+                drop(workspace_lock.take());
+                start_local_batch = true;
+            } else if start_local_batch {
+                start_local_batch = false;
+                let local_writes = calls[index..]
+                    .iter()
+                    .map(|call| call["function"]["name"].as_str().unwrap_or(""))
+                    .take_while(|name| !tools::web::is_web(name))
+                    .any(|name| matches!(name, "write" | "edit"));
+                if local_writes {
+                    workspace_lock = Some(lock_workspace(&settings.home).await?);
+                }
+            }
+            let execution = if sensitive {
+                Ok(tools::ToolOutput::error(
+                    "Web tool refused arguments containing the DeepSeek API credential.",
+                ))
+            } else {
+                docs.execute_budgeted(
+                    name,
+                    args,
+                    limits.cancel.as_ref(),
+                    TURN_TOOL_OUTPUT_BYTES.saturating_sub(tool_output),
+                )
+                .await
+            };
+            let output = match execution {
                 Ok(output) => output,
                 Err(error) => {
                     if is_cancelled(&error) {
@@ -476,6 +539,19 @@ pub async fn run_prompt(
                 tool_message["_images"] = Value::Array(images_json);
             }
             messages.push(tool_message);
+        }
+    }
+}
+
+fn replace_tool_arguments(message: &mut Value, index: usize, id: &str, marker: &str) {
+    message["tool_calls"][index]["function"]["arguments"] = json!(marker);
+    // Codex also keeps a copy of the provider-native function call.
+    if let Some(items) = message["_openai_items"].as_array_mut() {
+        for item in items
+            .iter_mut()
+            .filter(|v| v["type"] == "function_call" && v["call_id"] == id)
+        {
+            item["arguments"] = json!(marker);
         }
     }
 }
@@ -597,18 +673,16 @@ async fn call_model(
     settings: &Settings,
     choice: &ModelChoice,
     key: Option<&str>,
-    system: &str,
-    messages: &[Value],
+    prompt: model::Prompt<'_>,
     stream: bool,
     cancel: Option<&(Activity, u64)>,
 ) -> Result<Value> {
     let request = async {
         let mut response = if let Some(key) = key {
-            model::complete(
+            model::complete_with_tools(
                 &settings.deepseek_base,
                 key,
-                system,
-                messages,
+                prompt,
                 stream,
                 &choice.model,
                 settings.timeout,
@@ -625,7 +699,7 @@ async fn call_model(
                 dir,
                 settings.timeout,
             )?
-            .complete(&choice.model, &choice.effort, system, messages, stream)
+            .complete_with_tools(&choice.model, &choice.effort, prompt, stream)
             .await?
         };
         if choice.provider == "deepseek" {
@@ -644,6 +718,10 @@ async fn call_model(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "agent_web_tests.rs"]
+mod web_tests;
 
 #[cfg(test)]
 mod tests {

@@ -618,6 +618,8 @@ mod tests {
             allow_write: true,
             context: ContextConfig::default(),
             dream: DreamConfig::default(),
+            web_enabled: false,
+            web_test_base: None,
             credentials_dir: Some(dir.join("creds")),
             deepseek_key: Some("test".into()),
         }

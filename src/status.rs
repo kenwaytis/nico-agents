@@ -125,6 +125,42 @@ impl OwnerView {
     }
 }
 
+/// Local availability, not a claim that DeepSeek accepted the credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebView {
+    Disabled,
+    MissingCredential,
+    Configured,
+}
+
+impl WebView {
+    pub(crate) fn detect(enabled: bool) -> Self {
+        if !enabled {
+            Self::Disabled
+        } else if auth::deepseek_present() {
+            Self::Configured
+        } else {
+            Self::MissingCredential
+        }
+    }
+
+    pub(crate) fn detail_key(self) -> &'static str {
+        match self {
+            Self::Disabled => crate::i18n::key("web.disabled"),
+            Self::MissingCredential => crate::i18n::key("web.missing"),
+            Self::Configured => crate::i18n::key("web.configured"),
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::MissingCredential => "missing-credential",
+            Self::Configured => "configured",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub config_path: PathBuf,
@@ -134,6 +170,7 @@ pub struct Snapshot {
     pub provider: String,
     pub model: String,
     pub credentials: ModelCredential,
+    pub web: WebView,
     pub service: ServiceView,
     pub service_reason: Option<String>,
     pub uptime_secs: Option<u64>,
@@ -263,6 +300,7 @@ pub fn collect() -> Result<Snapshot> {
             config.model.clone()
         },
         credentials: provider_credentials(&config),
+        web: WebView::detect(config.web_enabled),
         service,
         service_reason: availability.reason().map(str::to_owned),
         uptime_secs,
@@ -380,6 +418,7 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         t("status.row.provider"),
         t("status.row.model"),
         t("status.row.credentials"),
+        t("web.label"),
         t("status.row.wechat"),
         t("status.row.owner"),
         t("status.row.dreaming"),
@@ -460,6 +499,16 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         &t("status.row.credentials"),
         snapshot.credentials.describe(),
         credential_accent,
+    ));
+    lines.push(label(
+        ui,
+        &t("web.label"),
+        t(snapshot.web.detail_key()),
+        if snapshot.web == WebView::Configured {
+            Accent::Yellow
+        } else {
+            Accent::Dim
+        },
     ));
     let channel_accent = match snapshot.channel {
         ChannelView::Connected => Accent::Green,
@@ -602,6 +651,7 @@ pub fn render_json(snapshot: &Snapshot) -> Value {
             ModelCredential::RefreshOnUse => "refresh-on-use",
             ModelCredential::Reauthorize => "reauthorize",
         },
+        "web": {"provider": "deepseek", "state": snapshot.web.code()},
         "channel": match snapshot.channel {
             ChannelView::NotConfigured => "not-configured",
             ChannelView::Configured => "configured",

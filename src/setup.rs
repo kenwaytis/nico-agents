@@ -155,6 +155,7 @@ pub async fn run(ui: Ui, options: Options) -> Result<i32> {
     setup.step_workspace(&options)?;
     // Step 2 — model and authentication
     setup.step_model(&options).await?;
+    setup.step_web()?;
     // Step 3 — channel and owner
     setup.step_channel(&options).await?;
     // Step 4 — memory and dreaming
@@ -545,6 +546,27 @@ impl Setup {
                 }
             }
         }
+    }
+
+    fn step_web(&mut self) -> Result<()> {
+        self.terminal.blank();
+        self.terminal.say(self.ui.title(&t("web.label")));
+        self.terminal
+            .say(format!("  {}", self.ui.dim(&t("web.setup_desc"))));
+        let available = auth::deepseek_present();
+        let enabled = self.terminal.confirm(
+            &t("web.setup_confirm"),
+            self.config.web_enabled && available,
+        )?;
+        if enabled && !available {
+            self.reenter_deepseek()?;
+        }
+        self.write(&[("web.enabled".to_owned(), enabled.to_string())])?;
+        self.terminal.say(format!(
+            "  {}",
+            t(status::WebView::detect(self.config.web_enabled).detail_key())
+        ));
+        Ok(())
     }
 
     fn deepseek_credentials(&mut self) -> Result<()> {

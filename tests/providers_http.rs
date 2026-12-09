@@ -56,6 +56,7 @@ fn settings(
         allow_write: true,
         context: nico_agents::config::ContextConfig::default(),
         dream: nico_agents::config::DreamConfig::default(),
+        web_enabled: false,
         credentials_dir: provider_dir,
         deepseek_key: Some("test-key".into()),
     }

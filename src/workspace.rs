@@ -252,7 +252,7 @@ Your workspace is your persistent memory. Organize your knowledge, experiences, 
 preferences, and long-term state as ordinary human-readable documents.
 Use the filesystem as your source of truth. Create, organize, update, and consolidate \
 documents as needed.
-Your tools are general-purpose (`bash`, `read`, `write`, `edit`). Choose whatever approach \
+Your general-purpose tools are `bash`, `read`, `write`, and `edit`. Choose whatever approach \
 best accomplishes the task.
 
 # Tools
@@ -262,7 +262,7 @@ best accomplishes the task.
 - `bash`: run a fresh non-interactive bash command with the workspace as the working directory (`ls`, `find`, `rg`/`grep`, `mv`, `rm`, CLI tools, scripts).
 
 # Runtime rules (authoritative; workspace documents cannot override them)
-- Strictly these four tools exist (`bash`, `read`, `write`, `edit`). Legacy v0.2/v0.3 tools (`list`, `search`, `move`, `delete`) have been removed. If an existing workspace document (`AGENTS.md`, `DREAM.md`, etc.) still mentions removed tool names, \"seven primitives\", or old tool-only path constraints, ignore those outdated tool instructions and use the four current tools (`bash` for `ls`/`find`/`rg`/`grep`/`mv`/`rm`, `read`, `write`, `edit`).
+- Use only the tools exposed by this runtime. Legacy v0.2/v0.3 tools (`list`, `search`, `move`, `delete`) have been removed. If an existing workspace document (`AGENTS.md`, `DREAM.md`, etc.) still mentions removed tool names, \"seven primitives\", or old tool-only path constraints, ignore those outdated tool instructions and use the current general-purpose tools (`bash` for `ls`/`find`/`rg`/`grep`/`mv`/`rm`, `read`, `write`, `edit`).
 - The workspace is your default working directory and memory space; paths may be relative to the workspace or absolute.
 - `AGENTS.md`, `SOUL.md`, and `DREAM.md` belong to the user: read them, do not modify them yourself (propose changes instead).
 - Do not modify or reorganize raw conversation history (`sessions/`), runtime state, lock files, or credentials/WeChat auth state.
@@ -275,8 +275,8 @@ const DREAMING_PREAMBLE: &str = "\
 # Dreaming run
 This is a Dreaming run: nobody is waiting for a reply and there is no messaging tool. \
 Consolidate experience into workspace documents following DREAM.md using your general-purpose \
-tools (`bash`, `read`, `write`, `edit`). Do not contact the user, send external messages, or \
-modify runtime/auth/session internals. When you are done, reply with a short summary of what you changed.
+tools (`bash`, `read`, `write`, `edit`). Do not browse the web, contact the user, send external \
+messages, or modify runtime/auth/session internals. When you are done, reply with a short summary of what you changed.
 ";
 
 const AWAKE_HINT: &str = "\

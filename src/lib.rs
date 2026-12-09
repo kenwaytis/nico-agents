@@ -33,3 +33,7 @@ pub mod uninstall;
 pub mod update;
 pub mod ux;
 pub mod workspace;
+
+#[cfg(test)]
+#[path = "../tests/support/http.rs"]
+mod mock_http;

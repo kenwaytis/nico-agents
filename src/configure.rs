@@ -133,6 +133,20 @@ pub const SETTINGS: &[Setting] = &[
         help: "OpenAI OAuth endpoint",
     },
     Setting {
+        name: "web.enabled",
+        section: Some("web"),
+        key: "enabled",
+        kind: Kind::Boolean,
+        help: "web.help",
+    },
+    Setting {
+        name: "web.provider",
+        section: Some("web"),
+        key: "provider",
+        kind: Kind::Choice(&["deepseek"]),
+        help: "web.help",
+    },
+    Setting {
         name: "context.core_token_budget",
         section: Some("context"),
         key: "core_token_budget",
@@ -567,6 +581,7 @@ pub fn show(ui: &Ui) -> Result<()> {
         t("config.row.timeout"),
         t("config.row.permissions"),
         t("config.row.context"),
+        t("web.label"),
         t("config.row.dreaming"),
         t("config.row.dream_model"),
         t("config.row.release_api"),
@@ -661,6 +676,10 @@ pub fn show(ui: &Ui) -> Result<()> {
             ],
         ),
     ));
+    ui_line(row(
+        &t("web.label"),
+        &t(crate::status::WebView::detect(config.web_enabled).detail_key()),
+    ));
     let dream_model = config
         .dream
         .model
@@ -753,6 +772,8 @@ pub fn get(name: &str) -> Result<()> {
         "context.core_token_budget" => config.context.core_token_budget.to_string(),
         "context.document_bytes" => config.context.document_bytes.to_string(),
         "context.skills_index_bytes" => config.context.skills_index_bytes.to_string(),
+        "web.enabled" => config.web_enabled.to_string(),
+        "web.provider" => "deepseek".to_owned(),
         "dream.enabled" => config.dream.enabled.to_string(),
         "dream.interval_secs" => config.dream.interval_secs.to_string(),
         "dream.idle_secs" => config.dream.idle_secs.to_string(),

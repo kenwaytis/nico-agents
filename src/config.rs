@@ -84,6 +84,7 @@ pub struct Config {
     pub allow_write: bool,
     pub context: ContextConfig,
     pub dream: DreamConfig,
+    pub web_enabled: bool,
 }
 
 pub fn endpoint(value: Option<String>, default: &str) -> Result<String> {
@@ -324,6 +325,19 @@ impl Config {
                 None => ContextConfig::default().skills_index_bytes,
             },
         };
+        if let Some(web) = data.get("web") {
+            let table = web.as_table().with_context(|| t("web.config_table"))?;
+            if table
+                .get("provider")
+                .is_some_and(|v| v.as_str() != Some("deepseek"))
+            {
+                bail!("{}", t("web.config_provider"));
+            }
+        }
+        let web_enabled = top
+            .section("web")
+            .boolean("NICO_WEB_ENABLED", "enabled")?
+            .unwrap_or(true);
         let dream = top.section("dream");
         let provider_override = dream.text("NICO_DREAM_PROVIDER", "provider");
         if let Some(value) = &provider_override
@@ -410,6 +424,7 @@ impl Config {
                 .unwrap_or(true),
             context,
             dream,
+            web_enabled,
         })
     }
 }

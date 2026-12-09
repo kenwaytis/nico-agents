@@ -1131,6 +1131,9 @@ pub fn help_text(topic: Option<&str>) -> String {
     } else {
         i18n::t(&key)
     };
+    if key == "help.config" {
+        return format!("{}\n\n{}\n", text.trim_end(), i18n::t("web.help"));
+    }
     format!("{}\n", text.trim_end())
 }
 

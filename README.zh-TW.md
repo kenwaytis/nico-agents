@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang zh-TW --no-setup
 
 # 安裝指定版本
-curl -fsSL .../install.sh | bash -s -- --version v0.4.3
+curl -fsSL .../install.sh | bash -s -- --version v0.4.4
 
 # 安裝至自訂目錄
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 受限網路下的安裝與更新
 
-若下載 GitHub Release 逾時，可使用信任的代理。`ghfast.top` 僅為範例，不是預設來源。以下命令也適用於 v0.4.1/v0.4.2：舊版更新程式無法可靠使用下載鏡像，請以原部署帳號（root 系統服務用 root）執行一次 **v0.4.3 安裝程式**，沿用現有 HOME、XDG 或 `NICO_CONFIG`。首次安裝可省略 `--no-setup` 執行精靈，或稍後執行 `nico setup`。若代理無法提供指令稿，請從可信管道傳入 `install.sh`，並使用相同參數。
+若下載 GitHub Release 逾時，可使用信任的代理。`ghfast.top` 僅為範例，不是預設來源。以下命令也適用於 v0.4.1/v0.4.2：舊版更新程式無法可靠使用下載鏡像，請以原部署帳號（root 系統服務用 root）執行一次 **v0.4.4 安裝程式**，沿用現有 HOME、XDG 或 `NICO_CONFIG`。首次安裝可省略 `--no-setup` 執行精靈，或稍後執行 `nico setup`。若代理無法提供指令稿，請從可信管道傳入 `install.sh`，並使用相同參數。
 
 ```sh
 (
@@ -91,9 +91,9 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.3/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.3 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -220,3 +220,9 @@ sh scripts/test-install.sh
 ```
 
 完整架構決策、測試與變更歷史請參閱 [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md) 與英文原版 [README.md](README.md)。
+
+## 網路工具
+
+清醒模式下，`web_search` 和 `web_fetch` 透過 DeepSeek 官方獨立 API 搜尋與閱讀公開網頁，與主模型無關；Dreaming 不提供這兩項工具。已有 DeepSeek API Key 時預設啟用；使用 OpenAI 時也可在 `nico setup` 新增，或執行 `nico auth deepseek`。執行 `nico config set web.enabled false` 停用，修改後重新啟動服務。`nico status` 和 `nico doctor` 僅檢查本機設定，不發出網路工具請求。
+
+DeepSeek 會收到搜尋詞或 URL；搜尋詞、URL 和結果可能進入本機對話及模型上下文。請勿提交私人資訊或含權杖的 URL。依 [DeepSeek 官方計費說明](https://api-docs.deepseek.com/zh-cn/guides/search/#billing)，搜尋和擷取各為每千次有結果的成功請求人民幣 5 元，與模型用量分開計費。

@@ -4,6 +4,20 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.4.4] — 2026-12-09 · Web Search & Web Fetch
+
+- Add native `web_search` and `web_fetch` through the official standalone
+  DeepSeek APIs, independent of the model provider. Awake only; no local fetch,
+  search database, webpage cache, or model-side built-in web tool.
+- Reuse `DEEPSEEK_API_KEY` or the private credential store. Add the optional
+  `[web]` settings and a guided setup choice, plus offline availability checks
+  in `nico status` and `nico doctor` in all four interface languages.
+- Bound response bodies and tool output, retry transient failures at most once,
+  and preserve cancellation, tool call IDs, and session traces. No Web request
+  runs under the workspace write lock, and no core documents are overwritten.
+- Document [per-success billing and privacy boundaries](README.md#web-tools).
+  Existing release-source settings and mirror update behavior are unchanged.
+
 ## [0.4.3] — 2026-12-09 · Release Source Management
 
 - `nico update` downloads both the manifest and the archive from the selected

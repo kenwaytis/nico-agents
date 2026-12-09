@@ -1,14 +1,11 @@
-//! General-purpose native tools for Nico Agents v0.4.0.
-//!
-//! Strictly four native tools: `bash`, `read`, `write`, `edit`.
-//! Everything is Doc remains Nico's persistence and memory philosophy, while
-//! tools are general-purpose computer primitives.
+//! General-purpose native tools and optional standalone DeepSeek Web tools.
 
 pub mod bash;
 pub mod edit;
 pub mod image;
 pub mod read;
 pub mod truncate;
+pub(crate) mod web;
 pub mod write;
 
 use crate::runtime::{self, Activity};
@@ -96,12 +93,13 @@ impl Default for Policy {
     }
 }
 
-/// Execution context for the four native tools within one agent run.
+/// Execution context for native tools within one agent run.
 pub struct Store {
     pub workspace: PathBuf,
     pub sessions: PathBuf,
     policy: Policy,
     vision_enabled: AtomicBool,
+    pub(crate) web: Option<web::Web>,
     /// SHA-256 digests of files seen in this run (via `read`, `write`, `edit`,
     /// or core-doc injection), used by `edit` to reject stale mutations.
     seen: Mutex<HashMap<PathBuf, String>>,
@@ -121,6 +119,7 @@ impl Store {
             sessions,
             policy,
             vision_enabled,
+            web: None,
             seen: Mutex::new(HashMap::new()),
         })
     }
@@ -228,12 +227,41 @@ impl Store {
         Ok(())
     }
 
-    /// Executes one of the four native tools (`bash`, `read`, `write`, `edit`).
+    pub(crate) fn definitions(&self) -> Value {
+        let mut defs = definitions();
+        if self.web.is_some()
+            && let Value::Array(tools) = &mut defs
+        {
+            tools.extend(web::definitions());
+        }
+        defs
+    }
+
+    pub(crate) fn web_guidance(&self) -> &str {
+        if self.web.is_some() {
+            web::GUIDANCE
+        } else {
+            ""
+        }
+    }
+
+    /// Execute a native tool outside a budgeted agent turn.
     pub async fn execute(
         &self,
         name: &str,
         arguments: &str,
         cancel: Option<&(Activity, u64)>,
+    ) -> Result<ToolOutput> {
+        self.execute_budgeted(name, arguments, cancel, truncate::DEFAULT_MAX_BYTES)
+            .await
+    }
+
+    pub(crate) async fn execute_budgeted(
+        &self,
+        name: &str,
+        arguments: &str,
+        cancel: Option<&(Activity, u64)>,
+        budget: usize,
     ) -> Result<ToolOutput> {
         let args: Value =
             serde_json::from_str(arguments).context("tool arguments must be a JSON object")?;
@@ -248,7 +276,14 @@ impl Store {
             "read" => read::execute(self, &args),
             "write" => write::execute(self, &args),
             "edit" => edit::execute(self, &args),
-            other => bail!("unknown tool `{other}`; available tools are: bash, read, write, edit"),
+            "web_search" | "web_fetch" => {
+                self.web
+                    .as_ref()
+                    .context("Web tools are not available in this run.")?
+                    .execute(name, &args, cancel, budget)
+                    .await
+            }
+            other => bail!("unknown tool `{other}`"),
         }
     }
 }
