@@ -140,13 +140,14 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
                     ))
                 }
                 Some("set") => {
-                    let args = &args[1..];
-                    if args.is_empty() || !args.len().is_multiple_of(2) {
+                    let (pairs, remainder) = args[1..].as_chunks::<2>();
+                    if pairs.is_empty() || !remainder.is_empty() {
                         bail!("{}", t("cli.err.config_set_usage"));
                     }
                     Ok(Command::ConfigSet(
-                        args.chunks_exact(2)
-                            .map(|pair| (pair[0].clone(), pair[1].clone()))
+                        pairs
+                            .iter()
+                            .map(|[key, value]| (key.clone(), value.clone()))
                             .collect(),
                     ))
                 }
