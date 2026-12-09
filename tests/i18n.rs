@@ -420,7 +420,7 @@ fn cjk_display_width_ascii_no_color_narrow_and_c_locale() {
             .find_map(|l| l.find(needle).map(|pos| display_width(&l[..pos])))
             .unwrap_or_else(|| panic!("missing `{needle}` in:\n{zh_doctor}"))
     };
-    let c1 = col_of("linux ");
+    let c1 = col_of(&format!("{} ", std::env::consts::OS));
     let c2 = col_of("动态链接");
     let c3 = col_of("已跳过");
     assert_eq!(c1, c2, "CJK column misaligned in doctor:\n{zh_doctor}");
