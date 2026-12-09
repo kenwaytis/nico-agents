@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang zh-TW --no-setup
 
 # 安裝指定版本
-curl -fsSL .../install.sh | bash -s -- --version v0.4.4
+curl -fsSL .../install.sh | bash -s -- --version v0.5.0
 
 # 安裝至自訂目錄
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 受限網路下的安裝與更新
 
-若下載 GitHub Release 逾時，可使用信任的代理。`ghfast.top` 僅為範例，不是預設來源。以下命令也適用於 v0.4.1/v0.4.2：舊版更新程式無法可靠使用下載鏡像，請以原部署帳號（root 系統服務用 root）執行一次 **v0.4.4 安裝程式**，沿用現有 HOME、XDG 或 `NICO_CONFIG`。首次安裝可省略 `--no-setup` 執行精靈，或稍後執行 `nico setup`。若代理無法提供指令稿，請從可信管道傳入 `install.sh`，並使用相同參數。
+若下載 GitHub Release 逾時，可使用信任的代理。`ghfast.top` 僅為範例，不是預設來源。以下命令也適用於 v0.4.1/v0.4.2：舊版更新程式無法可靠使用下載鏡像，請以原部署帳號（root 系統服務用 root）執行一次 **v0.5.0 安裝程式**，沿用現有 HOME、XDG 或 `NICO_CONFIG`。首次安裝可省略 `--no-setup` 執行精靈，或稍後執行 `nico setup`。若代理無法提供指令稿，請從可信管道傳入 `install.sh`，並使用相同參數。
 
 ```sh
 (
@@ -91,9 +91,9 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.5.0/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.5.0 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -141,6 +141,7 @@ unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
 | `nico update` | 更新至最新穩定版本（`--check`、`--version`、`--yes`） |
 | `nico uninstall` | 解除安裝程式並保留資料（`--purge` 一併清除資料） |
 | `nico dream` | 立即執行一次做夢記憶整理（`--force`） |
+| `nico skills` | 管理 Agent Skills（`list`、`show`、`validate`、`install`、`enable`、`disable`、`remove`、`migrate`） |
 | `nico workspace` | 檢視或初始化工作區 |
 | `nico quarantine` | 檢視結果未確認的隔離訊息 |
 
@@ -204,6 +205,7 @@ experience_bytes = 65536
 ## 設計特性與安全性
 
 - **Everything is Doc**：記憶、身份、技能與對話紀錄皆為開放的 Markdown 與 JSONL 檔案，無需執行程式即可檢視與備份。
+- **標準 Agent Skills 與程序性學習（v0.5.0）**：`skills/` 是 Nico 遵循開放 [Agent Skills 標準](https://agentskills.io/specification) 的程序性記憶，支援三層漸進式揭露、`/skill <名稱>` 明確啟用、唯讀外部技能（`imported-skills/` 與 `[skills].extra_dirs`），並與 Dreaming 深度整合，從真實經歷中持續習得、精進、整合、分化與可恢復封存（`skills/.archived/`）。詳見 [SKILLS.md](SKILLS.md)。
 - **四項通用工具（v0.4.0）**：`bash`、`read`（純文字分頁與圖片多模態輸入）、`write`（原子建立新檔，不覆寫既有內容）與 `edit`（多處精確替換並保留換行、BOM 與權限）。
 - **明確的 OS 帳戶信任邊界**：工具以部署使用者權限執行；憑證獨立存放於工作區外，並自子行程環境變數中移除機密金鑰；每個 shell 指令皆於獨立行程群組中執行以便於逾時或取消時確實中止。
 - **系統服務與更新回復**：支援 root 系統單元與一般使用者 systemd 單元；`nico update` 內建 SHA-256 驗證、啟動檢查、原子切換及失敗自動還原至 `nico.prev`。

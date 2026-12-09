@@ -399,6 +399,9 @@ pub fn set(setting_name: &str, value: &str) -> Result<PathBuf> {
     if let Some(source) = Source::from_key(setting_name) {
         return edit_release_sources(&[(source, Some(value))]);
     }
+    if setting_name == "skills.extra_dirs" {
+        return edit_skills_extra_dirs(Some(value));
+    }
     let setting =
         find(setting_name).with_context(|| tr("config.err.unknown", &[("name", &setting_name)]))?;
     let literal = toml_literal(setting, value)?;
@@ -471,6 +474,9 @@ pub fn unset(name: &str) -> Result<PathBuf> {
     if let Some(source) = Source::from_key(name) {
         return edit_release_sources(&[(source, None)]);
     }
+    if name == "skills.extra_dirs" {
+        return edit_skills_extra_dirs(None);
+    }
     let setting = find(name).with_context(|| tr("config.err.unknown_short", &[("name", &name)]))?;
     let path = paths::config_file()?;
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -521,6 +527,43 @@ pub(crate) fn edit_release_sources(edits: &[(Source, Option<&str>)]) -> Result<P
         }
     }
     let updated = doc.to_string();
+    if updated != original {
+        write_config(&path, &updated)?;
+    }
+    Ok(path)
+}
+
+pub(crate) fn edit_skills_extra_dirs(value: Option<&str>) -> Result<PathBuf> {
+    let path = paths::config_file()?;
+    let original = config::read_text(&path)?;
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .with_context(|| tr("config.err.invalid_toml", &[("path", &path.display())]))?;
+    match value {
+        Some(raw) => {
+            let mut arr = toml_edit::Array::new();
+            for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                arr.push(item);
+            }
+            let skills = doc
+                .entry("skills")
+                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+            let table = skills
+                .as_table_like_mut()
+                .with_context(|| t("skills.config_table"))?;
+            table.insert("extra_dirs", toml_edit::value(arr));
+        }
+        None => {
+            if let Some(table) = doc
+                .get_mut("skills")
+                .and_then(toml_edit::Item::as_table_like_mut)
+            {
+                table.remove("extra_dirs");
+            }
+        }
+    }
+    let updated = doc.to_string();
+    Config::parse_text(&path, &updated)?;
     if updated != original {
         write_config(&path, &updated)?;
     }
@@ -589,6 +632,10 @@ pub fn show(ui: &Ui) -> Result<()> {
     ]
     .iter()
     .map(|text| crate::ux::display_width(text))
+    .chain(
+        (!config.skills.extra_dirs.is_empty())
+            .then(|| crate::ux::display_width(&t("config.row.skills_extra_dirs"))),
+    )
     .max()
     .unwrap_or(12);
     let row = |label: &str, value: &str| ui.row(label, value, col);
@@ -688,6 +735,16 @@ pub fn show(ui: &Ui) -> Result<()> {
     if let Some(model) = dream_model {
         ui_line(row(&t("config.row.dream_model"), &model));
     }
+    if !config.skills.extra_dirs.is_empty() {
+        let joined = config
+            .skills
+            .extra_dirs
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        ui_line(row(&t("config.row.skills_extra_dirs"), &joined));
+    }
     ui_line("");
     ui_line(row(&t("config.row.release_api"), &api_url));
     ui_line(row(&t("config.row.release_download"), &download_url));
@@ -784,6 +841,13 @@ pub fn get(name: &str) -> Result<()> {
         "dream.provider" => config.dream.provider.clone().unwrap_or_default(),
         "dream.model" => config.dream.model.clone().unwrap_or_default(),
         "dream.reasoning_effort" => config.dream.effort.clone().unwrap_or_default(),
+        "skills.extra_dirs" => config
+            .skills
+            .extra_dirs
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
         other => bail!("{}", tr("config.err.unknown_short", &[("name", &other)])),
     };
     crate::ux::line(value);

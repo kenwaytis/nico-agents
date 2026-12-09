@@ -1,10 +1,10 @@
 use crate::{
     auth,
-    config::{Config, ContextConfig, DreamConfig},
+    config::{Config, ContextConfig, DreamConfig, SkillsConfig},
     i18n::{t, tr},
     model, openai,
     runtime::{Activity, RunCancelled, is_cancelled, lock_workspace, now_ms},
-    session, tools, workspace,
+    session, skills, tools, workspace,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -52,6 +52,7 @@ pub struct Settings {
     pub allow_write: bool,
     pub context: ContextConfig,
     pub dream: DreamConfig,
+    pub skills: SkillsConfig,
     pub web_enabled: bool,
     #[cfg(test)]
     pub(crate) web_test_base: Option<String>,
@@ -77,6 +78,7 @@ impl Settings {
             allow_write: config.allow_write,
             context: config.context.clone(),
             dream: config.dream.clone(),
+            skills: config.skills.clone(),
             web_enabled: config.web_enabled,
             #[cfg(test)]
             web_test_base: None,
@@ -203,6 +205,58 @@ pub async fn run_turn(
     Ok(report.reply)
 }
 
+/// Runs one Awake turn for a messaging channel (e.g., WeChat iLink).
+///
+/// User-level `/skill` errors (unknown, disabled, or invalid skill) return a
+/// clear reply text instead of failing the turn so the receiver delivers the
+/// feedback directly without quarantining the message.
+pub async fn run_channel_turn(settings: &Settings, id: &str, message: &str) -> Result<String> {
+    if !matches!(
+        skills::parse_explicit_command(message),
+        skills::ExplicitSkillParse::NotSkillCommand
+    ) {
+        prepare(settings)?;
+        let catalog = skills::discover(
+            &settings.workspace,
+            &settings.home,
+            &settings.skills.extra_dirs,
+        )?;
+        if let Err(user_msg) = resolve_explicit_skill(message, &catalog) {
+            return Ok(user_msg);
+        }
+    }
+    run_turn(settings, id, message, false).await
+}
+
+fn resolve_explicit_skill<'a>(
+    prompt: &str,
+    catalog: &'a skills::Catalog,
+) -> std::result::Result<Option<(&'a skills::DiscoveredSkill, String)>, String> {
+    match skills::parse_explicit_command(prompt) {
+        skills::ExplicitSkillParse::NotSkillCommand => Ok(None),
+        skills::ExplicitSkillParse::MissingName => Err(t("skills.explicit.usage")),
+        skills::ExplicitSkillParse::Command(cmd) => {
+            if let Some(skill) = catalog.find_active(&cmd.name) {
+                return Ok(Some((skill, cmd.task)));
+            }
+            let matches = catalog.matching(&cmd.name, None);
+            if matches
+                .iter()
+                .any(|s| s.status == skills::SkillStatus::Disabled)
+            {
+                Err(tr("skills.explicit.disabled", &[("name", &cmd.name)]))
+            } else if matches
+                .iter()
+                .any(|s| s.format == skills::SkillFormat::Invalid)
+            {
+                Err(tr("skills.explicit.invalid", &[("name", &cmd.name)]))
+            } else {
+                Err(tr("skills.explicit.not_found", &[("name", &cmd.name)]))
+            }
+        }
+    }
+}
+
 /// Runs one agent turn: same loop and context pipeline for both modes.
 ///
 /// The session directory and id are explicit so Dreaming can keep its own
@@ -246,9 +300,33 @@ pub async fn run_prompt(
     } else {
         None
     };
-    let context = workspace::build_system_prompt(&settings.workspace, mode, &settings.context)?;
+    let context = workspace::build_system_prompt_with_skills(
+        &settings.workspace,
+        Some(&settings.home),
+        &settings.skills.extra_dirs,
+        mode,
+        &settings.context,
+    )?;
     if let Some(note) = context.budget_note() {
         eprintln!("{}", tr("agent.note.context_budget", &[("note", &note)]));
+    }
+    let mut explicit_skill_name: Option<String> = None;
+    let mut explicit_skill_section = String::new();
+    if mode == Mode::Awake {
+        match resolve_explicit_skill(prompt, &context.skill_catalog) {
+            Ok(Some((skill, task))) => {
+                let body = skills::read_skill_for_activation(skill)?;
+                explicit_skill_section = skills::format_explicit_activation(skill, &body);
+                if task.is_empty() {
+                    explicit_skill_section.push_str(
+                        "Note: the user did not supply additional task text after `/skill <name>`. Confirm the skill is active and either start its first non-destructive step or ask what they want to run.\n",
+                    );
+                }
+                explicit_skill_name = Some(skill.name.clone());
+            }
+            Ok(None) => {}
+            Err(message) => bail!("{message}"),
+        }
     }
     let store = session::Session::open(session_dir, session_id)?;
     let mut docs = tools::Store::open(
@@ -259,7 +337,8 @@ pub async fn run_prompt(
             supports_vision: model::supports_image_input(&choice.provider, &choice.model),
             model_label: format!("{}/{}", choice.provider, choice.model),
         },
-    )?;
+    )?
+    .with_runtime_boundaries(&settings.home, &settings.skills.extra_dirs, mode);
     if mode == Mode::Awake && settings.web_enabled {
         let web_key = key
             .clone()
@@ -282,7 +361,7 @@ pub async fn run_prompt(
             docs.web = web.ok();
         }
     }
-    let system = context.system + docs.web_guidance();
+    let system = context.system + docs.web_guidance() + &explicit_skill_section;
     let tool_definitions = docs.definitions();
     // Core documents were read into the system prompt: treat that as the baseline
     // for stale-write detection, exactly like a `read` tool call.
@@ -292,7 +371,11 @@ pub async fn run_prompt(
         }
     }
     let mut messages = store.load()?;
-    messages.push(json!({"role":"user", "content": prompt, "_at": now_ms()}));
+    let mut user_message = json!({"role":"user", "content": prompt, "_at": now_ms()});
+    if let Some(skill_name) = explicit_skill_name {
+        user_message["_skill"] = json!(skill_name);
+    }
+    messages.push(user_message);
     let start = messages.len() - 1;
     let mut model_calls = 0u32;
     let mut tool_calls = 0u32;
@@ -337,12 +420,37 @@ pub async fn run_prompt(
                 )
             );
         }
+        let reload_note = if keep_from > 0 {
+            let trimmed_skills = skills::activated_skills_in_messages(
+                &messages[..keep_from],
+                &context.skill_catalog,
+                &settings.workspace,
+            );
+            if trimmed_skills.is_empty() {
+                None
+            } else {
+                let list: Vec<String> = trimmed_skills
+                    .iter()
+                    .map(|s| format!("{} ({})", s.name, s.prompt_path))
+                    .collect();
+                Some(format!(
+                    "\n# Context trimming notice\nEarlier turns in this session were trimmed to fit the request budget. Previously activated skill(s) from trimmed turns: {}. If still relevant to the current task, re-read the SKILL.md file with `read` before continuing.\n",
+                    list.join(", ")
+                ))
+            }
+        } else {
+            None
+        };
+        let effective_system = match &reload_note {
+            Some(note) => format!("{system}{note}"),
+            None => system.clone(),
+        };
         let mut response = call_model(
             settings,
             &choice,
             key.as_deref(),
             model::Prompt {
-                system: &system,
+                system: &effective_system,
                 messages: &messages[keep_from..],
                 tools: &tool_definitions,
             },

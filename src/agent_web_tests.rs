@@ -27,6 +27,7 @@ fn settings(root: &Path, model_url: &str, web_url: &str, provider: &str) -> Sett
         allow_write: true,
         context: ContextConfig::default(),
         dream: DreamConfig::default(),
+        skills: SkillsConfig::default(),
         web_enabled: true,
         web_test_base: Some(web_url.into()),
         credentials_dir: Some(dir),

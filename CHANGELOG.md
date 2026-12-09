@@ -4,6 +4,61 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.5.0] — 2026-12-09 · Skills & Procedural Learning
+
+Standard Agent Skills support deeply integrated with Dreaming so Nico can
+acquire, refine, consolidate, specialize, and recoverably retire procedural
+memory as plain documents—no database, no vector store, no plugin daemon.
+
+### Added
+
+- **Standard Agent Skills runtime (`src/skills.rs`, `yaml-rust2`)**:
+  - Full YAML 1.2 frontmatter parsing and specification validation (`name`,
+    `description`, `license`, `compatibility`, `metadata`, experimental
+    `allowed-tools`, multiline descriptions, directory-name matching, forward-compatible
+    preservation of unknown fields, and event/alias bounds against YAML bombs).
+  - Three-level Progressive Disclosure rebuilt fresh on every run: whole-entry
+    budgeted Level 1 index (`context.skills_index_bytes`), on-demand Level 2
+    `SKILL.md` reading via `read`, and Level 3 `references/`, `scripts/`, and
+    `assets/` access via existing tools. Context-trimming recovery reminds the
+    model of previously activated skills and their paths in long sessions.
+  - Explicit skill activation via `/skill <name> [message]` in both `nico chat`
+    and WeChat (`ilink`), returning clean channel feedback on disabled/invalid/missing
+    skills without quarantining messages.
+- **Skill ownership, conflicts & persistence**:
+  - Autonomous skills in `<workspace>/skills/` (enabled by default; recoverable
+    archiving under `skills/.archived/`), imported external skills in
+    `<workspace>/imported-skills/` (read-only, disabled by default), and opt-in
+    read-only `[skills].extra_dirs` / `NICO_SKILLS_EXTRA_DIRS`.
+  - Deterministic precedence (`managed` > `imported` > `extra_dirs`) with
+    explicit conflict diagnostics in `nico skills` and `nico doctor`.
+  - Persistent enable/disable state stored outside the workspace in
+    `<state>/skills-state.json` (`0600`, atomic updates under `skills.lock`).
+- **Dreaming procedural learning**:
+  - Updated `DREAM.md` and `AGENTS.md` templates plus authoritative runtime
+    procedural-learning rules (so upgraded v0.4.x workspaces gain procedural
+    learning without overwriting user-owned docs).
+  - Enhanced session experience rendering (`src/session.rs`) to surface
+    activated skills alongside tool calls, failures, and user feedback.
+  - Runtime `write`/`edit` guardrails protecting `imported-skills/`, `extra_dirs`,
+    and `<state>/`, and confining Dreaming `write`/`edit` strictly inside
+    `<workspace>`.
+- **CLI, diagnostics & 4-language i18n**:
+  - Added `nico skills` (`list`, `show`, `validate`, `install`, `enable`,
+    `disable`, `remove`, `migrate`), `nico config set/get/unset skills.extra_dirs`,
+    and `nico doctor` skills health/conflict/legacy checks in `en`, `zh-CN`,
+    `zh-TW`, and `ja`.
+  - Added comprehensive user documentation in [SKILLS.md](SKILLS.md).
+
+### Compatibility & Migration
+
+- Existing v0.4.x workspaces, user-owned `AGENTS.md`/`SOUL.md`/`DREAM.md`,
+  memories, and credentials are never overwritten.
+- Legacy single-file (`skills/<name>.md`) and frontmatter-less skills remain
+  discoverable in compatibility mode and can be previewed and upgraded safely
+  with `nico skills migrate` / `nico skills migrate --apply` (backing up
+  originals under `skills/.legacy-backup/`).
+
 ## [0.4.4] — 2026-12-09 · Web Search & Web Fetch
 
 - Add native `web_search` and `web_fetch` through the official standalone

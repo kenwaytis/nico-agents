@@ -18,6 +18,7 @@ nico — 記憶力のよい小さなエージェント
   update                最新リリースに更新する（--check、--yes）
   uninstall             プログラムを削除する。データは残す（--purge）
   dream                 「夢」の整理を今すぐ 1 回実行する（--force）
+  skills                Agent Skills を管理する（list、show、validate、install、enable、disable、remove、migrate）
   workspace             ワークスペースの表示・初期化（互換用）
   quarantine            結果が不確かなメッセージを確認する
 
@@ -83,7 +84,7 @@ nico config unset <key>         保存済みのリリース配信元を削除
 変更は該当するキーだけを書き換えます。コメントと未知のキーはそのまま残ります。
 キー: language、provider、model、reasoning_effort、timeout_secs、home、
 workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
-context.*、dream.*, update.api_url, update.download_url（全一覧は `nico config` を参照）。
+context.*、dream.*、skills.extra_dirs、update.api_url、update.download_url（全一覧は `nico config` を参照）。
 
 '''
 auth = '''
@@ -104,6 +105,8 @@ nico chat                     対話セッション（名前: terminal）
 nico chat <session>           名前付きの対話セッション
 nico chat <session> <text>    メッセージを 1 件送り、返答をストリーミング表示
 echo <text> | nico chat <s>   標準入力から 1 件のメッセージを読む
+
+有効なスキルを明示的に使うには `/skill <名前> [メッセージ]` を入力します。
 
 '''
 serve = '''
@@ -185,6 +188,22 @@ nico quarantine discard <name>           記録を削除
 nico quarantine retry <name> [--force-unsafe]
 
 '''
+skills = '''
+nico skills — 手続き記憶と標準 Agent Skills の管理
+
+nico skills list [--json]                        検出されたスキル一覧を表示
+nico skills show <name> [--source <s>] [--json]  スキルの詳細と実パスを表示
+nico skills validate [name] [--source <s>]       Agent Skills 仕様に従って検証
+nico skills install <local-dir> [--enable]       ローカルディレクトリを imported-skills/ に導入
+nico skills enable <name> [--source <s>]         スキルを永続的に有効化
+nico skills disable <name> [--source <s>]        スキルを永続的に無効化
+nico skills remove <name> [--source <s>] [--yes] 自律または導入済みスキルを削除
+nico skills migrate [name] [--apply]             skills/ 内の旧形式スキルをプレビュー・移行
+
+自律スキルは <workspace>/skills/ に保存され、既定で有効です。
+導入スキルは <workspace>/imported-skills/（Nico からは読み取り専用）に保存され、既定で無効です。
+
+'''
 no_topic = "`{topic}` のヘルプはありません"
 
 [common]
@@ -206,7 +225,7 @@ cannot_write = "{path} に書き込めません"
 update_unknown = "不明な更新オプション: {arg}"
 update_conflict = "--mirror と --download-url は同時に指定できません"
 config_set_batch = "まとめて保存できるのはリリース配信元の設定だけです"
-config_unset_usage = "使い方: nico config unset <update.api_url|update.download_url>"
+config_unset_usage = "使い方: nico config unset <update.api_url|update.download_url|skills.extra_dirs>"
 needs_value = "{flag} には値が必要です"
 bad_lang = "未対応の言語 `{value}` です。対応言語: {supported}"
 config_get_usage = "使い方: nico config get <key>"
@@ -218,6 +237,10 @@ workspace_unknown = "不明な workspace サブコマンド `{cmd}` です。使
 service_unknown = "不明な service 操作 `{action}` です。使い方: nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
 auth_unknown = "不明な auth 対象 `{target}` です。使い方: nico auth [deepseek|openai|ilink|status]"
 quarantine_unknown = "不明な quarantine 操作 `{action}` です。使い方: nico quarantine [list|show|discard|retry] [name] [--force-unsafe]"
+skills_unknown = "不明な skills 操作 `{action}` です。使い方: nico skills [list|show|validate|install|enable|disable|remove|migrate]"
+skills_missing_name = "スキル名が指定されていません"
+skills_install_usage = "使い方: nico skills install <ローカルディレクトリ> [--enable]"
+skills_extra = "余分な引数 `{arg}` です"
 unknown_command = '''
 不明なコマンド `{cmd}` です。
 
@@ -262,6 +285,7 @@ permissions = "実行権限"
 context = "コンテキスト"
 dreaming = "夢の整理"
 dream_model = "夢用モデル"
+skills_extra_dirs = "外部スキルディレクトリ"
 
 [config.err]
 read = "設定ファイルを読み込めません: {path}"
@@ -414,6 +438,7 @@ binary = "バイナリ"
 config = "設定"
 state = "状態"
 workspace = "ワークスペース"
+skills = "スキル"
 credentials = "認証情報"
 model = "モデル"
 channel = "チャネル"
@@ -437,7 +462,13 @@ cred_dir = "認証情報ディレクトリ"
 directory = "ディレクトリ"
 core_docs = "コアドキュメント"
 tool_guidance = "ツール案内"
+dream_guidance = "夢の案内"
 sessions = "セッション"
+skills_summary = "スキル一覧"
+skills_conflicts = "名前の競合"
+skills_invalid = "無効なスキル"
+skills_legacy = "旧形式スキル"
+skills_sources = "スキル参照元"
 credential = "認証情報"
 live_request = "疎通テスト"
 wechat_cred = "WeChat 認証情報"
@@ -464,6 +495,8 @@ no_binary_path = "実行ファイルのパスを特定できません"
 missing_file = "{path} が存在しません"
 allow_write_false = "旧版の allow_write = false により v0.4.0 の起動がブロックされています（bash は OS アカウント権限で動作します）"
 all_docs = "5 つの必須ドキュメントがすべて揃っています"
+dream_guidance_pre_v05 = "DREAM.md は v0.5.0 以前のテンプレートです（実行時ルールで手続き学習ガイダンスが自動補完されます）"
+skills_summary = "{total} 件中 {active} 件が有効（{disabled} 件が無効）"
 missing_docs = "不足: {docs}"
 answered = "{secs} 秒で応答しました"
 live_skipped = "スキップ（--network を付けると小さなリクエストで疎通確認します）"
@@ -507,6 +540,9 @@ service_enable = "`nico service enable` を実行してください"
 linger_enable = "`loginctl enable-linger $USER` を実行してください"
 service_install = "`nico service install` を実行してください"
 perms_open = "chmod でディレクトリを 700、ファイルを 600 に変更してください"
+skills_conflicts = "`nico skills validate` で確認し、`nico skills disable <名前> --source <参照元>` で片方を無効化してください"
+skills_validate = "`nico skills validate` で無効なスキルの詳細を確認してください"
+skills_migrate = "`nico skills migrate` でプレビューし、`nico skills migrate --apply` で安全に移行してください"
 
 [doctor.detail.legacy_docs]
 one = "{docs} に廃止された v0.3 の文書ツールへの言及が残っています（実行時は bash/read/write/edit で上書きされます）"
@@ -515,6 +551,18 @@ other = "{docs} に廃止された v0.3 の文書ツールへの言及が残っ�
 [doctor.detail.sessions]
 one = "{count} 件の記録、{size}"
 other = "{count} 件の記録、{size}"
+
+[doctor.detail.skills_conflicts]
+one = "{count} 件の名前競合: {names}"
+other = "{count} 件の名前競合: {names}"
+
+[doctor.detail.skills_invalid]
+one = "{count} 件の無効なスキルをアクティブ索引から除外しました"
+other = "{count} 件の無効なスキルをアクティブ索引から除外しました"
+
+[doctor.detail.skills_legacy]
+one = "skills/ に {count} 件の旧形式非標準スキルがあります"
+other = "skills/ に {count} 件の旧形式非標準スキルがあります"
 
 [doctor.spinner]
 asking_model = "モデルに問い合わせ中"
@@ -1214,3 +1262,97 @@ setup_confirm = "Awake モードでウェブツールを有効にしますか？
 config_table = "`web` は TOML テーブルで指定してください。"
 config_provider = "`web.provider` には `deepseek` を指定してください。"
 help = "`nico config set web.enabled false` でウェブツールを無効にできます。`web.provider` は `deepseek` のみ指定できます。"
+
+[skills]
+config_table = "`skills` は TOML テーブルである必要があります。"
+config_extra_dirs = "`skills.extra_dirs` は空でないディレクトリパスの配列である必要があります。"
+
+[skills.source]
+managed = "自律"
+imported = "導入済み"
+extra = "外部:{path}"
+
+[skills.status]
+enabled = "有効"
+enabled_legacy = "有効（旧形式互換）"
+enabled_shadows = "有効（{sources} を優先上書き）"
+disabled = "無効"
+conflict = "競合（{source} が優先）"
+invalid = "無効（検証エラー）"
+
+[skills.list]
+title = "スキル一覧"
+empty = "スキルはまだありません。Nico が skills/ に学習結果を蓄積するか、`nico skills install <ディレクトリ>` で導入できます。"
+archived = "アーカイブ済みの自律スキル（skills/.archived/）: {names}"
+
+[skills.list.conflicts]
+one = "{count} 件の名前競合があります。詳細は `nico skills validate` で確認してください。"
+other = "{count} 件の名前競合があります。詳細は `nico skills validate` で確認してください。"
+
+[skills.show]
+name = "名前"
+source = "参照元"
+status = "状態"
+format = "形式"
+path = "パス"
+description = "説明"
+license = "ライセンス"
+compatibility = "互換性"
+allowed_tools = "許可ツール"
+allowed_tools_note = "メタデータのみ（権限は自動付与されません）"
+metadata = "メタデータ"
+extra_fields = "拡張フィールド"
+resources = "付属リソース"
+
+[skills.validate]
+title = "スキル検証"
+badge_ok = "正常"
+badge_warn = "警告"
+badge_fail = "失敗"
+summary = "{checked} を検証: {errors}、{warnings}。"
+
+[skills.plural.skills]
+one = "{count} 件のスキル"
+other = "{count} 件のスキル"
+
+[skills.plural.errors]
+one = "{count} 件のエラー"
+other = "{count} 件のエラー"
+
+[skills.plural.warnings]
+one = "{count} 件の警告"
+other = "{count} 件の警告"
+
+[skills.install]
+ok_label = "導入しました:"
+done = "{ok} `{name}` -> {dest}"
+enabled_note = "スキルは有効です。次回の実行から自動的に認識されます。"
+disabled_note = "導入スキルは既定で無効です。内容を確認後、`nico skills enable {name}` で有効化してください。"
+
+[skills.enable]
+done = "{ok}: `{name}` [{source}]"
+shadowed_warn = "`{name}` は `{source}` の有効な同名スキルに隠れています。片方を無効化して競合を解消してください。"
+
+[skills.disable]
+done = "{ok}: `{name}` [{source}]"
+
+[skills.remove]
+readonly_extra = "読み取り専用の外部ディレクトリ `{path}` からスキル `{name}` は削除できません。"
+confirm = "{path} にあるスキル `{name}` [{source}] を削除しますか？"
+cancelled = "削除をキャンセルしました。"
+ok_label = "削除しました:"
+done = "{ok} `{name}` [{source}]"
+
+[skills.migrate]
+none = "移行が必要な旧形式スキルはありません。"
+preview_title = "旧形式スキルの移行プレビュー（ドライラン）"
+backup_line = "元ファイルのバックアップ -> {path}"
+apply_hint = "移行を実行するには `nico skills migrate --apply` を実行してください。"
+ok_label = "移行しました:"
+applied = "{ok} `{name}` -> {dest}（元ファイルは {backup} にバックアップ）"
+
+[skills.explicit]
+usage = "使い方: /skill <名前> [メッセージ]"
+not_found = "スキル `{name}` が見つかりません。`nico skills list` で一覧を確認してください。"
+disabled = "スキル `{name}` は無効です。`nico skills enable {name}` で有効化してください。"
+invalid = "スキル `{name}` は検証エラーのため起動できません。`nico skills validate {name}` で確認してください。"

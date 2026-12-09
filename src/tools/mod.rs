@@ -100,6 +100,12 @@ pub struct Store {
     policy: Policy,
     vision_enabled: AtomicBool,
     pub(crate) web: Option<web::Web>,
+    /// Additional read-only directories (`imported-skills/`, configured external
+    /// skill dirs, runtime state dir) protected from `write`/`edit`.
+    read_only_dirs: Vec<PathBuf>,
+    /// When true (Dreaming mode), `write` and `edit` are restricted to paths
+    /// inside `workspace`.
+    workspace_only_writes: bool,
     /// SHA-256 digests of files seen in this run (via `read`, `write`, `edit`,
     /// or core-doc injection), used by `edit` to reject stale mutations.
     seen: Mutex<HashMap<PathBuf, String>>,
@@ -114,14 +120,42 @@ impl Store {
             .canonicalize()
             .unwrap_or_else(|_| sessions.to_path_buf());
         let vision_enabled = AtomicBool::new(policy.supports_vision);
+        let imported_skills =
+            canonical_or_ancestor_resolved(&workspace.join(crate::skills::IMPORTED_DIR));
         Ok(Self {
             workspace,
             sessions,
             policy,
             vision_enabled,
             web: None,
+            read_only_dirs: vec![imported_skills],
+            workspace_only_writes: false,
             seen: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Attaches runtime write boundaries: protects runtime state and external
+    /// skill sources from `write`/`edit`, and confines Dreaming writes to the
+    /// workspace. (Note: `bash` still inherits OS account permissions.)
+    pub fn with_runtime_boundaries(
+        mut self,
+        state_dir: &Path,
+        extra_skill_dirs: &[PathBuf],
+        mode: crate::agent::Mode,
+    ) -> Self {
+        self.read_only_dirs
+            .push(canonical_or_ancestor_resolved(state_dir));
+        let ws_canon = canonical_or_ancestor_resolved(&self.workspace);
+        let managed_skills_canon =
+            canonical_or_ancestor_resolved(&self.workspace.join(crate::skills::MANAGED_DIR));
+        for dir in extra_skill_dirs {
+            let resolved = canonical_or_ancestor_resolved(dir);
+            if resolved != ws_canon && resolved != managed_skills_canon {
+                self.read_only_dirs.push(resolved);
+            }
+        }
+        self.workspace_only_writes = mode == crate::agent::Mode::Dreaming;
+        self
     }
 
     pub fn supports_vision(&self) -> bool {
@@ -202,8 +236,10 @@ impl Store {
     /// - refuses mutation when `allow_write = false` (defense in depth; startup
     ///   already fails closed via `check_execution_policy`)
     /// - prevents accidental direct `write`/`edit` of user-owned workspace core
-    ///   documents (`AGENTS.md`, `SOUL.md`, `DREAM.md`) and append-only
-    ///   conversation history (`sessions/`).
+    ///   documents (`AGENTS.md`, `SOUL.md`, `DREAM.md`), append-only
+    ///   conversation history (`sessions/`), read-only external/imported skills,
+    ///   and runtime state directories (`skills-state.json`, `dream-state.json`).
+    /// - in Dreaming mode, confines `write`/`edit` strictly inside `<workspace>`.
     ///
     /// Note: OS account permissions are the real security boundary because `bash`
     /// runs with the deploying account's privileges.
@@ -221,6 +257,21 @@ impl Store {
             if check_path == protected_canon {
                 bail!(
                     "`{name}` is owned by the user and is read-only for `write`/`edit`; propose changes to the user instead"
+                );
+            }
+        }
+        for dir in &self.read_only_dirs {
+            if check_path == *dir || check_path.starts_with(dir) {
+                bail!(
+                    "`{display_path}` is inside a read-only external skill or runtime state directory; do not modify it directly"
+                );
+            }
+        }
+        if self.workspace_only_writes {
+            let ws_canon = canonical_or_ancestor_resolved(&self.workspace);
+            if check_path != ws_canon && !check_path.starts_with(&ws_canon) {
+                bail!(
+                    "`{display_path}` is outside the workspace; Dreaming may only write or edit documents inside the workspace"
                 );
             }
         }

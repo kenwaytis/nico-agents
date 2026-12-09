@@ -18,6 +18,7 @@ Commands:
   update                Update to the latest release (--check, --yes)
   uninstall             Remove the program, keeping your data (--purge)
   dream                 Run one Dreaming pass now (--force)
+  skills                Manage Agent Skills (list, show, validate, install, enable, disable, remove, migrate)
   workspace             Show or initialize the workspace (compatibility)
   quarantine            Inspect messages with an uncertain outcome
 
@@ -84,7 +85,7 @@ nico config unset <key>         remove a saved release source
 Edits rewrite only the affected key; comments and unknown keys stay.
 Keys: language, provider, model, reasoning_effort, timeout_secs, home, workspace,
 sessions, allow_write, deepseek_base, openai_base, openai_auth_base,
-context.*, dream.*, update.api_url, update.download_url (see `nico config` for the full list).
+context.*, dream.*, skills.extra_dirs, update.api_url, update.download_url (see `nico config` for the full list).
 
 '''
 auth = '''
@@ -105,6 +106,8 @@ nico chat                     interactive session (name: terminal)
 nico chat <session>           interactive, named session
 nico chat <session> <text>    one message, streamed answer
 echo <text> | nico chat <s>   read one message from stdin
+
+Use `/skill <name> [message]` to explicitly activate an enabled skill.
 
 '''
 serve = '''
@@ -187,6 +190,22 @@ nico quarantine discard <name>           delete a record
 nico quarantine retry <name> [--force-unsafe]
 
 '''
+skills = '''
+nico skills — manage procedural memory and standard Agent Skills
+
+nico skills list [--json]                        list all discovered skills
+nico skills show <name> [--source <s>] [--json]  inspect skill metadata and path
+nico skills validate [name] [--source <s>]       validate against the Agent Skills standard
+nico skills install <local-dir> [--enable]       import a local skill into imported-skills/
+nico skills enable <name> [--source <s>]         enable a skill persistently
+nico skills disable <name> [--source <s>]        disable a skill persistently
+nico skills remove <name> [--source <s>] [--yes] remove a managed or imported skill
+nico skills migrate [name] [--apply]             preview or migrate legacy skills in skills/
+
+Managed skills live in <workspace>/skills/ and are enabled by default.
+Imported skills live in <workspace>/imported-skills/ (read-only to Nico) and start disabled.
+
+'''
 no_topic = "no help for `{topic}`"
 
 [common]
@@ -208,7 +227,7 @@ cannot_write = "cannot write {path}"
 update_unknown = "unknown update option: {arg}"
 update_conflict = "use either --mirror or --download-url, not both"
 config_set_batch = "only release source settings can be saved together"
-config_unset_usage = "usage: nico config unset <update.api_url|update.download_url>"
+config_unset_usage = "usage: nico config unset <update.api_url|update.download_url|skills.extra_dirs>"
 needs_value = "{flag} needs a value"
 bad_lang = "unsupported language `{value}`; supported: {supported}"
 config_get_usage = "usage: nico config get <key>"
@@ -220,6 +239,10 @@ workspace_unknown = "unknown workspace command `{cmd}`; usage: nico workspace [i
 service_unknown = "unknown service action `{action}`; usage: nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
 auth_unknown = "unknown auth target `{target}`; usage: nico auth [deepseek|openai|ilink|status]"
 quarantine_unknown = "unknown quarantine action `{action}`; usage: nico quarantine [list|show|discard|retry] [name] [--force-unsafe]"
+skills_unknown = "unknown skills action `{action}`; usage: nico skills [list|show|validate|install|enable|disable|remove|migrate]"
+skills_missing_name = "missing skill name"
+skills_install_usage = "usage: nico skills install <local-directory> [--enable]"
+skills_extra = "unexpected argument `{arg}`"
 unknown_command = '''
 unknown command `{cmd}`
 
@@ -264,6 +287,7 @@ permissions = "Permissions"
 context = "Context"
 dreaming = "Dreaming"
 dream_model = "Dream model"
+skills_extra_dirs = "Extra skill dirs"
 
 [config.err]
 read = "cannot read the configuration file: {path}"
@@ -416,6 +440,7 @@ binary = "binary"
 config = "config"
 state = "state"
 workspace = "workspace"
+skills = "skills"
 credentials = "credentials"
 model = "model"
 channel = "channel"
@@ -439,7 +464,13 @@ cred_dir = "Credential directory"
 directory = "Directory"
 core_docs = "Core documents"
 tool_guidance = "Tool guidance"
+dream_guidance = "Dream guidance"
 sessions = "Sessions"
+skills_summary = "Catalog"
+skills_conflicts = "Name conflicts"
+skills_invalid = "Invalid skills"
+skills_legacy = "Legacy skills"
+skills_sources = "Sources"
 credential = "Credential"
 live_request = "Live request"
 wechat_cred = "WeChat credential"
@@ -466,6 +497,8 @@ no_binary_path = "cannot determine the binary path"
 missing_file = "{path} does not exist"
 allow_write_false = "legacy allow_write = false blocks startup in v0.4.0 (bash runs with OS-account privileges)"
 all_docs = "all five present"
+dream_guidance_pre_v05 = "DREAM.md predates v0.5.0 template (runtime rules already supply procedural learning guidance)"
+skills_summary = "{active} active of {total} discovered ({disabled} disabled)"
 missing_docs = "missing: {docs}"
 answered = "answered in {secs} s"
 live_skipped = "skipped (pass --network to send one small request)"
@@ -509,6 +542,9 @@ service_enable = "Run `nico service enable`"
 linger_enable = "Run `loginctl enable-linger $USER`"
 service_install = "Run `nico service install`"
 perms_open = "chmod it to 700 (directories) or 600 (files)"
+skills_conflicts = "Run `nico skills validate` and disable one copy with `nico skills disable <name> --source <source>`"
+skills_validate = "Run `nico skills validate` to inspect invalid skills"
+skills_migrate = "Run `nico skills migrate` to preview, then `nico skills migrate --apply` to upgrade safely"
 
 [doctor.detail.legacy_docs]
 one = "{docs} still mentions removed v0.3 document tools (runtime prompt overrides them with bash/read/write/edit)"
@@ -517,6 +553,18 @@ other = "{docs} still mention removed v0.3 document tools (runtime prompt overri
 [doctor.detail.sessions]
 one = "{count} record, {size}"
 other = "{count} records, {size}"
+
+[doctor.detail.skills_conflicts]
+one = "{count} name conflict: {names}"
+other = "{count} name conflicts: {names}"
+
+[doctor.detail.skills_invalid]
+one = "{count} invalid skill skipped from active catalog"
+other = "{count} invalid skills skipped from active catalog"
+
+[doctor.detail.skills_legacy]
+one = "{count} legacy non-standard skill in skills/"
+other = "{count} legacy non-standard skills in skills/"
 
 [doctor.spinner]
 asking_model = "asking the model"
@@ -1217,3 +1265,97 @@ setup_confirm = "Enable Web Tools in Awake mode?"
 config_table = "`web` must be a TOML table."
 config_provider = "`web.provider` must be `deepseek`."
 help = "Use `nico config set web.enabled false` to disable Web Tools. `web.provider` only accepts `deepseek`."
+
+[skills]
+config_table = "`skills` must be a TOML table."
+config_extra_dirs = "`skills.extra_dirs` must be an array of non-empty directory paths."
+
+[skills.source]
+managed = "managed"
+imported = "imported"
+extra = "extra:{path}"
+
+[skills.status]
+enabled = "enabled"
+enabled_legacy = "enabled (legacy)"
+enabled_shadows = "enabled (shadows {sources})"
+disabled = "disabled"
+conflict = "conflict (shadowed by {source})"
+invalid = "invalid"
+
+[skills.list]
+title = "Skills"
+empty = "No skills found. Nico learns skills in skills/, or import one with `nico skills install <dir>`."
+archived = "Archived managed skills (skills/.archived/): {names}"
+
+[skills.list.conflicts]
+one = "{count} name conflict detected; run `nico skills validate` for details."
+other = "{count} name conflicts detected; run `nico skills validate` for details."
+
+[skills.show]
+name = "Name"
+source = "Source"
+status = "Status"
+format = "Format"
+path = "Path"
+description = "Description"
+license = "License"
+compatibility = "Compatibility"
+allowed_tools = "Allowed tools"
+allowed_tools_note = "metadata only; does not grant permissions"
+metadata = "Metadata"
+extra_fields = "Extra fields"
+resources = "Resources"
+
+[skills.validate]
+title = "Skills validation"
+badge_ok = "OK"
+badge_warn = "WARN"
+badge_fail = "FAIL"
+summary = "Checked {checked}: {errors}, {warnings}."
+
+[skills.plural.skills]
+one = "{count} skill"
+other = "{count} skills"
+
+[skills.plural.errors]
+one = "{count} error"
+other = "{count} errors"
+
+[skills.plural.warnings]
+one = "{count} warning"
+other = "{count} warnings"
+
+[skills.install]
+ok_label = "Installed:"
+done = "{ok} `{name}` -> {dest}"
+enabled_note = "Skill is enabled and will be discovered on the next run."
+disabled_note = "Imported skills start disabled. Review it and run `nico skills enable {name}` to activate."
+
+[skills.enable]
+done = "{ok}: `{name}` [{source}]"
+shadowed_warn = "`{name}` is shadowed by an enabled skill in `{source}`; disable one to resolve the conflict."
+
+[skills.disable]
+done = "{ok}: `{name}` [{source}]"
+
+[skills.remove]
+readonly_extra = "Cannot remove `{name}` from read-only external directory `{path}`."
+confirm = "Remove skill `{name}` [{source}] at {path}?"
+cancelled = "Removal cancelled."
+ok_label = "Removed:"
+done = "{ok} `{name}` [{source}]"
+
+[skills.migrate]
+none = "No legacy skills need migration."
+preview_title = "Legacy skills migration preview (dry run)"
+backup_line = "Backup original -> {path}"
+apply_hint = "Run `nico skills migrate --apply` to perform these migrations."
+ok_label = "Migrated:"
+applied = "{ok} `{name}` -> {dest} (original backed up to {backup})"
+
+[skills.explicit]
+usage = "Usage: /skill <name> [message]"
+not_found = "Skill `{name}` was not found. Run `nico skills list` to see available skills."
+disabled = "Skill `{name}` is currently disabled. Enable it with `nico skills enable {name}`."
+invalid = "Skill `{name}` is invalid and cannot be activated. Inspect it with `nico skills validate {name}`."

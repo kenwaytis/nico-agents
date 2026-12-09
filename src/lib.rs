@@ -26,6 +26,7 @@ pub mod runtime;
 pub mod service;
 pub mod session;
 pub mod setup;
+pub mod skills;
 pub mod state;
 pub mod status;
 pub mod tools;

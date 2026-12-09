@@ -639,7 +639,7 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
         async move {
             activity.poke();
             let _busy = activity.enter();
-            agent::run_turn(&settings, &session, &text, false).await
+            agent::run_channel_turn(&settings, &session, &text).await
         }
     };
     let shutdown = async move {

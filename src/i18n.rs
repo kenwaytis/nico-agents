@@ -523,6 +523,7 @@ mod tests {
             "uninstall",
             "dream",
             "quarantine",
+            "skills",
         ] {
             used.insert(format!("help.{topic}"));
         }

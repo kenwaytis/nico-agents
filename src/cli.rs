@@ -13,7 +13,7 @@ use crate::{
     config::Config,
     configure, doctor, dream, i18n,
     ilink::{self, Endpoint},
-    install, paths, service, setup, state, status, uninstall, update,
+    install, paths, service, setup, skills, state, status, uninstall, update,
     ux::{Accent, Depth, Ui},
 };
 use anyhow::{Context, Result, bail};
@@ -75,6 +75,45 @@ pub enum Command {
         action: String,
         name: Option<String>,
         force: bool,
+    },
+    Skills(SkillsCommand),
+}
+
+#[derive(Debug)]
+pub enum SkillsCommand {
+    List {
+        json: bool,
+    },
+    Show {
+        name: String,
+        source: Option<String>,
+        json: bool,
+    },
+    Validate {
+        name: Option<String>,
+        source: Option<String>,
+        json: bool,
+    },
+    Install {
+        path: String,
+        enable: bool,
+    },
+    Enable {
+        name: String,
+        source: Option<String>,
+    },
+    Disable {
+        name: String,
+        source: Option<String>,
+    },
+    Remove {
+        name: String,
+        source: Option<String>,
+        yes: bool,
+    },
+    Migrate {
+        name: Option<String>,
+        apply: bool,
     },
 }
 
@@ -268,6 +307,105 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
                 force,
             })
         }
+        "skills" | "skill" => {
+            if help {
+                return Ok(Command::Help(Some("skills".into())));
+            }
+            let action = if args.is_empty() {
+                "list".to_owned()
+            } else {
+                args.remove(0)
+            };
+            match action.as_str() {
+                "list" | "ls" => {
+                    let json = take_flag(&mut args, &["--json"]);
+                    if let Some(extra) = args.first() {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", extra)]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::List { json }))
+                }
+                "show" => {
+                    let json = take_flag(&mut args, &["--json"]);
+                    let source = take_value(&mut args, &["--source", "-s"])?;
+                    let name = args
+                        .first()
+                        .cloned()
+                        .with_context(|| t("cli.err.skills_missing_name"))?;
+                    if args.len() > 1 {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", &args[1])]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::Show { name, source, json }))
+                }
+                "validate" | "check" => {
+                    let json = take_flag(&mut args, &["--json"]);
+                    let source = take_value(&mut args, &["--source", "-s"])?;
+                    let name = args.first().cloned();
+                    if args.len() > 1 {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", &args[1])]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::Validate {
+                        name,
+                        source,
+                        json,
+                    }))
+                }
+                "install" => {
+                    let enable = take_flag(&mut args, &["--enable"]);
+                    let path = args
+                        .first()
+                        .cloned()
+                        .with_context(|| t("cli.err.skills_install_usage"))?;
+                    if args.len() > 1 {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", &args[1])]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::Install { path, enable }))
+                }
+                "enable" => {
+                    let source = take_value(&mut args, &["--source", "-s"])?;
+                    let name = args
+                        .first()
+                        .cloned()
+                        .with_context(|| t("cli.err.skills_missing_name"))?;
+                    if args.len() > 1 {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", &args[1])]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::Enable { name, source }))
+                }
+                "disable" => {
+                    let source = take_value(&mut args, &["--source", "-s"])?;
+                    let name = args
+                        .first()
+                        .cloned()
+                        .with_context(|| t("cli.err.skills_missing_name"))?;
+                    if args.len() > 1 {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", &args[1])]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::Disable { name, source }))
+                }
+                "remove" | "rm" => {
+                    let source = take_value(&mut args, &["--source", "-s"])?;
+                    let yes = take_flag(&mut args, &["--yes", "-y"]);
+                    let name = args
+                        .first()
+                        .cloned()
+                        .with_context(|| t("cli.err.skills_missing_name"))?;
+                    if args.len() > 1 {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", &args[1])]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::Remove { name, source, yes }))
+                }
+                "migrate" => {
+                    let apply = take_flag(&mut args, &["--apply"]);
+                    let _dry_run = take_flag(&mut args, &["--dry-run"]);
+                    let name = args.first().cloned();
+                    if args.len() > 1 {
+                        bail!("{}", tr("cli.err.skills_extra", &[("arg", &args[1])]));
+                    }
+                    Ok(Command::Skills(SkillsCommand::Migrate { name, apply }))
+                }
+                other => bail!("{}", tr("cli.err.skills_unknown", &[("action", &other)])),
+            }
+        }
         other => bail!("{}", tr("cli.err.unknown_command", &[("cmd", &other)])),
     }
 }
@@ -370,7 +508,17 @@ pub async fn main() -> Result<i32> {
     if let Command::Setup(options) = &mut command {
         options.language_source = language_source;
     }
-    let machine = json_hint && matches!(command, Command::Status { .. } | Command::Doctor { .. });
+    let machine = json_hint
+        && matches!(
+            command,
+            Command::Status { .. }
+                | Command::Doctor { .. }
+                | Command::Skills(
+                    SkillsCommand::List { .. }
+                        | SkillsCommand::Show { .. }
+                        | SkillsCommand::Validate { .. }
+                )
+        );
     let ui = if machine { Ui::plain() } else { ui };
     let result = run(command, ui.clone()).await;
     match result {
@@ -478,7 +626,8 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             Ok(OK)
         }
         Command::ConfigUnset(key) => {
-            if crate::release_source::Source::from_key(&key).is_none() {
+            if crate::release_source::Source::from_key(&key).is_none() && key != "skills.extra_dirs"
+            {
                 bail!("{}", t("cli.err.config_unset_usage"));
             }
             let path = configure::unset(&key)?;
@@ -516,6 +665,7 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             name,
             force,
         } => quarantine_command(&action, name.as_deref(), force),
+        Command::Skills(sub) => skills_command(&ui, sub),
     }
 }
 
@@ -970,8 +1120,13 @@ fn workspace_status(settings: &agent::Settings) -> Result<()> {
         settings.home.display()
     ));
     for mode in [agent::Mode::Awake, agent::Mode::Dreaming] {
-        let context =
-            crate::workspace::build_system_prompt(&settings.workspace, mode, &settings.context)?;
+        let context = crate::workspace::build_system_prompt_with_skills(
+            &settings.workspace,
+            Some(&settings.home),
+            &settings.skills.extra_dirs,
+            mode,
+            &settings.context,
+        )?;
         let mode_label = match mode {
             agent::Mode::Awake => t("workspace.mode.awake"),
             agent::Mode::Dreaming => t("workspace.mode.dreaming"),
@@ -1098,6 +1253,577 @@ fn quarantine_command(action: &str, name: Option<&str>, force: bool) -> Result<i
     Ok(OK)
 }
 
+fn skills_source_label(source: &skills::SkillSource) -> String {
+    match source.kind {
+        skills::SourceKind::Managed => t("skills.source.managed"),
+        skills::SourceKind::Imported => t("skills.source.imported"),
+        skills::SourceKind::Extra(_) => {
+            tr("skills.source.extra", &[("path", &source.root.display())])
+        }
+    }
+}
+
+fn skills_status_label(ui: &Ui, skill: &skills::DiscoveredSkill) -> String {
+    match &skill.status {
+        skills::SkillStatus::Enabled => {
+            if skill.is_legacy() {
+                ui.warn(&t("skills.status.enabled_legacy"))
+            } else if !skill.shadows.is_empty() {
+                ui.warn(&tr(
+                    "skills.status.enabled_shadows",
+                    &[("sources", &skill.shadows.join(", "))],
+                ))
+            } else {
+                ui.ok(&t("skills.status.enabled"))
+            }
+        }
+        skills::SkillStatus::Disabled => ui.dim(&t("skills.status.disabled")),
+        skills::SkillStatus::ConflictShadowed { by_source } => {
+            ui.warn(&tr("skills.status.conflict", &[("source", by_source)]))
+        }
+        skills::SkillStatus::Invalid => ui.fail(&t("skills.status.invalid")),
+    }
+}
+
+fn skill_to_json(skill: &skills::DiscoveredSkill) -> serde_json::Value {
+    let issues: Vec<serde_json::Value> = skill
+        .issues
+        .iter()
+        .map(|i| {
+            serde_json::json!({
+                "severity": match i.severity {
+                    skills::Severity::Error => "error",
+                    skills::Severity::Warning => "warning",
+                },
+                "code": i.code,
+                "message": i.message,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "name": skill.name,
+        "description": skill.description,
+        "source": skill.source.id(),
+        "source_kind": skill.source.kind_name(),
+        "read_only": skill.source.is_read_only(),
+        "format": skill.format.as_str(),
+        "status": skill.status.code(),
+        "enabled": skill.enabled,
+        "shadows": skill.shadows,
+        "path": skill.skill_file,
+        "prompt_path": skill.prompt_path,
+        "license": skill.metadata.as_ref().and_then(|m| m.license.clone()),
+        "compatibility": skill.metadata.as_ref().and_then(|m| m.compatibility.clone()),
+        "allowed_tools": skill.metadata.as_ref().map(|m| m.allowed_tools.clone()).unwrap_or_default(),
+        "metadata": skill.metadata.as_ref().map(|m| m.metadata.clone()).unwrap_or_default(),
+        "extra_fields": skill.metadata.as_ref().map(|m| m.extra_fields.clone()).unwrap_or_default(),
+        "resources": {
+            "scripts": skill.resources.scripts,
+            "references": skill.resources.references,
+            "assets": skill.resources.assets,
+            "changelog": skill.resources.has_changelog,
+        },
+        "issues": issues,
+    })
+}
+
+fn skills_command(ui: &Ui, sub: SkillsCommand) -> Result<i32> {
+    let settings = settings()?;
+    match sub {
+        SkillsCommand::List { json } => {
+            let catalog = skills::discover(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+            )?;
+            if json {
+                let payload = serde_json::json!({
+                    "skills": catalog.skills.iter().map(skill_to_json).collect::<Vec<_>>(),
+                    "conflicts": catalog.conflicts.iter().map(|c| serde_json::json!({
+                        "name": c.name,
+                        "winner_source": c.winner_source,
+                        "winner_path": c.winner_path,
+                        "shadowed_source": c.shadowed_source,
+                        "shadowed_path": c.shadowed_path,
+                    })).collect::<Vec<_>>(),
+                    "archived_managed": catalog.archived_managed,
+                    "source_warnings": catalog.source_warnings.iter().map(|w| serde_json::json!({
+                        "source": w.source_id,
+                        "path": w.path,
+                        "message": w.message,
+                    })).collect::<Vec<_>>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+                return Ok(OK);
+            }
+            crate::ux::line("");
+            crate::ux::line(format!("  {}", ui.title(&t("skills.list.title"))));
+            crate::ux::line("");
+            if catalog.skills.is_empty() {
+                crate::ux::line(format!("  {}", ui.dim(&t("skills.list.empty"))));
+                crate::ux::line("");
+                return Ok(OK);
+            }
+            let name_col = catalog
+                .skills
+                .iter()
+                .map(|s| crate::ux::display_width(&s.name))
+                .max()
+                .unwrap_or(12)
+                .clamp(12, 32);
+            for skill in &catalog.skills {
+                let status = skills_status_label(ui, skill);
+                let src = skills_source_label(&skill.source);
+                let desc = skills::one_line_description(&skill.description);
+                let short_desc: String = if desc.chars().count() > 72 {
+                    format!("{}…", desc.chars().take(71).collect::<String>())
+                } else {
+                    desc
+                };
+                crate::ux::line(format!(
+                    "  {}  [{}]  {}",
+                    crate::ux::pad_right(&skill.name, name_col),
+                    src,
+                    status
+                ));
+                if !short_desc.is_empty() {
+                    crate::ux::line(format!("    {}", ui.dim(&short_desc)));
+                }
+            }
+            if !catalog.conflicts.is_empty() {
+                crate::ux::line("");
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.warn(&tn(
+                        "skills.list.conflicts",
+                        catalog.conflicts.len() as u64,
+                        &[],
+                    ))
+                ));
+            }
+            if !catalog.archived_managed.is_empty() {
+                crate::ux::line("");
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.dim(&tr(
+                        "skills.list.archived",
+                        &[("names", &catalog.archived_managed.join(", "))],
+                    ))
+                ));
+            }
+            for warn in &catalog.source_warnings {
+                crate::ux::line(format!("  {}", ui.warn(&warn.message)));
+            }
+            crate::ux::line("");
+            Ok(OK)
+        }
+        SkillsCommand::Show { name, source, json } => {
+            let catalog = skills::discover(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+            )?;
+            let skill = skills::resolve_single(&catalog, &name, source.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&skill_to_json(skill))?);
+                return Ok(OK);
+            }
+            let labels = [
+                t("skills.show.name"),
+                t("skills.show.source"),
+                t("skills.show.status"),
+                t("skills.show.format"),
+                t("skills.show.path"),
+                t("skills.show.description"),
+                t("skills.show.license"),
+                t("skills.show.compatibility"),
+                t("skills.show.allowed_tools"),
+                t("skills.show.metadata"),
+                t("skills.show.extra_fields"),
+                t("skills.show.resources"),
+            ];
+            let col = labels
+                .iter()
+                .map(|s| crate::ux::display_width(s))
+                .max()
+                .unwrap_or(14)
+                .max(14);
+            crate::ux::line("");
+            crate::ux::line(format!("  {}", ui.title(&skill.name)));
+            crate::ux::line("");
+            crate::ux::line(ui.row(&t("skills.show.name"), &skill.name, col));
+            crate::ux::line(ui.row(
+                &t("skills.show.source"),
+                &skills_source_label(&skill.source),
+                col,
+            ));
+            crate::ux::line(ui.row(
+                &t("skills.show.status"),
+                &skills_status_label(ui, skill),
+                col,
+            ));
+            crate::ux::line(ui.row(&t("skills.show.format"), skill.format.as_str(), col));
+            crate::ux::line(ui.row(
+                &t("skills.show.path"),
+                &skill.skill_file.display().to_string(),
+                col,
+            ));
+            if !skill.description.is_empty() {
+                crate::ux::line(ui.row(
+                    &t("skills.show.description"),
+                    &skills::one_line_description(&skill.description),
+                    col,
+                ));
+            }
+            if let Some(meta) = &skill.metadata {
+                if let Some(lic) = &meta.license {
+                    crate::ux::line(ui.row(&t("skills.show.license"), lic, col));
+                }
+                if let Some(compat) = &meta.compatibility {
+                    crate::ux::line(ui.row(&t("skills.show.compatibility"), compat, col));
+                }
+                if let Some(raw) = &meta.allowed_tools_raw {
+                    crate::ux::line(ui.row(
+                        &t("skills.show.allowed_tools"),
+                        &format!("{raw} ({})", t("skills.show.allowed_tools_note")),
+                        col,
+                    ));
+                }
+                if !meta.metadata.is_empty() {
+                    let pairs: Vec<String> = meta
+                        .metadata
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect();
+                    crate::ux::line(ui.row(&t("skills.show.metadata"), &pairs.join(", "), col));
+                }
+                if !meta.extra_fields.is_empty() {
+                    let keys: Vec<&str> = meta.extra_fields.keys().map(String::as_str).collect();
+                    crate::ux::line(ui.row(&t("skills.show.extra_fields"), &keys.join(", "), col));
+                }
+            }
+            let mut res_parts = Vec::new();
+            if !skill.resources.scripts.is_empty() {
+                res_parts.push(format!("scripts({})", skill.resources.scripts.len()));
+            }
+            if !skill.resources.references.is_empty() {
+                res_parts.push(format!("references({})", skill.resources.references.len()));
+            }
+            if !skill.resources.assets.is_empty() {
+                res_parts.push(format!("assets({})", skill.resources.assets.len()));
+            }
+            if skill.resources.has_changelog {
+                res_parts.push("CHANGELOG.md".to_owned());
+            }
+            if !res_parts.is_empty() {
+                crate::ux::line(ui.row(&t("skills.show.resources"), &res_parts.join(", "), col));
+            }
+            if !skill.issues.is_empty() {
+                crate::ux::line("");
+                for issue in &skill.issues {
+                    let rendered = match issue.severity {
+                        skills::Severity::Error => ui.fail(&issue.message),
+                        skills::Severity::Warning => ui.warn(&issue.message),
+                    };
+                    crate::ux::line(format!("  {rendered}"));
+                }
+            }
+            crate::ux::line("");
+            Ok(OK)
+        }
+        SkillsCommand::Validate { name, source, json } => {
+            let catalog = skills::discover(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+            )?;
+            let selected: Vec<&skills::DiscoveredSkill> = match name.as_deref() {
+                Some(name) => vec![skills::resolve_single(&catalog, name, source.as_deref())?],
+                None => catalog
+                    .skills
+                    .iter()
+                    .filter(|s| {
+                        source
+                            .as_deref()
+                            .map(|sel| s.source.matches_selector(sel))
+                            .unwrap_or(true)
+                    })
+                    .collect(),
+            };
+            let errors: usize = selected
+                .iter()
+                .map(|s| {
+                    s.issues
+                        .iter()
+                        .filter(|i| i.severity == skills::Severity::Error)
+                        .count()
+                })
+                .sum();
+            let warnings: usize = selected
+                .iter()
+                .map(|s| {
+                    s.issues
+                        .iter()
+                        .filter(|i| i.severity == skills::Severity::Warning)
+                        .count()
+                })
+                .sum();
+            if json {
+                let payload = serde_json::json!({
+                    "checked": selected.len(),
+                    "errors": errors,
+                    "warnings": warnings,
+                    "skills": selected.iter().map(|s| skill_to_json(s)).collect::<Vec<_>>(),
+                    "source_warnings": catalog.source_warnings.iter().map(|w| serde_json::json!({
+                        "source": w.source_id,
+                        "path": w.path,
+                        "message": w.message,
+                    })).collect::<Vec<_>>(),
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+                return Ok(if errors == 0 { OK } else { FAILURE });
+            }
+            crate::ux::line("");
+            crate::ux::line(format!("  {}", ui.title(&t("skills.validate.title"))));
+            crate::ux::line("");
+            if selected.is_empty() {
+                crate::ux::line(format!("  {}", ui.dim(&t("skills.list.empty"))));
+                crate::ux::line("");
+                return Ok(OK);
+            }
+            for skill in &selected {
+                let badge = if skill.has_errors() {
+                    ui.fail(&t("skills.validate.badge_fail"))
+                } else if skill.has_warnings() {
+                    ui.warn(&t("skills.validate.badge_warn"))
+                } else {
+                    ui.ok(&t("skills.validate.badge_ok"))
+                };
+                crate::ux::line(format!(
+                    "  {badge}  {} [{}] ({})",
+                    skill.name,
+                    skill.source.id(),
+                    skill.skill_file.display()
+                ));
+                for issue in &skill.issues {
+                    let msg = match issue.severity {
+                        skills::Severity::Error => ui.fail(&issue.message),
+                        skills::Severity::Warning => ui.warn(&issue.message),
+                    };
+                    crate::ux::line(format!("      {msg}"));
+                }
+            }
+            for warn in &catalog.source_warnings {
+                crate::ux::line(format!("  {}", ui.warn(&warn.message)));
+            }
+            crate::ux::line("");
+            let checked = tn("skills.plural.skills", selected.len() as u64, &[]);
+            let err_text = tn("skills.plural.errors", errors as u64, &[]);
+            let warn_text = tn("skills.plural.warnings", warnings as u64, &[]);
+            crate::ux::line(format!(
+                "  {}",
+                tr(
+                    "skills.validate.summary",
+                    &[
+                        ("checked", &checked),
+                        ("errors", &err_text),
+                        ("warnings", &warn_text),
+                    ],
+                )
+            ));
+            crate::ux::line("");
+            Ok(if errors == 0 { OK } else { FAILURE })
+        }
+        SkillsCommand::Install { path, enable } => {
+            let expanded = paths::expand_tilde(&path)?;
+            let outcome =
+                skills::install_local(&settings.workspace, &settings.home, &expanded, enable)?;
+            crate::ux::line(tr(
+                "skills.install.done",
+                &[
+                    ("ok", &ui.ok(&t("skills.install.ok_label"))),
+                    ("name", &outcome.name),
+                    ("dest", &outcome.destination.display()),
+                ],
+            ));
+            if outcome.enabled {
+                crate::ux::line(format!("  {}", ui.ok(&t("skills.install.enabled_note"))));
+            } else {
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.dim(&tr(
+                        "skills.install.disabled_note",
+                        &[("name", &outcome.name)],
+                    ))
+                ));
+            }
+            for warn in &outcome.warnings {
+                crate::ux::line(format!("  {}", ui.warn(&warn.message)));
+            }
+            Ok(OK)
+        }
+        SkillsCommand::Enable { name, source } => {
+            let updated = skills::set_enabled(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+                &name,
+                source.as_deref(),
+                true,
+            )?;
+            crate::ux::line(tr(
+                "skills.enable.done",
+                &[
+                    ("ok", &ui.ok(&t("skills.status.enabled"))),
+                    ("name", &updated.name),
+                    ("source", &updated.source.id()),
+                ],
+            ));
+            if let skills::SkillStatus::ConflictShadowed { by_source } = &updated.status {
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.warn(&tr(
+                        "skills.enable.shadowed_warn",
+                        &[("name", &updated.name), ("source", by_source)],
+                    ))
+                ));
+            }
+            Ok(OK)
+        }
+        SkillsCommand::Disable { name, source } => {
+            let updated = skills::set_enabled(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+                &name,
+                source.as_deref(),
+                false,
+            )?;
+            crate::ux::line(tr(
+                "skills.disable.done",
+                &[
+                    ("ok", &ui.ok(&t("skills.status.disabled"))),
+                    ("name", &updated.name),
+                    ("source", &updated.source.id()),
+                ],
+            ));
+            Ok(OK)
+        }
+        SkillsCommand::Remove { name, source, yes } => {
+            let catalog = skills::discover(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+            )?;
+            let target = skills::resolve_single(&catalog, &name, source.as_deref())?;
+            if matches!(target.source.kind, skills::SourceKind::Extra(_)) {
+                bail!(
+                    "{}",
+                    tr(
+                        "skills.remove.readonly_extra",
+                        &[
+                            ("name", &target.name),
+                            ("path", &target.source.root.display()),
+                        ],
+                    )
+                );
+            }
+            let target_path = if target.format == skills::SkillFormat::LegacySingleFile {
+                target.skill_file.clone()
+            } else {
+                target.dir_path.clone()
+            };
+            if !yes {
+                let terminal = crate::prompt::Terminal::detect(ui.clone());
+                let question = tr(
+                    "skills.remove.confirm",
+                    &[
+                        ("name", &target.name),
+                        ("source", &target.source.id()),
+                        ("path", &target_path.display()),
+                    ],
+                );
+                if !terminal.confirm(&question, false)? {
+                    crate::ux::line(format!("  {}", ui.dim(&t("skills.remove.cancelled"))));
+                    return Ok(OK);
+                }
+            }
+            let removed = skills::remove_skill(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+                &name,
+                Some(&target.source.id()),
+            )?;
+            crate::ux::line(tr(
+                "skills.remove.done",
+                &[
+                    ("ok", &ui.ok(&t("skills.remove.ok_label"))),
+                    ("name", &removed.name),
+                    ("source", &removed.source.id()),
+                ],
+            ));
+            Ok(OK)
+        }
+        SkillsCommand::Migrate { name, apply } => {
+            let plans = skills::plan_migrations(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+                name.as_deref(),
+            )?;
+            if plans.is_empty() {
+                crate::ux::line(format!("  {}", ui.dim(&t("skills.migrate.none"))));
+                return Ok(OK);
+            }
+            if !apply {
+                crate::ux::line("");
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.title(&t("skills.migrate.preview_title"))
+                ));
+                crate::ux::line("");
+                for plan in &plans {
+                    crate::ux::line(format!(
+                        "  {} -> {}",
+                        plan.source_path.display(),
+                        plan.target_path.display()
+                    ));
+                    crate::ux::line(format!(
+                        "    {}",
+                        ui.dim(&tr(
+                            "skills.migrate.backup_line",
+                            &[("path", &plan.backup_path.display())],
+                        ))
+                    ));
+                }
+                crate::ux::line("");
+                crate::ux::line(format!("  {}", ui.dim(&t("skills.migrate.apply_hint"))));
+                crate::ux::line("");
+                return Ok(OK);
+            }
+            let applied = skills::apply_migrations(
+                &settings.workspace,
+                &settings.home,
+                &settings.skills.extra_dirs,
+                name.as_deref(),
+            )?;
+            for plan in &applied {
+                crate::ux::line(tr(
+                    "skills.migrate.applied",
+                    &[
+                        ("ok", &ui.ok(&t("skills.migrate.ok_label"))),
+                        ("name", &plan.new_name),
+                        ("dest", &plan.target_path.display()),
+                        ("backup", &plan.backup_path.display()),
+                    ],
+                ));
+            }
+            Ok(OK)
+        }
+    }
+}
+
 /// Detailed help for one topic.
 pub fn help_text(topic: Option<&str>) -> String {
     const TOPICS: &[&str] = &[
@@ -1114,6 +1840,7 @@ pub fn help_text(topic: Option<&str>) -> String {
         "uninstall",
         "dream",
         "quarantine",
+        "skills",
     ];
     let key = match topic {
         None => "help.main".to_owned(),
@@ -1293,6 +2020,7 @@ mod tests {
             Some("uninstall"),
             Some("dream"),
             Some("quarantine"),
+            Some("skills"),
         ] {
             let text = help_text(topic);
             assert!(!text.is_empty(), "{topic:?}");

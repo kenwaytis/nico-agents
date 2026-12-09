@@ -382,6 +382,83 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                 ),
             );
         }
+        if crate::workspace::dream_guidance_is_pre_v05(&config.workspace) {
+            report.push_loc(
+                "workspace",
+                key("doctor.check.dream_guidance"),
+                Level::Info,
+                t_both("doctor.detail.dream_guidance_pre_v05"),
+            );
+        }
+
+        // --- skills -------------------------------------------------------
+        if let Ok(catalog) =
+            crate::skills::discover(&config.workspace, &config.home, &config.skills.extra_dirs)
+        {
+            let active = catalog.active_skills().len();
+            let total = catalog.skills.len();
+            let disabled = catalog.disabled_count();
+            report.push_loc(
+                "skills",
+                key("doctor.check.skills_summary"),
+                if total == 0 { Level::Info } else { Level::Ok },
+                tr_both(
+                    "doctor.detail.skills_summary",
+                    &[
+                        ("active", &active),
+                        ("total", &total),
+                        ("disabled", &disabled),
+                    ],
+                ),
+            );
+            if !catalog.conflicts.is_empty() {
+                let names: Vec<&str> = catalog.conflicts.iter().map(|c| c.name.as_str()).collect();
+                let joined = names.join(", ");
+                report
+                    .push_loc(
+                        "skills",
+                        key("doctor.check.skills_conflicts"),
+                        Level::Warn,
+                        tn_both(
+                            "doctor.detail.skills_conflicts",
+                            catalog.conflicts.len() as u64,
+                            &[("names", &joined)],
+                        ),
+                    )
+                    .advice_loc(t_both("doctor.advice.skills_conflicts"));
+            }
+            let invalid = catalog.invalid_count();
+            if invalid > 0 {
+                report
+                    .push_loc(
+                        "skills",
+                        key("doctor.check.skills_invalid"),
+                        Level::Warn,
+                        tn_both("doctor.detail.skills_invalid", invalid as u64, &[]),
+                    )
+                    .advice_loc(t_both("doctor.advice.skills_validate"));
+            }
+            let legacy = catalog.legacy_count();
+            if legacy > 0 {
+                report
+                    .push_loc(
+                        "skills",
+                        key("doctor.check.skills_legacy"),
+                        Level::Warn,
+                        tn_both("doctor.detail.skills_legacy", legacy as u64, &[]),
+                    )
+                    .advice_loc(t_both("doctor.advice.skills_migrate"));
+            }
+            if !catalog.source_warnings.is_empty() {
+                let first = catalog.source_warnings[0].message.clone();
+                report.push_loc(
+                    "skills",
+                    key("doctor.check.skills_sources"),
+                    Level::Warn,
+                    (first.clone(), first),
+                );
+            }
+        }
 
         // --- credentials --------------------------------------------------
         // The wording matches `status`: a stored key is not an authenticated
@@ -784,6 +861,7 @@ fn section_title(section: &str) -> String {
         "config" => t("doctor.section.config"),
         "state" => t("doctor.section.state"),
         "workspace" => t("doctor.section.workspace"),
+        "skills" => t("doctor.section.skills"),
         "credentials" => t("doctor.section.credentials"),
         "model" => t("doctor.section.model"),
         "channel" => t("doctor.section.channel"),

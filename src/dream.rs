@@ -450,14 +450,14 @@ fn experience_prompt(experience: &Experience, checkpoint: &Checkpoint, started: 
         || checkpoint.last_status == RUNNING_STATUS
     {
         prompt.push_str(&format!(
-            "注意：上一次整理没有正常结束（{}），可能已经改过部分文档。动手之前先读相关文档，避免把同样的内容再写一遍。\n",
+            "注意：上一次整理没有正常结束（{}），可能已经改过部分记忆文档或 skills/。动手之前先检查相关文档和现有 skills/，避免重复创建或重复写入。\n",
             checkpoint.last_status
         ));
     }
     if experience.sessions == 0 {
         prompt.push_str(
             "\n自上次整理以来没有新的经历记录。这次不要凭空编造内容；\
-             只有在明显能改善现有文档结构或修正矛盾时才做少量修改，否则直接说明无需整理。\n",
+             只有在明显能改善现有文档结构、合并重复技能或修正矛盾时才做少量修改，否则直接说明无需整理。\n",
         );
         return prompt;
     }
@@ -469,8 +469,7 @@ fn experience_prompt(experience: &Experience, checkpoint: &Checkpoint, started: 
         prompt.push_str("\n（还有更多新经历没有纳入本次，会在下次整理中处理。）\n");
     }
     prompt.push_str(
-        "\n请按 DREAM.md 的指导整理这些经历：只更新确实需要更新的文档，不要全量重写。\
-         完成后用几行说明你改了什么。\n",
+        "\n请按 DREAM.md 和系统规则整理这些经历：同时关注陈述性记忆（USER.md / MEMORY.md / 主题文档）与程序性记忆（skills/ 中的标准 Agent Skills）。只更新确实有真实依据的内容，不要全量重写，不要修改 imported-skills/，也不要执行任何外部业务操作。完成后用几行说明你改了什么（若无需改动也请直接说明）。\n",
     );
     prompt
 }
@@ -618,6 +617,7 @@ mod tests {
             allow_write: true,
             context: ContextConfig::default(),
             dream: DreamConfig::default(),
+            skills: crate::config::SkillsConfig::default(),
             web_enabled: false,
             web_test_base: None,
             credentials_dir: Some(dir.join("creds")),

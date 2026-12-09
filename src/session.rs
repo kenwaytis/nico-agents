@@ -179,20 +179,37 @@ pub fn collapse(text: &str) -> String {
 /// readable and cheap enough to include in a prompt.
 pub fn render_turn(turn: &[Value], max_text: usize) -> Vec<String> {
     let mut calls: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut skills_used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for message in turn {
+        if let Some(skill) = message.get("_skill").and_then(Value::as_str)
+            && !skill.is_empty()
+        {
+            skills_used.insert(skill.to_owned());
+        }
         if let Some(items) = message["tool_calls"].as_array() {
             for call in items {
                 let id = call["id"].as_str().unwrap_or("").to_owned();
                 let name = call["function"]["name"].as_str().unwrap_or("tool");
                 let arguments = call["function"]["arguments"].as_str().unwrap_or("");
+                if name == "read"
+                    && let Ok(parsed_args) = serde_json::from_str::<Value>(arguments)
+                    && let Some(path) = parsed_args.get("path").and_then(Value::as_str)
+                    && let Some(skill_name) = crate::skills::skill_name_from_read_path(path)
+                {
+                    skills_used.insert(skill_name);
+                }
                 calls.insert(
                     id,
-                    format!("{name}({})", truncate_chars(&collapse(arguments), 120)),
+                    format!("{name}({})", truncate_chars(&collapse(arguments), 180)),
                 );
             }
         }
     }
     let mut lines = Vec::new();
+    if !skills_used.is_empty() {
+        let joined: Vec<&str> = skills_used.iter().map(String::as_str).collect();
+        lines.push(format!("skills used: {}", joined.join(", ")));
+    }
     for message in turn {
         let at = message["_at"]
             .as_u64()

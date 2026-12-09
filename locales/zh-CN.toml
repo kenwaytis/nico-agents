@@ -18,6 +18,7 @@ nico — 一只记性很好的小助手
   update                更新到最新版本（--check、--yes）
   uninstall             卸载程序，保留你的数据（--purge）
   dream                 立即执行一次“做梦”整理（--force）
+  skills                管理 Agent Skills（list、show、validate、install、enable、disable、remove、migrate）
   workspace             查看或初始化工作区（兼容旧命令）
   quarantine            查看结果不确定的消息
 
@@ -82,7 +83,7 @@ nico config unset <key>         移除已保存的发布源
 修改只会改写对应的键；注释和未知的键都会保留。
 可用的键：language、provider、model、reasoning_effort、timeout_secs、home、
 workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
-context.*、dream.*, update.api_url, update.download_url（完整列表见 `nico config`）。
+context.*、dream.*、skills.extra_dirs、update.api_url、update.download_url（完整列表见 `nico config`）。
 
 '''
 auth = '''
@@ -103,6 +104,8 @@ nico chat                     交互式会话（名称：terminal）
 nico chat <session>           交互式的命名会话
 nico chat <session> <text>    发送一条消息，流式显示回复
 echo <text> | nico chat <s>   从标准输入读取一条消息
+
+可用 `/skill <名称> [消息]` 显式激活已启用的技能。
 
 '''
 serve = '''
@@ -184,6 +187,22 @@ nico quarantine discard <name>           删除一条记录
 nico quarantine retry <name> [--force-unsafe]
 
 '''
+skills = '''
+nico skills — 管理程序性记忆与标准 Agent Skills
+
+nico skills list [--json]                        列出全部已发现的技能
+nico skills show <name> [--source <s>] [--json]  查看技能详情与实际路径
+nico skills validate [name] [--source <s>]       按 Agent Skills 标准校验技能
+nico skills install <local-dir> [--enable]       从本地目录导入技能到 imported-skills/
+nico skills enable <name> [--source <s>]         持久化启用技能
+nico skills disable <name> [--source <s>]        持久化停用技能
+nico skills remove <name> [--source <s>] [--yes] 移除自主或已导入的技能
+nico skills migrate [name] [--apply]             预览或安全迁移 skills/ 中的旧版技能
+
+自主技能位于 <workspace>/skills/，默认启用。
+导入技能位于 <workspace>/imported-skills/（对 Nico 只读），安装后默认停用。
+
+'''
 no_topic = "没有关于 `{topic}` 的帮助"
 
 [common]
@@ -205,7 +224,7 @@ cannot_write = "无法写入 {path}"
 update_unknown = "未知的更新选项：{arg}"
 update_conflict = "--mirror 与 --download-url 只能选用其一"
 config_set_batch = "只有发布源配置项可以一次保存多项"
-config_unset_usage = "用法：nico config unset <update.api_url|update.download_url>"
+config_unset_usage = "用法：nico config unset <update.api_url|update.download_url|skills.extra_dirs>"
 needs_value = "{flag} 需要一个值"
 bad_lang = "不支持的语言 `{value}`；支持的语言：{supported}"
 config_get_usage = "用法：nico config get <key>"
@@ -217,6 +236,10 @@ workspace_unknown = "未知的 workspace 子命令 `{cmd}`；用法：nico works
 service_unknown = "未知的 service 操作 `{action}`；用法：nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
 auth_unknown = "未知的 auth 目标 `{target}`；用法：nico auth [deepseek|openai|ilink|status]"
 quarantine_unknown = "未知的 quarantine 操作 `{action}`；用法：nico quarantine [list|show|discard|retry] [name] [--force-unsafe]"
+skills_unknown = "未知的 skills 操作 `{action}`；用法：nico skills [list|show|validate|install|enable|disable|remove|migrate]"
+skills_missing_name = "缺少技能名称"
+skills_install_usage = "用法：nico skills install <本地目录> [--enable]"
+skills_extra = "多余的参数 `{arg}`"
 unknown_command = '''
 未知命令 `{cmd}`
 
@@ -261,6 +284,7 @@ permissions = "执行权限"
 context = "上下文预算"
 dreaming = "做梦整理"
 dream_model = "做梦模型"
+skills_extra_dirs = "外部技能目录"
 
 [config.err]
 read = "无法读取配置文件：{path}"
@@ -413,6 +437,7 @@ binary = "程序文件"
 config = "配置文件"
 state = "状态目录"
 workspace = "工作区"
+skills = "技能"
 credentials = "凭据目录"
 model = "模型"
 channel = "通讯渠道"
@@ -436,7 +461,13 @@ cred_dir = "凭据目录"
 directory = "目录"
 core_docs = "核心文档"
 tool_guidance = "工具说明"
+dream_guidance = "做梦说明"
 sessions = "会话记录"
+skills_summary = "技能目录"
+skills_conflicts = "名称冲突"
+skills_invalid = "无效技能"
+skills_legacy = "旧版技能"
+skills_sources = "技能来源"
 credential = "模型凭据"
 live_request = "实时连通性测试"
 wechat_cred = "微信凭据"
@@ -463,6 +494,8 @@ no_binary_path = "无法确定当前程序路径"
 missing_file = "{path} 不存在"
 allow_write_false = "旧版 allow_write = false 在 v0.4.0 中会阻止启动（bash 以 OS 账户权限运行）"
 all_docs = "全部五个核心文档均已存在"
+dream_guidance_pre_v05 = "DREAM.md 仍为 v0.5.0 之前的模板（运行时规则已自动补充程序性学习能力）"
+skills_summary = "已发现 {total} 个，启用生效 {active} 个（{disabled} 个已停用）"
 missing_docs = "缺失：{docs}"
 answered = "已响应（耗时 {secs} 秒）"
 live_skipped = "已跳过（传入 --network 可发送一次轻量测试请求）"
@@ -506,6 +539,9 @@ service_enable = "运行 `nico service enable` 启用开机自启"
 linger_enable = "运行 `loginctl enable-linger $USER`"
 service_install = "运行 `nico service install`"
 perms_open = "请使用 chmod 将目录权限设为 700、文件设为 600"
+skills_conflicts = "运行 `nico skills validate` 查看冲突，并用 `nico skills disable <名称> --source <来源>` 停用其中一个"
+skills_validate = "运行 `nico skills validate` 检查无效技能详情"
+skills_migrate = "运行 `nico skills migrate` 预览迁移方案，确认后执行 `nico skills migrate --apply`"
 
 [doctor.detail.legacy_docs]
 one = "{docs} 中仍提及已移除的 v0.3 文档工具（运行时提示词已将其替换为 bash/read/write/edit）"
@@ -514,6 +550,18 @@ other = "{docs} 中仍提及已移除的 v0.3 文档工具（运行时提示词�
 [doctor.detail.sessions]
 one = "{count} 条会话记录，共 {size}"
 other = "{count} 条会话记录，共 {size}"
+
+[doctor.detail.skills_conflicts]
+one = "{count} 处名称冲突：{names}"
+other = "{count} 处名称冲突：{names}"
+
+[doctor.detail.skills_invalid]
+one = "{count} 个无效技能已从可用索引中跳过"
+other = "{count} 个无效技能已从可用索引中跳过"
+
+[doctor.detail.skills_legacy]
+one = "skills/ 中有 {count} 个旧版非标准技能"
+other = "skills/ 中有 {count} 个旧版非标准技能"
 
 [doctor.spinner]
 asking_model = "正在请求模型"
@@ -1213,3 +1261,97 @@ setup_confirm = "在清醒模式下启用联网工具？"
 config_table = "`web` 必须是 TOML 表。"
 config_provider = "`web.provider` 必须是 `deepseek`。"
 help = "运行 `nico config set web.enabled false` 关闭联网工具。`web.provider` 仅接受 `deepseek`。"
+
+[skills]
+config_table = "`skills` 必须是 TOML 表。"
+config_extra_dirs = "`skills.extra_dirs` 必须是非空目录路径组成的数组。"
+
+[skills.source]
+managed = "自主"
+imported = "已导入"
+extra = "外部:{path}"
+
+[skills.status]
+enabled = "已启用"
+enabled_legacy = "已启用（旧版兼容）"
+enabled_shadows = "已启用（覆盖 {sources}）"
+disabled = "已停用"
+conflict = "冲突（被 {source} 覆盖）"
+invalid = "无效"
+
+[skills.list]
+title = "技能列表"
+empty = "暂无技能。Nico 会在 skills/ 中自主沉淀技能，也可用 `nico skills install <目录>` 导入本地技能。"
+archived = "已归档的自主技能（skills/.archived/）：{names}"
+
+[skills.list.conflicts]
+one = "检测到 {count} 处名称冲突；请运行 `nico skills validate` 查看详情。"
+other = "检测到 {count} 处名称冲突；请运行 `nico skills validate` 查看详情。"
+
+[skills.show]
+name = "名称"
+source = "来源"
+status = "状态"
+format = "格式"
+path = "路径"
+description = "描述"
+license = "许可证"
+compatibility = "兼容性"
+allowed_tools = "允许工具"
+allowed_tools_note = "仅保留元数据，不会自动授予权限"
+metadata = "元数据"
+extra_fields = "扩展字段"
+resources = "附带资源"
+
+[skills.validate]
+title = "技能校验"
+badge_ok = "通过"
+badge_warn = "警告"
+badge_fail = "失败"
+summary = "已校验 {checked}：{errors}，{warnings}。"
+
+[skills.plural.skills]
+one = "{count} 个技能"
+other = "{count} 个技能"
+
+[skills.plural.errors]
+one = "{count} 个错误"
+other = "{count} 个错误"
+
+[skills.plural.warnings]
+one = "{count} 条警告"
+other = "{count} 条警告"
+
+[skills.install]
+ok_label = "已安装："
+done = "{ok} `{name}` -> {dest}"
+enabled_note = "技能已启用，将在下一次运行时自动生效。"
+disabled_note = "导入技能默认处于停用状态。审阅后运行 `nico skills enable {name}` 启用。"
+
+[skills.enable]
+done = "{ok}：`{name}` [{source}]"
+shadowed_warn = "`{name}` 当前被 `{source}` 中同名已启用技能覆盖；请停用其中一个以解决冲突。"
+
+[skills.disable]
+done = "{ok}：`{name}` [{source}]"
+
+[skills.remove]
+readonly_extra = "无法从只读外部目录 `{path}` 删除技能 `{name}`。"
+confirm = "确认移除位于 {path} 的技能 `{name}` [{source}]？"
+cancelled = "已取消移除。"
+ok_label = "已移除："
+done = "{ok} `{name}` [{source}]"
+
+[skills.migrate]
+none = "没有需要迁移的旧版技能。"
+preview_title = "旧版技能迁移预览（演练）"
+backup_line = "原文件备份 -> {path}"
+apply_hint = "运行 `nico skills migrate --apply` 以执行上述安全迁移。"
+ok_label = "已迁移："
+applied = "{ok} `{name}` -> {dest}（原文件已备份至 {backup}）"
+
+[skills.explicit]
+usage = "用法：/skill <名称> [消息]"
+not_found = "未找到技能 `{name}`。请运行 `nico skills list` 查看可用技能。"
+disabled = "技能 `{name}` 当前已停用。请运行 `nico skills enable {name}` 启用。"
+invalid = "技能 `{name}` 无效，无法激活。请运行 `nico skills validate {name}` 查看原因。"

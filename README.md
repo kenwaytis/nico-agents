@@ -77,7 +77,7 @@ curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.4.4
+curl -fsSL .../install.sh | bash -s -- --version v0.5.0
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -118,7 +118,7 @@ is written to the configuration as soon as it has been verified.
     3. 繁體中文
     4. 日本語
 
-  Welcome to Nico  v0.4.4
+  Welcome to Nico  v0.5.0
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -204,6 +204,7 @@ Rules the wizard follows, so you can trust what it prints:
 | `nico update` | Update to the latest stable release (`--check`, `--version`, `--yes`) |
 | `nico uninstall` | Remove the program and keep your data (`--purge` to delete it) |
 | `nico dream` | Run one Dreaming pass now (`--force`) |
+| `nico skills` | Manage Agent Skills (`list`, `show`, `validate`, `install`, `enable`, `disable`, `remove`, `migrate`) |
 | `nico workspace` | Show or initialize the workspace (compatibility) |
 | `nico quarantine` | Inspect messages whose outcome is unknown |
 
@@ -226,10 +227,21 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
   DeepSeek APIs in Awake mode with either model provider. See [Web Tools](#web-tools).
 - **A long memory.** Five core documents are loaded into every run; everything
   else is accessed on demand with `read` and `bash`.
+- **Standard Agent Skills & Procedural Learning (v0.5.0).** `skills/` is
+  Nico's procedural memory following the open
+  [Agent Skills specification](https://agentskills.io/specification)
+  (`SKILL.md` with YAML frontmatter + optional `references/`, `scripts/`,
+  `assets/`). Progressive disclosure loads only a budgeted index upfront and
+  reads `SKILL.md` and resources on demand; `/skill <name>` supports explicit
+  activation in both terminal chat and WeChat; imported external skills live
+  read-only in `imported-skills/` (disabled by default); and Dreaming
+  continuously acquires, refines, consolidates, specializes, and recoverably
+  archives (`skills/.archived/`) skills from real experience. See
+  [SKILLS.md](SKILLS.md).
 - **Dreaming.** Once a day, while you are quiet, Nico consolidates new
-  experience: merges duplicates, corrects stale entries, writes topic documents,
-  and creates skills. Interaction always wins: an incoming message cancels a
-  running dream and the run resumes next time.
+  experience into both declarative memory (`USER.md`, `MEMORY.md`, topic docs)
+  and procedural skills (`skills/`). Interaction always wins: an incoming
+  message cancels a running dream and the run resumes next time.
 - **WeChat, owner only.** Through the iLink bot protocol: QR login, one bound
   owner, text messages. Messages whose outcome is uncertain are quarantined
   instead of being silently repeated.
@@ -266,6 +278,9 @@ skills_index_bytes = 4000
 enabled = true                 # default; a DeepSeek key is also required
 provider = "deepseek"          # the only supported Web provider
 
+[skills]
+# extra_dirs = ["~/.agents/skills"]   # optional read-only external skill dirs (empty by default)
+
 [dream]
 enabled = true
 interval_secs = 86400
@@ -284,7 +299,7 @@ where they are. `nico config` shows the effective values and resolved paths.
 Environment variables: `NICO_LANG`, `NICO_PROVIDER`, `NICO_MODEL`, `NICO_REASONING_EFFORT`,
 `NICO_TIMEOUT_SECS`, `NICO_HOME`, `NICO_WORKSPACE`, `NICO_SESSIONS`,
 `NICO_ALLOW_WRITE`, `NICO_DEEPSEEK_BASE`, `NICO_OPENAI_BASE`,
-`NICO_OPENAI_AUTH_BASE`, `NICO_CONTEXT_*`, `NICO_DREAM_*`, `NICO_WEB_ENABLED`,
+`NICO_OPENAI_AUTH_BASE`, `NICO_CONTEXT_*`, `NICO_DREAM_*`, `NICO_SKILLS_EXTRA_DIRS`, `NICO_WEB_ENABLED`,
 `DEEPSEEK_API_KEY`,
 `DEEPSEEK_MODEL`.
 
@@ -349,13 +364,14 @@ directory preserves personality, memory, knowledge *and* history.
 
 ```text
 workspace/
-├── AGENTS.md    # how Nico works           (yours; write/edit guardrail)
-├── SOUL.md      # who Nico is              (yours; write/edit guardrail)
-├── USER.md      # what Nico knows about you
-├── MEMORY.md    # current memory + navigation index
-├── DREAM.md     # how Dreaming consolidates (yours; write/edit guardrail)
-├── skills/      # procedural knowledge, one directory per skill
-└── sessions/    # append-only conversation records (write/edit guardrail)
+├── AGENTS.md        # how Nico works           (yours; write/edit guardrail)
+├── SOUL.md          # who Nico is              (yours; write/edit guardrail)
+├── USER.md          # what Nico knows about you
+├── MEMORY.md        # current memory + navigation index
+├── DREAM.md         # how Dreaming consolidates (yours; write/edit guardrail)
+├── skills/          # procedural memory managed by Nico (standard SKILL.md; .archived/ for retired)
+├── imported-skills/ # external skills installed via `nico skills install` (read-only, disabled by default)
+└── sessions/        # append-only conversation records (write/edit guardrail)
 ```
 
 Everything else in the workspace is Nico's own: it may create, rename, merge and
@@ -517,7 +533,7 @@ startup rather than silently enabling `bash`, requiring explicit confirmation
 If GitHub downloads time out (for example on a mainland China VPS), use a proxy
 that you trust. `ghfast.top` is an example, not a built-in default. The commands
 below also migrate v0.4.1/v0.4.2: their updater cannot reliably use a download
-mirror, so rerun the **v0.4.4 installer** once as the original deployment user
+mirror, so rerun the **v0.5.0 installer** once as the original deployment user
 (root for a root system service). Existing installations are upgraded in place
 using their normal `HOME`/XDG/`NICO_CONFIG`; omit `--no-setup` for guided setup on
 a new machine, or run `nico setup` later. If the proxy cannot serve the installer
@@ -530,9 +546,9 @@ script, transfer `install.sh` from a trusted connection and use the same flags.
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.5.0/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.5.0 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -583,7 +599,7 @@ source. Release signatures are not part of this version.
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.4.4`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.5.0`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes

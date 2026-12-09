@@ -141,6 +141,8 @@ Where appropriate:
 - Make derived indexes disposable and rebuildable.
 - Handle interrupted writes and malformed documents gracefully.
 
+Skills (`skills/` for Nico's autonomous procedural memory, `imported-skills/` for user-imported read-only skills) follow the open Agent Skills specification (`SKILL.md` with YAML frontmatter and optional `references/`, `scripts/`, `assets/`). Do not invent a Nico-only incompatible skill format, never persist credentials inside skills, and keep external skill sources read-only and explicitly enabled.
+
 Do not introduce a custom document language or proprietary serialization format without a demonstrated need.
 
 ## Runtime and Reliability

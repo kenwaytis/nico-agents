@@ -19,7 +19,7 @@ Install in a chosen language, without the setup step, or a specific release:
 ```sh
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.4.4
+curl -fsSL .../install.sh | bash -s -- --version v0.5.0
 ```
 
 Switch or inspect the interface language at any time (priority: `--lang` > `NICO_LANG` > `config.toml` > `en`):
@@ -43,9 +43,9 @@ original HOME/XDG/`NICO_CONFIG` (root for a root-managed service).
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.5.0/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.5.0 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -65,10 +65,22 @@ see [Release sources on restricted networks](README.md#release-sources-on-restri
 nico status          # is it running, and what is it doing?
 nico logs --follow   # the service log
 nico doctor          # what is misconfigured, and what to do about it
+nico skills list     # inspect learned and imported Agent Skills
 nico config          # every effective setting and the paths behind it
 nico update          # move to the latest release
 nico uninstall       # remove the program, keep the memories
 ```
+
+## Agent Skills & Procedural Learning
+
+Skills (`<workspace>/skills/`) are Nico's procedural memory following the open
+[Agent Skills specification](https://agentskills.io/specification). Nico learns
+and refines skills from real experience during Dreaming, discovers them via
+progressive disclosure without restarting, and lets you invoke any enabled skill
+explicitly with `/skill <name> [message]` in `nico chat` or WeChat. Import
+third-party skills safely into read-only `imported-skills/` with
+`nico skills install <local-dir>` and enable them after review with
+`nico skills enable <name>`. See [SKILLS.md](SKILLS.md) for the full guide.
 
 ## Optional: search or read the web
 

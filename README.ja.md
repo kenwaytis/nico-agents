@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang ja --no-setup
 
 # バージョンを指定してインストール
-curl -fsSL .../install.sh | bash -s -- --version v0.4.4
+curl -fsSL .../install.sh | bash -s -- --version v0.5.0
 
 # 指定ディレクトリへインストール
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 接続が制限されたネットワークでのインストールと更新
 
-GitHub Release のダウンロードがタイムアウトする場合は、信頼できるプロキシを使用してください。`ghfast.top` は例で、既定値ではありません。v0.4.1/v0.4.2 からの移行にも使えます。旧アップデーターは配信ミラーを正しく使えないため、元の配備ユーザー（root のシステムサービスなら root）で **v0.4.4 のインストーラー**を一度実行し、現在の HOME、XDG、`NICO_CONFIG` を引き継ぎます。新規インストールでは `--no-setup` を外すか、後で `nico setup` を実行します。プロキシからスクリプトを取得できない場合は、信頼できる経路で `install.sh` を転送し、同じ引数で実行してください。
+GitHub Release のダウンロードがタイムアウトする場合は、信頼できるプロキシを使用してください。`ghfast.top` は例で、既定値ではありません。v0.4.1/v0.4.2 からの移行にも使えます。旧アップデーターは配信ミラーを正しく使えないため、元の配備ユーザー（root のシステムサービスなら root）で **v0.5.0 のインストーラー**を一度実行し、現在の HOME、XDG、`NICO_CONFIG` を引き継ぎます。新規インストールでは `--no-setup` を外すか、後で `nico setup` を実行します。プロキシからスクリプトを取得できない場合は、信頼できる経路で `install.sh` を転送し、同じ引数で実行してください。
 
 ```sh
 (
@@ -91,9 +91,9 @@ GitHub Release のダウンロードがタイムアウトする場合は、信�
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.4.4/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.5.0/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.4.4 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.5.0 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -141,6 +141,7 @@ unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
 | `nico update` | 最新安定リリースへ更新（`--check`、`--version`、`--yes`） |
 | `nico uninstall` | プログラムを削除（データは保持、`--purge` で全削除） |
 | `nico dream` | 「夢」の記憶整理を今すぐ 1 回実行（`--force`） |
+| `nico skills` | Agent Skills の管理（`list`、`show`、`validate`、`install`、`enable`、`disable`、`remove`、`migrate`） |
 | `nico workspace` | ワークスペースの表示と初期化 |
 | `nico quarantine` | 送信結果が不確かな隔離メッセージを確認 |
 
@@ -204,6 +205,7 @@ experience_bytes = 65536
 ## 主な特徴とセキュリティ
 
 - **Everything is Doc**：すべての記憶・設定・履歴をオープンな Markdown と JSONL で管理し、Nico を停止した状態でも直接閲覧・編集・バックアップできます。
+- **標準 Agent Skills と手続き学習（v0.5.0）**：`skills/` はオープンな [Agent Skills 仕様](https://agentskills.io/specification) に準拠した Nico の手続き記憶です。3 段階の段階的開示、`/skill <名前>` による明示的起動、読み取り専用の外部スキル（`imported-skills/` と `[skills].extra_dirs`）に加え、Dreaming と連携して実経験から継続的に習得・改善・統合・分化・復元可能アーカイブ（`skills/.archived/`）を行います。詳細は [SKILLS.md](SKILLS.md) を参照してください。
 - **4 つの汎用ツール（v0.4.0）**：`bash`、`read`（テキストページングおよび画像入力）、`write`（既存ファイルを上書きしない原子的作成）、`edit`（複数箇所の厳密置換、改行コード・BOM・権限を保持）。
 - **OS アカウント単位の明示的な信頼境界**：ツールは実行ユーザーの OS 権限で動作し、認証情報はワークスペース外に分離して子シェルの環境変数から除去されます。各コマンドは独立したプロセスグループで実行し、タイムアウトやキャンセル時に確実に終了させます。
 - **systemd 連携と安全な更新**：Linux では root 用システムユニットと一般ユーザーユニットの双方に対応し、`nico update` は SHA-256 検証・起動テスト・原子的スワップ・失敗時の `nico.prev` への自動ロールバックを備えます。

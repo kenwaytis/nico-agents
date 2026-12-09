@@ -27,6 +27,13 @@ impl Default for ContextConfig {
     }
 }
 
+/// Configuration for optional external skill sources.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillsConfig {
+    /// Additional external read-only skill directories (never scanned by default).
+    pub extra_dirs: Vec<PathBuf>,
+}
+
 /// Configuration of the Dreaming mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DreamConfig {
@@ -84,6 +91,7 @@ pub struct Config {
     pub allow_write: bool,
     pub context: ContextConfig,
     pub dream: DreamConfig,
+    pub skills: SkillsConfig,
     pub web_enabled: bool,
 }
 
@@ -338,6 +346,7 @@ impl Config {
             .section("web")
             .boolean("NICO_WEB_ENABLED", "enabled")?
             .unwrap_or(true);
+        let skills = parse_skills_config(data)?;
         let dream = top.section("dream");
         let provider_override = dream.text("NICO_DREAM_PROVIDER", "provider");
         if let Some(value) = &provider_override
@@ -424,9 +433,75 @@ impl Config {
                 .unwrap_or(true),
             context,
             dream,
+            skills,
             web_enabled,
         })
     }
+}
+
+fn parse_skills_config(data: &toml::Value) -> Result<SkillsConfig> {
+    if let Ok(env_dirs) = env::var("NICO_SKILLS_EXTRA_DIRS") {
+        let mut dirs = Vec::new();
+        for raw in env::split_paths(&env_dirs) {
+            let text = raw.to_string_lossy();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            dirs.push(crate::paths::expand_tilde(trimmed)?);
+        }
+        if dirs.len() > 32 {
+            bail!(
+                "{}",
+                tr(
+                    "config.err.range",
+                    &[
+                        ("name", &"skills.extra_dirs"),
+                        ("min", &0),
+                        ("max", &32),
+                        ("value", &dirs.len())
+                    ]
+                )
+            );
+        }
+        return Ok(SkillsConfig { extra_dirs: dirs });
+    }
+    let Some(section) = data.get("skills") else {
+        return Ok(SkillsConfig::default());
+    };
+    let table = section
+        .as_table()
+        .with_context(|| t("skills.config_table"))?;
+    let Some(raw_dirs) = table.get("extra_dirs") else {
+        return Ok(SkillsConfig::default());
+    };
+    let array = raw_dirs
+        .as_array()
+        .with_context(|| t("skills.config_extra_dirs"))?;
+    if array.len() > 32 {
+        bail!(
+            "{}",
+            tr(
+                "config.err.range",
+                &[
+                    ("name", &"skills.extra_dirs"),
+                    ("min", &0),
+                    ("max", &32),
+                    ("value", &array.len())
+                ]
+            )
+        );
+    }
+    let mut dirs = Vec::with_capacity(array.len());
+    for item in array {
+        let text = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .with_context(|| t("skills.config_extra_dirs"))?;
+        dirs.push(crate::paths::expand_tilde(text)?);
+    }
+    Ok(SkillsConfig { extra_dirs: dirs })
 }
 
 #[cfg(test)]

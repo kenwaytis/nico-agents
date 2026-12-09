@@ -83,6 +83,7 @@ impl Fixture {
             allow_write: true,
             context: nico_agents::config::ContextConfig::default(),
             dream: nico_agents::config::DreamConfig::default(),
+            skills: nico_agents::config::SkillsConfig::default(),
             web_enabled: false,
             credentials_dir: Some(self.dir.path().join("creds")),
             deepseek_key: Some("test-key".into()),

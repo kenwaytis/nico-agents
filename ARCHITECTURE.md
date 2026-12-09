@@ -50,7 +50,8 @@ Modules:
 | `src/paths.rs` | XDG paths, `~` expansion, atomic file replacement, removal boundaries |
 | `src/config.rs` | Configuration file plus environment overrides, validated ranges |
 | `src/agent.rs` | One agent loop for both modes: context, model call, tool batch, budgets, cancellation |
-| `src/workspace.rs` | Workspace initialization, default documents, context assembly, skills index |
+| `src/workspace.rs` | Workspace initialization, default documents, layered context assembly |
+| `src/skills.rs` | Standard Agent Skills: safe YAML parsing, validation, multi-source discovery, conflicts, persistent state, install, legacy migration, `/skill` |
 | `src/tools/` | Four general-purpose tools, truncation, image processing, env auditing, process-group cleanup |
 | `src/tools/web.rs` | Optional Awake-only standalone DeepSeek Search and Fetch; URL validation, bounded async HTTP, retry and output formatting |
 | `src/session.rs` | Append-only JSONL conversation store, incremental reads, transcript view |
@@ -435,7 +436,8 @@ second copy of the binary under the old name.
 ├── USER.md         # from template, agent-maintained afterwards
 ├── MEMORY.md       # from template, agent-maintained afterwards
 ├── DREAM.md        # from template, user-owned (write/edit guardrail)
-└── skills/         # empty until the agent writes a skill
+├── skills/         # autonomous procedural memory (standard SKILL.md; .archived/ for retired)
+└── imported-skills/# external skills installed via `nico skills install` (read-only, disabled by default)
 ```
 
 Conversation history sits inside the workspace by default (`write`/`edit` refuse direct mutation):
@@ -454,6 +456,8 @@ Runtime state, outside the workspace:
 ├── dreams/<run-id>.jsonl      # Dreaming transcripts
 ├── dreams/<run-id>.json       # Dreaming run metadata
 ├── dream-state.json           # checkpoint: positions, last attempt/success/status
+├── skills-state.json          # persistent enable/disable state per source and skill name (0600)
+├── skills.lock                # cross-process lock for skill state, install and migration
 ├── runtime.json               # what the receiver is doing (status reads this)
 ├── dream.lock                 # single Dreaming run
 └── workspace.lock             # workspace write serialization
@@ -560,3 +564,63 @@ enter the normal model context and session history. URLs are screened for obviou
 local targets and embedded credentials; Nico does not resolve target DNS or make
 its own requests to target sites. DeepSeek's service enforces target network
 policy and bills per successful request with results, not per token or result.
+
+### D20 — Standard Agent Skills & Dreaming Procedural Learning (v0.5.0)
+
+**Requirement:** give Nico durable procedural memory that accumulates and
+improves across real experience, stays portable across model providers and
+other Agent Skills-compatible clients, and requires no database, vector store,
+file watcher, or plugin daemon.
+
+**Decision:** implement the open Agent Skills standard (`agentskills.io/specification`)
+in `src/skills.rs` using `yaml-rust2` (pure Rust, YAML 1.2, event-bounded and
+alias-free pre-scan to block YAML bombs). Separate skill ownership cleanly on
+the filesystem:
+
+- `<workspace>/skills/` — autonomous procedural memory managed by Nico (enabled
+  by default; retirements archive recoverably to `skills/.archived/<name>/`).
+- `<workspace>/imported-skills/` — user-installed external skills (read-only to
+  Nico; disabled by default until explicitly enabled).
+- `[skills].extra_dirs` — opt-in read-only external directories (empty by
+  default; Nico never scans other agents' directories automatically).
+
+Discovery runs fresh on every agent run under strict file, frontmatter, and
+count caps; active skills enter the system prompt as a compact, whole-entry
+budgeted (`context.skills_index_bytes`) Level 1 index carrying name,
+description, exact `SKILL.md` path, and source. Activation (Level 2) and
+supporting resources (`references/`, `scripts/`, `assets/`, Level 3) reuse the
+existing `read` and `bash` tools with no extra model-side skill tools. Explicit
+activation uses `/skill <name> [message]` in both `nico chat` and WeChat
+(channel errors reply cleanly without quarantining). When long-session context
+trimming drops earlier turns, previously activated skills are surfaced with
+their paths for re-reading.
+
+Conflict resolution is deterministic (`managed` > `imported` > `extra_dirs` in
+order) and explicitly surfaced in `nico skills list/validate` and `nico doctor`.
+Enable/disable state lives outside the workspace in `<state>/skills-state.json`
+(`0600`, atomic writes under `skills.lock`) so external skills cannot modify
+their own trust state and `SKILL.md` files stay unmodified. `nico skills install`
+validates strictly, rejects symlinks and special files, enforces depth/file/size
+limits, stages into a hidden temp directory before atomic rename, never
+overwrites, and never executes scripts.
+
+Dreaming integrates procedural learning (Acquire, Refine, Consolidate,
+Specialize, Retire) through `DREAM.md`, authoritative runtime rules (so
+upgraded v0.4.x workspaces gain procedural learning without overwriting user
+`DREAM.md`), and turn-level skill/tool evidence in `session::render_turn`.
+Runtime guardrails block `write`/`edit` on `imported-skills/`, `extra_dirs`,
+and `<state>/`, and confine Dreaming `write`/`edit` strictly inside `<workspace>`
+(while honestly documenting that `bash` still inherits OS-account privileges).
+Legacy v0.2–v0.4 single-file and frontmatter-less skills in `skills/` stay
+discoverable in compatibility mode and migrate safely via `nico skills migrate`
+with originals backed up under `skills/.legacy-backup/`.
+
+**Rejected:** a plugin runtime, separate skill-loader LLM tools, a skill
+database/scoring/vector engine, background file watchers, remote marketplace or
+auto-updating third-party skills, and claiming OS-level sandboxing for `bash`.
+
+**Cross-file boundary note:** single-file edits and state writes are atomic via
+rename; multi-file installation and legacy migration use hidden staging
+directories validated before rename (and backups on migration) so incomplete
+skills are never exposed to discovery, while acknowledging POSIX filesystems do
+not provide multi-file cross-directory transactions.
