@@ -276,3 +276,15 @@ destructive fallback).
 **Recommended: release v0.3.0 after one run of the release workflow and one
 install on a real Linux host.** If either of those two steps fails, the failing
 path is instrumented and a fix does not require design changes.
+
+## Native continuation note
+
+The later native Linux run found and fixed ASCII fallback suppression. Actual
+GitHub Linux artifacts use static PIE: no interpreter or shared-library
+`DT_NEEDED`, but `PT_DYNAMIC` is present. The former `check-elf.py` rejected
+this legitimate format; it has now been corrected and tested and its strict verdict must not be confused with a
+runtime shared-library dependency. See [acceptance.md](acceptance.md).
+
+The final isolated real-manager test found and fixed a quoted `WorkingDirectory=`
+that systemd rejected. Installation, lifecycle and a mock-release crash rollback
+then passed; see the final continuation in [acceptance.md](acceptance.md).

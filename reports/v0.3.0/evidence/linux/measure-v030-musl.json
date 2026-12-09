@@ -1,0 +1,21 @@
+{
+  "label": "nico-agents",
+  "binary": "/data/project/nico-agents/target/x86_64-unknown-linux-musl/release/nico-agents",
+  "binary_bytes": 7387592,
+  "platform": "linux",
+  "idle_rss_kb": 4544,
+  "peak_rss_kb": 4628,
+  "message_rss_kb": 4628,
+  "dream_rss_kb": 4716,
+  "idle_cpu_seconds": 0.0,
+  "window_seconds": 4.2,
+  "cli_startup_ms_median": 3.6,
+  "cli_startup_ms_p90": 3.6,
+  "messages_answered": 1,
+  "awake_model_calls": 2,
+  "dream_model_calls": 1,
+  "serve_log": [
+    "Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).",
+    "Dreaming skipped: no new experience to consolidate"
+  ]
+}

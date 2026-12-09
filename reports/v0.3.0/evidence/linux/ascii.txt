@@ -1,0 +1,14 @@
+
+  [1m[38;5;183mWELCOME TO NICO[0m[0m [2m[38;5;246mv0.3.0[0m
+  [38;5;183mA little agent with a long memory.[0m
+
+  [2m[38;5;246mLet's get to know each other.[0m
+  [2m[38;5;246mCtrl-C at any point keeps what is already configured.[0m
+
+[1m[38;5;183mWORKSPACE[0m[0m
+  [2m[38;5;246mEverything Nico remembers lives in documents in one directory: identity, memory, knowledge, skills and the raw conversation log.[0m
+
+[38;5;218m>[0m [1mWhere should Nico live?[0m
+
+  [38;5;183m1[0m. [1mKeep this directory[0m [2m[38;5;246m— /tmp/nico-pty-arye4xe1/data/nico-agents/workspace[0m [2m[38;5;246m(default)[0m
+  [38;5;183m2[0m. [1mChoose another directory[0m 

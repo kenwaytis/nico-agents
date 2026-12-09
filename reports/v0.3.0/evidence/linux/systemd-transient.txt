@@ -1,0 +1,55 @@
+$ systemd-run --user --unit=nico-v030-acceptance-1561028 --property=Restart=on-failure --property=RestartSec=1 --property=RestartPreventExitStatus=17 --setenv=NICO_CONFIG=/tmp/nico-systemd-g_43o36g/config.toml --setenv=XDG_DATA_HOME=/tmp/nico-systemd-g_43o36g/data --setenv=HOME=/tmp/nico-systemd-g_43o36g /data/project/nico-agents/target/release/nico-agents serve
+Running as unit: nico-v030-acceptance-1561028.service; invocation ID: 2f5ae078a3b4495d8258c90b39b8777d
+exit=0
+$ systemctl --user show nico-v030-acceptance-1561028 -p ActiveState -p MainPID -p NRestarts
+ActiveState=active
+MainPID=1561060
+NRestarts=0
+exit=0
+duplicate exit=17
+! not started: another Nico receiver is already running for this credential store
+  Stop the other instance first (`nico stop`, or the foreground `nico serve`).
+$ systemctl --user restart nico-v030-acceptance-1561028
+exit=0
+$ systemctl --user show nico-v030-acceptance-1561028 -p ActiveState -p MainPID -p NRestarts
+ActiveState=active
+MainPID=1561168
+NRestarts=0
+exit=0
+$ systemctl --user kill --signal=SIGKILL nico-v030-acceptance-1561028
+exit=0
+$ systemctl --user show nico-v030-acceptance-1561028 -p ActiveState -p MainPID -p NRestarts
+ActiveState=active
+MainPID=1561251
+NRestarts=1
+exit=0
+$ systemctl --user stop nico-v030-acceptance-1561028
+exit=0
+$ systemctl --user show nico-v030-acceptance-1561028 -p ActiveState -p Result
+ActiveState=inactive
+Result=success
+exit=0
+$ journalctl --user -u nico-v030-acceptance-1561028 --no-pager -n 20
+12月 09 09:54:02 paidax-work systemd[737]: Started [systemd-run] /data/project/nico-agents/target/release/nico-agents serve.
+12月 09 09:54:02 paidax-work nico-agents[1561060]: Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).
+12月 09 09:54:02 paidax-work nico-agents[1561060]: Dreaming skipped: no new experience to consolidate
+12月 09 09:54:03 paidax-work systemd[737]: Stopping [systemd-run] /data/project/nico-agents/target/release/nico-agents serve...
+12月 09 09:54:03 paidax-work systemd[737]: Stopped [systemd-run] /data/project/nico-agents/target/release/nico-agents serve.
+12月 09 09:54:03 paidax-work systemd[737]: Started [systemd-run] /data/project/nico-agents/target/release/nico-agents serve.
+12月 09 09:54:03 paidax-work nico-agents[1561168]: Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).
+12月 09 09:54:04 paidax-work systemd[737]: nico-v030-acceptance-1561028.service: Sent signal SIGKILL to main process 1561168 (nico-agents) on client request.
+12月 09 09:54:04 paidax-work systemd[737]: nico-v030-acceptance-1561028.service: Killed unit cgroup '/user.slice/user-1000.slice/user@1000.service/app.slice/nico-v030-acceptance-1561028.service' with SIGKILL on client request.
+12月 09 09:54:04 paidax-work systemd[737]: nico-v030-acceptance-1561028.service: Main process exited, code=killed, status=9/KILL
+12月 09 09:54:04 paidax-work systemd[737]: nico-v030-acceptance-1561028.service: Failed with result 'signal'.
+12月 09 09:54:05 paidax-work systemd[737]: nico-v030-acceptance-1561028.service: Scheduled restart job, restart counter is at 1.
+12月 09 09:54:05 paidax-work systemd[737]: Started [systemd-run] /data/project/nico-agents/target/release/nico-agents serve.
+12月 09 09:54:05 paidax-work nico-agents[1561251]: Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).
+12月 09 09:54:06 paidax-work systemd[737]: Stopping [systemd-run] /data/project/nico-agents/target/release/nico-agents serve...
+12月 09 09:54:06 paidax-work systemd[737]: Stopped [systemd-run] /data/project/nico-agents/target/release/nico-agents serve.
+exit=0
+$ systemctl --user stop nico-v030-acceptance-1561028
+Failed to stop nico-v030-acceptance-1561028.service: Unit nico-v030-acceptance-1561028.service not loaded.
+exit=5
+$ systemctl --user reset-failed nico-v030-acceptance-1561028
+Failed to reset failed state of unit nico-v030-acceptance-1561028.service: Unit nico-v030-acceptance-1561028.service not loaded.
+exit=1

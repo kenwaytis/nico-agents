@@ -79,16 +79,14 @@ jobs:
         run: cargo build --release --target x86_64-unknown-linux-musl
       - name: The static binary starts on this host
         run: ./target/x86_64-unknown-linux-musl/release/nico-agents --version
-      - name: It has no dynamic dependencies
+      - name: Check the packaged binary has no external dynamic dependencies
         run: |
           set -eu
-          if command -v file >/dev/null 2>&1; then file target/x86_64-unknown-linux-musl/release/nico-agents; fi
-          if command -v readelf >/dev/null 2>&1; then
-            readelf -d target/x86_64-unknown-linux-musl/release/nico-agents | head -20
-            if readelf -d target/x86_64-unknown-linux-musl/release/nico-agents | grep -q NEEDED; then
-              echo "the musl binary must not have shared library dependencies" >&2
-              exit 1
-            fi
-          fi
+          python3 scripts/test-check-elf.py
+          sh scripts/package.sh x86_64-unknown-linux-musl target/x86_64-unknown-linux-musl/release/nico-agents dist
+          mkdir -p "$RUNNER_TEMP/nico-package"
+          tar -xzf dist/nico-agents-x86_64-unknown-linux-musl.tar.gz -C "$RUNNER_TEMP/nico-package"
+          python3 scripts/check-elf.py "$RUNNER_TEMP/nico-package/nico"
+          "$RUNNER_TEMP/nico-package/nico" --version
       - name: Report the artifact size
         run: ls -l target/x86_64-unknown-linux-musl/release/nico-agents

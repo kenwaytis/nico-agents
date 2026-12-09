@@ -1,0 +1,51 @@
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico service install
+✓ Installed /data/project/nico-agents/target/nico-final-systemd-codf47f5/config/systemd/user/nico.service
+  Start it with `nico start`; it will also start at boot.
+exit=0
+$ systemctl --user is-enabled nico.service
+enabled
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico service disable
+✓ Disabled at boot
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico service enable
+✓ Enabled at boot
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico start
+✓ Service started
+  Watch it with `nico logs --follow`.
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico service status
+  service active (active/running) pid 1597034
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico logs
+-- No entries --
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico restart
+✓ Service restarted
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico stop
+✓ Service stopped (memory and sessions are untouched)
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico start
+✓ Service started
+  Watch it with `nico logs --follow`.
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico update --yes
+  current v0.3.0 → v0.3.1
+  from http://127.0.0.1:38845/nico-agents-x86_64-unknown-linux-musl.tar.gz (216 B)
+  ✓ Checksum verified
+  ✓ New binary runs
+  Service stopped
+  ✓ Installed v0.3.1 to /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico
+  ✗ the new version did not stay up: the service is not running (state activating/auto-restart, restarts 0)
+  ! Rolled back to v0.3.0.
+  ✓ v0.3.0 is running again
+  Run `nico logs` to see why the update failed.
+exit=1
+$ systemctl --user is-active nico.service
+active
+exit=0
+$ /data/project/nico-agents/target/nico-final-systemd-codf47f5/.local/bin/nico service uninstall
+✓ Service unit removed
+exit=0

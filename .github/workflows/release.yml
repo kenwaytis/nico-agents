@@ -90,6 +90,16 @@ jobs:
             "target/${{ matrix.target }}/release/${{ env.BINARY }}" dist
           if command -v file >/dev/null 2>&1; then file "target/${{ matrix.target }}/release/${{ env.BINARY }}"; fi
 
+      - name: Verify packaged Linux binary has no external dependencies
+        if: contains(matrix.target, 'unknown-linux-musl')
+        run: |
+          set -eu
+          python3 scripts/test-check-elf.py
+          mkdir -p "$RUNNER_TEMP/nico-package"
+          tar -xzf "dist/nico-agents-${{ matrix.target }}.tar.gz" -C "$RUNNER_TEMP/nico-package"
+          python3 scripts/check-elf.py "$RUNNER_TEMP/nico-package/nico"
+          "$RUNNER_TEMP/nico-package/nico" --version
+
       - uses: actions/upload-artifact@v4
         with:
           name: nico-agents-${{ matrix.target }}

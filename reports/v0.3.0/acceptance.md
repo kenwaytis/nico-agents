@@ -188,3 +188,58 @@ release ordering in the documentation.
 8. Verify a release-to-release `nico update` (for example v0.3.0 → v0.3.1).
 9. ARM64: run the `aarch64-unknown-linux-musl` archive on an ARM host (or rely on
    the QEMU step in the release workflow).
+
+## Native Arch Linux continuation (2026-12-09)
+
+This section supersedes the historical pending statements above, not the original
+Windows evidence. Host: x86_64 Arch, Rust 1.96.0, isolated temporary HOME/XDG
+fixtures and mock iLink/model servers; no real credentials or user data.
+
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`:
+  passed (235 tests, including 2 `binary_lifecycle` and 3 `isolation`). Installer:
+  38/38 after building the current release binary. The first attempt accidentally
+  used an ignored, stale v0.2 binary and failed; rebuilding resolved it.
+- Current x86_64 musl binary runs (`nico 0.3.0`), has no ELF interpreter or
+  `DT_NEEDED`, and is `static-pie`. It does have `PT_DYNAMIC` for relocations;
+  the former `scripts/check-elf.py` incorrectly rejected that valid static-PIE form; it has now been fixed and tested. The
+  prior workflow x86_64 artifact was downloaded and has the same properties.
+- PTY evidence: [wide](evidence/linux/wide-color.txt),
+  [narrow](evidence/linux/narrow.txt), [NO_COLOR](evidence/linux/no-color.txt),
+  [ASCII after fix](evidence/linux/ascii-fixed.txt),
+  [first interruption](evidence/linux/recovery-first.txt) and
+  [resumed setup](evidence/linux/recovery-second.txt). The latter used only a
+  synthetic key. Numeric selection, SIGINT, retained config and key reuse were
+  exercised. Non-TTY setup returned 3. These PTY sessions were interrupted at
+  model configuration and did not verify real model or WeChat integrations.
+- The real systemd user manager ran an isolated uniquely named transient Nico
+  service with mock endpoints. Start, restart, stop, journal, duplicate exit 17,
+  and SIGKILL followed by restart succeeded; [transcript](evidence/linux/systemd-transient.txt).
+  A separate transient unit exiting 17 had `NRestarts=0` with
+  `RestartPreventExitStatus=17`. This is not an end-to-end test of Nico's
+  installed `nico.service`: enable/disable, uninstall, state freshness, update
+  health and rollback remain **pending**. No linger changes were made.
+- GitHub CI run 48091316148 passed at f35b9f1. Release run 48092409345 failed
+  to acquire the macOS ARM runner; other three builds succeeded. No public
+  v0.3.0 release existed at time of checking; anonymous install.sh returned 200.
+  Release and anonymous asset download are therefore **not verified**.
+
+## Final systemd continuation
+
+An independent user manager and private D-Bus, temporary HOME/XDG directories,
+synthetic credentials and local mock endpoints were used; no existing user unit
+or linger was touched. Nico's own CLI installed its generated unit, enabled,
+disabled, started, restarted, stopped, queried status and logs, and uninstalled
+it with fixture config, workspace and credentials retained. See
+[systemd-final.txt](evidence/linux/systemd-final.txt). The isolated manager's
+journal returned no entries; actual journal output was separately observed in
+[systemd-transient.txt](evidence/linux/systemd-transient.txt).
+
+A mock v0.3.1 archive passed version and checksum checks but exited immediately
+on `serve`. The real updater detected failure, restored byte-identical v0.3.0,
+and waited for the restored service to stay active for its health window. This
+is a real manager/update/rollback test, but not a real GitHub release. Runtime
+state after abnormal exit remains covered by identity/freshness unit tests and
+previous SIGKILL transient test, not an isolated post-kill status observation.
+
+The initial installed-unit test exposed invalid quoted `WorkingDirectory=`;
+fixed in `src/service.rs`, with path and escaping regression assertions.

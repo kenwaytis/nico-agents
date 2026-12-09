@@ -1,59 +1,70 @@
 #!/usr/bin/env python3
-"""Reports what a Linux release binary depends on, without needing `file`.
+"""Check a 64-bit little-endian ELF has no external dynamic dependencies.
 
-    python scripts/check-elf.py target/x86_64-unknown-linux-musl/release/nico-agents
-
-Reads the ELF header and the program headers, then prints the machine, whether
-the binary asks for an interpreter (a static binary must not), and whether it
-carries a dynamic section. Exit code 1 if the binary is not static, so CI can
-gate on it.
+Static PIE may contain PT_DYNAMIC for self-relocation; it must not request an
+interpreter or contain DT_NEEDED entries. Malformed files fail closed.
 """
-
-from __future__ import annotations
-
 import struct
 import sys
+from pathlib import Path
 
 MACHINES = {0x3E: "x86_64", 0xB7: "aarch64"}
-PT_INTERP = 3
-PT_DYNAMIC = 2
 
 
-def main() -> int:
+def inspect(data):
+    if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("not a 64-bit little-endian ELF")
+    kind, machine = struct.unpack_from("<HH", data, 16)
+    if kind not in (2, 3):
+        raise ValueError("not an executable or PIE")
+    phoff, = struct.unpack_from("<Q", data, 32)
+    entsize, count = struct.unpack_from("<HH", data, 54)
+    if entsize < 56 or not count or phoff + entsize * count > len(data):
+        raise ValueError("invalid program header table")
+    interpreter = False
+    dynamic = False
+    needed = 0
+    for index in range(count):
+        off = phoff + index * entsize
+        typ, = struct.unpack_from("<I", data, off)
+        pos, = struct.unpack_from("<Q", data, off + 8)
+        size, = struct.unpack_from("<Q", data, off + 32)
+        if typ not in (2, 3):
+            continue
+        if pos + size > len(data):
+            raise ValueError("program segment outside file")
+        if typ == 3:
+            interpreter = True
+        else:
+            if dynamic or not size or size % 16:
+                raise ValueError("invalid dynamic segment")
+            dynamic = True
+            terminated = False
+            for entry in range(pos, pos + size, 16):
+                tag, _ = struct.unpack_from("<qQ", data, entry)
+                if tag == 0:
+                    terminated = True
+                    break
+                if tag == 1:
+                    needed += 1
+            if not terminated:
+                raise ValueError("unterminated dynamic segment")
+    return machine, interpreter, dynamic, needed
+
+
+def main():
     if len(sys.argv) != 2:
         print("usage: check-elf.py <binary>", file=sys.stderr)
         return 2
-    data = open(sys.argv[1], "rb").read()
-    if data[:4] != b"\x7fELF":
-        print("not an ELF file", file=sys.stderr)
+    try:
+        data = Path(sys.argv[1]).read_bytes()
+        machine, interp, dynamic, needed = inspect(data)
+    except (OSError, ValueError, struct.error) as error:
+        print(f"invalid ELF: {error}", file=sys.stderr)
         return 2
-    if data[4] != 2:
-        print("not a 64-bit ELF file", file=sys.stderr)
-        return 2
-    e_type, e_machine = struct.unpack_from("<HH", data, 16)
-    phoff, = struct.unpack_from("<Q", data, 32)
-    phentsize, phnum = struct.unpack_from("<HH", data, 54)
-    kind = {1: "relocatable", 2: "executable", 3: "shared object", 4: "core"}.get(e_type, "?")
-    interpreter = None
-    has_dynamic = False
-    for index in range(phnum):
-        offset = phoff + index * phentsize
-        p_type, = struct.unpack_from("<I", data, offset)
-        if p_type == PT_INTERP:
-            p_offset, = struct.unpack_from("<Q", data, offset + 8)
-            p_filesz, = struct.unpack_from("<Q", data, offset + 32)
-            interpreter = data[p_offset : p_offset + p_filesz].split(b"\0")[0].decode()
-        elif p_type == PT_DYNAMIC:
-            has_dynamic = True
-    machine = MACHINES.get(e_machine, f"unknown (0x{e_machine:x})")
-    dynamic = "no PT_DYNAMIC" if not has_dynamic else "has PT_DYNAMIC"
-    print(f"machine:     {machine}")
-    print(f"type:        {kind}")
-    print(f"interpreter: {interpreter or 'none (statically linked)'}")
-    print(f"dynamic:     {dynamic}")
-    print(f"size:        {len(data)} bytes")
-    if interpreter or has_dynamic:
-        print("the Linux release binary must be static", file=sys.stderr)
+    print(f"machine: {MACHINES.get(machine, hex(machine))}\nPT_INTERP: {interp}\nPT_DYNAMIC: {dynamic}\nDT_NEEDED: {needed}\nsize: {len(data)} bytes")
+    if interp or needed:
+        print("external dynamic dependencies are not allowed", file=sys.stderr)
         return 1
     return 0
 

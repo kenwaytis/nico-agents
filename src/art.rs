@@ -86,10 +86,17 @@ pub fn choose(ui: &Ui, allow_full: bool) -> Size {
         Some("none") | Some("off") | Some("no") => return Size::None,
         _ => {}
     }
-    if !ui.interactive || !ui.unicode {
+    if !ui.interactive {
         return Size::None;
     }
     let budget = ui.width.saturating_sub(2);
+    if !ui.unicode {
+        return if budget >= width_of(Size::Ascii) {
+            Size::Ascii
+        } else {
+            Size::None
+        };
+    }
     if allow_full && budget >= width_of(Size::Full) {
         Size::Full
     } else if budget >= width_of(Size::Compact) {
@@ -160,8 +167,8 @@ fn paint_line(ui: &Ui, line: &str, spans: &[(usize, usize)]) -> String {
 
 /// The art lines, indented and coloured for `ui`.
 ///
-/// `None` means "print no art at all": a piped stdout, a non-UTF-8 locale, a
-/// terminal too narrow for even the ASCII form, or `NICO_ART=none`.
+/// `None` means "print no art at all": a piped stdout, a terminal too narrow
+/// for even the ASCII form, or `NICO_ART=none`.
 pub fn render(ui: &Ui, mood: Mood, allow_full: bool) -> Option<Vec<String>> {
     let size = choose(ui, allow_full);
     if size == Size::None {
@@ -296,6 +303,11 @@ mod tests {
         assert_eq!(choose(&ui(12, true), true), Size::None);
         assert_eq!(choose(&ui(100, true), false), Size::Compact);
         assert_eq!(choose(&piped(100), true), Size::None, "pipes get no art");
+        let mut ascii = ui(80, true);
+        ascii.unicode = false;
+        assert_eq!(choose(&ascii, true), Size::Ascii);
+        ascii.width = 17;
+        assert_eq!(choose(&ascii, true), Size::None);
     }
 
     #[test]

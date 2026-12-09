@@ -144,7 +144,7 @@ pub fn unit_contents(installation: &Installation) -> String {
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        quote_argument(&installation.home.to_string_lossy()),
+        installation.home.to_string_lossy().replace('%', "%%"),
         quote_argument(&installation.config.to_string_lossy()),
     )
 }
@@ -487,6 +487,7 @@ mod tests {
         assert!(
             unit.contains("Environment=NICO_CONFIG=\"/home/nico/.config/nico-agents/config.toml\"")
         );
+        assert!(unit.contains("WorkingDirectory=/home/nico\n"));
         assert!(unit.contains("Restart=on-failure"));
         // A duplicate start is not a failure to retry: without this, a second
         // receiver would restart every five seconds forever.
@@ -503,9 +504,10 @@ mod tests {
         let installation = Installation {
             binary: PathBuf::from("/opt/Nico Agents/bin/nico"),
             config: PathBuf::from("/home/nico/a \"b\"/config.toml"),
-            home: PathBuf::from("/home/nico"),
+            home: PathBuf::from("/home/nico with % space"),
         };
         let unit = unit_contents(&installation);
+        assert!(unit.contains("WorkingDirectory=/home/nico with %% space\n"));
         assert!(unit.contains("ExecStart=\"/opt/Nico Agents/bin/nico\" serve"));
         assert!(unit.contains("NICO_CONFIG=\"/home/nico/a \\\"b\\\"/config.toml\""));
         assert_eq!(quote_argument("a\\b"), "\"a\\\\b\"");

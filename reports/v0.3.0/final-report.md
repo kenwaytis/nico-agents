@@ -191,3 +191,10 @@ check-version.sh,check-elf.py,package.sh,measure.py}`, `reports/v0.3.0/`, and
 fourteen `src/` modules.
 
 Small software. Long memory.
+
+## Native continuation status
+
+This historical report predates the tagged commit and Actions runs. See the
+native continuation in [acceptance.md](acceptance.md) and [performance.md](performance.md)
+for current evidence. As of that continuation, the formal Release has not been
+published; systemd installation and update rollback are not yet accepted.

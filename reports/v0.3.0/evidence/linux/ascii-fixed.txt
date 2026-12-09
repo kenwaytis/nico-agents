@@ -1,0 +1,21 @@
+     /\    /\
+    /  \__/  \
+   (   o  o   )
+    \   ^^   /
+     \______/
+
+
+  WELCOME TO NICO v0.3.0
+  A little agent with a long memory.
+
+  Let's get to know each other.
+  Ctrl-C at any point keeps what is already configured.
+
+WORKSPACE
+  Everything Nico remembers lives in documents in one directory: identity, memory, knowledge, skills and the raw conversation log.
+
+> Where should Nico live?
+
+  1. Keep this directory — /tmp/nico-ascii-quk6akux/data/nico-agents/workspace (default)
+  2. Choose another directory 
+  1-2 [1] 
