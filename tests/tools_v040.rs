@@ -1214,12 +1214,15 @@ async fn bash_handles_background_pipe_holders_gracefully_and_enforces_timeout() 
 
     // 2. Actively writing background child holding inherited stdout open after
     //    shell exit must still respect `timeout` instead of hanging forever.
+    //    Use a pure built-in loop (zero external `seq`/`sleep` fork latency on
+    //    loaded macOS runners) so output stays continuous past `EXIT_STDIO_GRACE_MS`;
+    //    closing the read end on timeout sends SIGPIPE and exits the loop cleanly.
     let started = std::time::Instant::now();
     let noisy = store
         .execute(
             "bash",
             &json!({
-                "command": "(for i in $(seq 1 80); do echo tick; sleep 0.04; done) &",
+                "command": "(while :; do printf 'tick\\n'; done) &",
                 "timeout": 0.4
             })
             .to_string(),
@@ -1239,6 +1242,7 @@ async fn bash_handles_background_pipe_holders_gracefully_and_enforces_timeout() 
         "noisy background pipe holder ignored timeout: {:?}",
         started.elapsed()
     );
+    nico_agents::tools::cleanup_temp_files();
 }
 
 #[tokio::test]
