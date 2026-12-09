@@ -759,7 +759,7 @@ impl Setup {
                     } else {
                         "Install and start now"
                     })
-                    .hint("systemd user service"),
+                    .hint("systemd service"),
                     Choice::new("Configure only, start later"),
                     Choice::new("Foreground only"),
                 ],
@@ -795,11 +795,7 @@ impl Setup {
         }
 
         let binary = std::env::current_exe().context("cannot locate the running binary")?;
-        let installation = Installation {
-            binary: binary.canonicalize().unwrap_or(binary),
-            config: paths::config_file()?,
-            home: paths::home()?,
-        };
+        let installation = Installation::detect(binary.canonicalize().unwrap_or(binary))?;
         let spinner = Spinner::start(&self.ui, "installing the service");
         let result = install_and_start(&installation, self.plan.service_was_active);
         spinner.stop();
@@ -833,15 +829,17 @@ impl Setup {
         }
 
         // Lingering decides whether the service survives logout on a server.
-        match service::linger_enabled() {
-            Ok(Some(true)) => {}
-            Ok(Some(false)) => {
-                self.terminal.say(format!(
-                    "  {}",
-                    self.ui
-                        .warn("Lingering is off: the service stops when your last session ends.")
-                ));
-                if self.terminal.confirm(
+        if !service::is_root() {
+            match service::linger_enabled() {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => {
+                    self.terminal.say(format!(
+                        "  {}",
+                        self.ui.warn(
+                            "Lingering is off: the service stops when your last session ends."
+                        )
+                    ));
+                    if self.terminal.confirm(
                     "Enable lingering for this user so Nico starts at boot? (`loginctl enable-linger`)",
                     true,
                 )? {
@@ -864,12 +862,13 @@ impl Setup {
                         "run `loginctl enable-linger $USER` to start at boot".to_owned(),
                     );
                 }
-            }
-            Ok(None) => {
-                self.plan.linger_note = Some("lingering state unknown".to_owned());
-            }
-            Err(error) => {
-                self.plan.linger_note = Some(one_line(&error));
+                }
+                Ok(None) => {
+                    self.plan.linger_note = Some("lingering state unknown".to_owned());
+                }
+                Err(error) => {
+                    self.plan.linger_note = Some(one_line(&error));
+                }
             }
         }
         Ok(())
@@ -992,16 +991,16 @@ fn install_and_start(
     installation: &Installation,
     was_active: bool,
 ) -> Result<service::ServiceStatus> {
-    service::install_unit(installation)?;
-    service::daemon_reload()?;
-    service::enable()?;
     // `systemctl start` on an active unit does nothing, so an already running
     // service is restarted to pick up the configuration written by this run.
-    if was_active {
-        service::restart_and_verify()?;
-    } else {
-        service::start_and_verify()?;
-    }
+    service::install(
+        installation,
+        if was_active {
+            service::StartMode::Restart
+        } else {
+            service::StartMode::Start
+        },
+    )?;
     match service::status()? {
         Some(status) if status.is_active() => Ok(status),
         Some(status) => bail!(

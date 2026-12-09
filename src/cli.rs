@@ -487,20 +487,20 @@ fn check_systemd() -> Result<()> {
 
 fn service_install(ui: &Ui) -> Result<i32> {
     check_systemd()?;
-    let binary = install::binary_path()?;
-    let installation = service::Installation {
-        binary: binary.clone(),
-        config: paths::config_file()?,
-        home: paths::home()?,
-    };
-    let path = service::install_unit(&installation)?;
-    service::daemon_reload()?;
-    service::enable()?;
+    let installation = service::Installation::detect(install::binary_path()?)?;
+    let path = service::install(&installation, service::StartMode::No)?;
     crate::ux::line(format!("{} {}", ui.ok("Installed"), path.display()));
-    crate::ux::line(format!(
-        "  {}",
-        ui.dim("Start it with `nico start`; it will also start at boot.")
-    ));
+    if service::is_active().unwrap_or(false) {
+        crate::ux::line(format!(
+            "  {}",
+            ui.dim("Running; it will also start at boot.")
+        ));
+    } else {
+        crate::ux::line(format!(
+            "  {}",
+            ui.dim("Start it with `nico start`; it will also start at boot.")
+        ));
+    }
     Ok(OK)
 }
 
@@ -513,8 +513,8 @@ fn service_uninstall(ui: &Ui) -> Result<i32> {
         ));
         return Ok(OK);
     }
-    let _ = service::stop();
-    let _ = service::disable();
+    service::stop()?;
+    service::disable()?;
     if service::remove_unit()? {
         service::daemon_reload()?;
         crate::ux::line(ui.ok("Service unit removed").to_string());
@@ -969,7 +969,7 @@ pub fn help_text(topic: Option<&str>) -> String {
              For a background service use `nico service install && nico start`.\n"
             .to_owned(),
         Some("service") => "nico service — background service lifecycle\n\n\
-             nico service install     write ~/.config/systemd/user/nico.service\n\
+             nico service install     write the systemd unit for this user\n\
              nico service enable      start at boot\n\
              nico service start       start now (alias: nico start)\n\
              nico service stop        stop now (alias: nico stop)\n\
@@ -977,7 +977,7 @@ pub fn help_text(topic: Option<&str>) -> String {
              nico service uninstall   stop, disable and remove the unit\n\
              nico service status      systemd state\n\
              nico service logs        recent journal entries (alias: nico logs)\n\n\
-             A server that must run without a login session needs lingering:\n\
+             A non-root user service needs lingering to run without a login session:\n\
              `loginctl enable-linger $USER`.\n"
             .to_owned(),
         Some("logs") => "nico logs — service log\n\n\

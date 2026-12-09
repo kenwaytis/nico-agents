@@ -73,6 +73,72 @@ pub fn credentials_dir() -> Result<PathBuf> {
     Ok(data_home()?.join("nico-agents").join("credentials"))
 }
 
+/// Environment variables that select where one Nico instance keeps its data.
+/// They are passed to the background service, so the CLI and the service read
+/// and write the same documents.
+pub const SERVICE_PATH_VARS: &[&str] = &[
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "NICO_CONFIG",
+    "NICO_HOME",
+    "NICO_WORKSPACE",
+    "NICO_DOCS",
+    "NICO_SESSIONS",
+];
+
+/// Non-secret configuration overrides that select the same model and endpoints
+/// for the service as for the CLI. Credentials are deliberately absent: they
+/// belong in the credential store, never in a world-readable unit file.
+pub const SERVICE_INSTANCE_VARS: &[&str] = &[
+    "NICO_PROVIDER",
+    "NICO_MODEL",
+    "NICO_REASONING_EFFORT",
+    "NICO_DEEPSEEK_BASE",
+    "NICO_OPENAI_BASE",
+    "NICO_OPENAI_AUTH_BASE",
+];
+
+/// The environment a service unit inherits from the installing shell.
+///
+/// A path variable that is relative cannot mean the same thing to the CLI (which
+/// runs in the operator's working directory) and to systemd (which runs the unit
+/// in `WorkingDirectory=`), so it is refused with an actionable message instead
+/// of being silently reinterpreted.
+pub fn service_environment() -> Result<Vec<(String, String)>> {
+    service_environment_from(|name| env::var_os(name))
+}
+
+fn service_environment_from(
+    mut get: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Vec<(String, String)>> {
+    let mut vars = Vec::new();
+    for name in SERVICE_PATH_VARS.iter().chain(SERVICE_INSTANCE_VARS) {
+        let Some(value) = get(name) else {
+            continue;
+        };
+        let value = value
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("{name} is not valid UTF-8"))?;
+        if value.is_empty() {
+            continue;
+        }
+        if SERVICE_PATH_VARS.contains(name) && !Path::new(&value).is_absolute() {
+            // `paths::xdg` ignores a relative XDG value and falls back to HOME;
+            // the service must do the same, not invent a different directory.
+            if name.starts_with("XDG_") {
+                continue;
+            }
+            bail!(
+                "{name} must be an absolute path when installing a service (got `{value}`); \
+                 the service would otherwise resolve it against a different directory than this shell"
+            );
+        }
+        vars.push((name.to_string(), value));
+    }
+    Ok(vars)
+}
+
 /// Expands a leading `~` and makes a relative path absolute against the home
 /// directory, so a configuration file stays readable without being fragile.
 pub fn expand(value: &str) -> Result<PathBuf> {
@@ -188,6 +254,33 @@ pub fn is_removable_workspace(path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_environment_keeps_paths_and_refuses_relative_ones() {
+        use std::ffi::OsString;
+        let vars = service_environment_from(|name| match name {
+            "XDG_DATA_HOME" => Some(OsString::from("/data/nico")),
+            // Relative XDG values are ignored by the CLI, so the service omits
+            // them instead of failing.
+            "XDG_STATE_HOME" => Some(OsString::from("state")),
+            "NICO_PROVIDER" => Some(OsString::from("deepseek")),
+            "DEEPSEEK_API_KEY" => Some(OsString::from("sk-never")),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            vars,
+            vec![
+                ("XDG_DATA_HOME".to_owned(), "/data/nico".to_owned()),
+                ("NICO_PROVIDER".to_owned(), "deepseek".to_owned()),
+            ]
+        );
+        let error = service_environment_from(|name| {
+            (name == "NICO_CONFIG").then(|| OsString::from("config.toml"))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("absolute path"), "{error}");
+    }
 
     #[test]
     fn tilde_and_relative_paths_expand() {

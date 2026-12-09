@@ -146,8 +146,8 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
     // --- service ----------------------------------------------------------
     if service::availability().is_supported() {
         if service::status().ok().flatten().is_some() {
-            let _ = service::stop();
-            let _ = service::disable();
+            service::stop()?;
+            service::disable()?;
             if service::remove_unit()? {
                 let _ = service::daemon_reload();
                 outcome.removed_service = true;
@@ -157,7 +157,7 @@ pub fn run(ui: &Ui, options: Options) -> Result<i32> {
     } else {
         crate::ux::line(format!(
             "  {}",
-            ui.dim("No systemd user service on this platform; nothing to stop.")
+            ui.dim("No systemd service on this platform; nothing to stop.")
         ));
     }
 

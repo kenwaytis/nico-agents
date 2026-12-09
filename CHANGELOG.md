@@ -4,6 +4,37 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.3.1] — 2026-12-09 · Root Deployment, First Class
+
+### Added
+
+- Root is a first-class deployment target: the same one-line installer, no
+  `--allow-root`, and a system-level systemd unit (`/etc/systemd/system`,
+  `multi-user.target`) that runs as root, starts at boot and needs no user
+  manager, D-Bus session or lingering.
+- Historical root user units are migrated with failure recovery: unit content,
+  enabled state and running state are recorded first, the new unit is written
+  and reloaded before the old one is stopped and removed, and a failed
+  enable/start performs best-effort rollback to restore the previous deployment
+  (without starting a service that was not running, and with manual recovery
+  instructions if rollback is incomplete).
+- `scripts/acceptance-systemd.sh`: a disposable-VM acceptance harness for root,
+  ordinary users, migration, interrupted migration and failure injection.
+
+### Changed
+
+- Service units pin `HOME`, `NICO_CONFIG`, XDG directories and non-secret
+  instance overrides from the installing shell; relative service paths are
+  refused with an explanation. `DEEPSEEK_API_KEY` is never written to a unit.
+- Unit uninstall/update now address the correct systemd scope and leave
+  hand-written units alone.
+
+### Fixed
+
+- A failed migration or dual-unit rollback no longer leaves the legacy service
+  stopped, a system unit behind, two Nico instances running, or both units
+  enabled at boot.
+
 ## [0.3.0] — 2026-12-08 · Distribution & Onboarding
 
 Phase 3 turns the project into installable software: one command on a clean

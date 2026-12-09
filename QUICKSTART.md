@@ -12,13 +12,13 @@ curl -fsSL https://raw.githubusercontent.com/kenwaytis/nico-agents/main/install.
 
 The installer downloads the release for your platform, verifies its SHA-256,
 installs `~/.local/bin/nico` and then runs the interactive setup. No sudo, no
-Rust toolchain, no Docker.
+Rust toolchain, no Docker. Root and ordinary users run the same command; configuration and memory follow that user's HOME/XDG directories.
 
 Install without the setup step, or a specific release:
 
 ```sh
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.3.0
+curl -fsSL .../install.sh | bash -s -- --version v0.3.1
 ```
 
 ## After the first run

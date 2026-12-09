@@ -55,7 +55,7 @@ interactive setup. It needs no sudo, no Rust toolchain and no container runtime.
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.3.0
+curl -fsSL .../install.sh | bash -s -- --version v0.3.1
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -78,7 +78,7 @@ written to the configuration as soon as it has been verified.
 ```text
   NICO AGENTS
 
-  Welcome to Nico  v0.3.0
+  Welcome to Nico  v0.3.1
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -117,7 +117,7 @@ written to the configuration as soon as it has been verified.
   BACKGROUND SERVICE
   ❯ Shall Nico stay awake in the background?
 
-    1. Install and start now  — systemd user service   (default)
+    1. Install and start now  — systemd service        (default)
     2. Configure only, start later
     3. Foreground only
 
@@ -320,13 +320,13 @@ nico logs --lines 200     # more history
 
 ## Background service
 
-Linux uses a systemd **user** unit; Nico does not ship a process manager.
+Linux uses systemd: root deployments use a system-level unit, while other users use a user-level unit. Nico does not ship a process manager. Both use the same installer and HOME/XDG-based data layout.
 
 ```sh
-nico service install     # writes ~/.config/systemd/user/nico.service
-nico start               # systemctl --user start nico
+nico service install     # writes the appropriate systemd unit
+nico start               # starts the selected unit
 nico status              # what systemd says, in plain words
-loginctl enable-linger "$USER"   # survive logout and start at boot
+ # For non-root user services only: loginctl enable-linger "$USER"
 ```
 
 The unit runs the same `nico serve` you can start by hand:
@@ -357,9 +357,13 @@ WantedBy=default.target
 
 Notes:
 
-- It runs as your user, never as root, and never uses sudo.
-- Paths are quoted, so an installation directory with spaces works.
-- No credential is ever written into the unit.
+- It runs as the deploying user, without sudo. Tools inherit that user’s OS permissions; when deployed as root, tool processes have root permissions.
+- Root uses `/etc/systemd/system/nico.service` and `multi-user.target`; non-root uses `$XDG_CONFIG_HOME/systemd/user/nico.service` (or `~/.config/systemd/user/nico.service`) and `default.target`. A root service needs no user manager, D-Bus session or lingering.
+- The unit pins the same `HOME`, `NICO_CONFIG`, `XDG_*` and path overrides that the CLI used, and the same non-secret `NICO_PROVIDER`/`NICO_MODEL`/endpoint overrides when they are set. Credentials in the private store are read from the same paths; `DEEPSEEK_API_KEY` and other secrets are never written to the unit.
+- A relative `home`/`workspace`/`sessions` value in the configuration, or a relative `NICO_CONFIG`/`NICO_HOME`/`NICO_WORKSPACE`/`NICO_SESSIONS`, is refused when installing the service: systemd would resolve it against `WorkingDirectory=`, while the CLI would resolve it against the shell's current directory. Make the path absolute and retry. A relative `XDG_*` value is ignored, exactly as the CLI ignores it.
+- A managed legacy root user unit is migrated transactionally. Its content, enabled state and running state are recorded before it is stopped; the new unit is written and daemon-reloaded first. If writing, enabling or starting the new unit fails, the old unit is restored and restarted only if it was running before. An unreachable user manager aborts before anything changes. A rollback that cannot finish prints the exact commands to finish by hand. User data is never moved or overwritten.
+- Paths are quoted, so spaces, `%` and quotes in an installation directory work.
+- No credential is ever written into the unit. `DEEPSEEK_API_KEY` is deliberately not passed to the service: store it with `nico auth deepseek` so the service reads it from the private credential store.
 - SIGTERM is handled promptly; an interrupted message is quarantined, never
   silently resent.
 - The sandbox settings are deliberately mild (`NoNewPrivileges`, `PrivateTmp`):
@@ -409,7 +413,7 @@ records are read exactly as before, so a binary rollback is a full rollback.
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.3.0`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.3.1`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes
@@ -477,9 +481,9 @@ redundant. Removing it is a valid way to force a full re-consolidation.
 
 | Symptom | What to do |
 | --- | --- |
-| `Service: Not available` | no systemd user manager: run `nico serve`, or use your own supervisor |
+| `Service: Not available` | no systemd manager for this scope: run `nico serve`, or use your own supervisor |
 | `not started: another Nico receiver is already running` | stop the other instance (`nico stop`, or the foreground process); exit code 17 is deliberate |
-| Service stops after logout | `loginctl enable-linger "$USER"` (setup offers this) |
+| Non-root service stops after logout | `loginctl enable-linger "$USER"` (setup offers this); root system services do not need it |
 | `Credentials: Stored · unverified` | that is normal for an API key; `nico doctor --network` proves it with one real request |
 | `Credentials: Access token expired` | it refreshes on the next request; `nico auth openai` if it stays expired |
 | `WeChat: Configured` but not `Connected` | the receiver is not running: `nico start`, then `nico logs` |
@@ -528,6 +532,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 cargo build --release
 sh scripts/test-install.sh      # installer behaviour against a local release
+NICO_ACCEPTANCE=1 sh scripts/acceptance-systemd.sh <artifact-dir>
+                                 # real systemd, root/user/migration (disposable VM)
 python scripts/brand/gen_art.py # regenerate the character art
 ```
 

@@ -379,30 +379,37 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                         );
                     }
                 }
-                match service::linger_enabled() {
-                    Ok(Some(true)) => {
-                        report.push("service", "Lingering", Level::Ok, "yes");
-                    }
-                    Ok(Some(false)) => {
-                        report
-                            .push(
+                if !service::is_root() {
+                    match service::linger_enabled() {
+                        Ok(Some(true)) => {
+                            report.push("service", "Lingering", Level::Ok, "yes");
+                        }
+                        Ok(Some(false)) => {
+                            report
+                                .push(
+                                    "service",
+                                    "Lingering",
+                                    Level::Warn,
+                                    "off: the service stops when the last session ends",
+                                )
+                                .advice("Run `loginctl enable-linger $USER`");
+                        }
+                        Ok(None) => {
+                            report.push(
                                 "service",
                                 "Lingering",
-                                Level::Warn,
-                                "off: the service stops when the last session ends",
-                            )
-                            .advice("Run `loginctl enable-linger $USER`");
-                    }
-                    Ok(None) => {
-                        report.push(
-                            "service",
-                            "Lingering",
-                            Level::Info,
-                            "unknown (loginctl unavailable)",
-                        );
-                    }
-                    Err(error) => {
-                        report.push("service", "Lingering", Level::Info, setup::one_line(&error));
+                                Level::Info,
+                                "unknown (loginctl unavailable)",
+                            );
+                        }
+                        Err(error) => {
+                            report.push(
+                                "service",
+                                "Lingering",
+                                Level::Info,
+                                setup::one_line(&error),
+                            );
+                        }
                     }
                 }
             }

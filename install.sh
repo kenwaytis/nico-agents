@@ -10,10 +10,9 @@
 # or workspace documents, and nothing here reads standard input: safe to pipe.
 #
 # Options:
-#   --version <tag>    install a specific release (for example v0.3.0)
+#   --version <tag>    install a specific release (for example v0.3.1)
 #   --no-setup         install only; do not start the interactive setup
 #   --dir <path>       install into <path> instead of ~/.local/bin
-#   --allow-root       continue even when running as root (not recommended)
 #   -h, --help         show this help
 #
 # Environment:
@@ -22,7 +21,6 @@
 #   NICO_NO_SETUP=1        same as --no-setup
 #   NICO_RELEASE_API       GitHub API base, for a mirror
 #   NICO_RELEASE_DOWNLOAD  release download base, for a mirror
-#   NICO_ALLOW_ROOT=1      same as --allow-root
 
 set -eu
 
@@ -32,7 +30,6 @@ DOWNLOAD_BASE="${NICO_RELEASE_DOWNLOAD:-https://github.com/${REPO}/releases/down
 INSTALL_DIR="${NICO_INSTALL_DIR:-${HOME:-}/.local/bin}"
 VERSION="${NICO_VERSION:-}"
 DO_SETUP=1
-ALLOW_ROOT="${NICO_ALLOW_ROOT:-0}"
 BINARY_NAME="nico"
 COMPAT_NAME="nico-agents"
 
@@ -104,10 +101,9 @@ Nico Agents installer
 Usage: install.sh [options]
 
 Options:
-  --version <tag>    install a specific release (for example v0.3.0)
+  --version <tag>    install a specific release (for example v0.3.1)
   --no-setup         install only; do not start the interactive setup
   --dir <path>       install into <path> instead of ~/.local/bin
-  --allow-root       continue even when running as root (not recommended)
   -h, --help         show this help
 
 The installer downloads a prebuilt binary, verifies the published SHA-256 and
@@ -143,7 +139,6 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --allow-root)
-            ALLOW_ROOT=1
             shift
             ;;
         -h | --help)
@@ -163,20 +158,24 @@ say "  $(purple 'NICO AGENTS')"
 say "  $(dim 'A little agent with a long memory.')"
 say ""
 
-if [ "$(id -u 2>/dev/null || echo 0)" = "0" ]; then
-    if [ "$ALLOW_ROOT" = "1" ]; then
-        warn "Running as root: Nico will store its data in root's home directory."
-        warn "A personal agent is meant to run as your own user."
-    else
-        say "  $(yellow 'This installer is about to run as root.')"
-        say "  Nico is a personal agent and should run as your own user:"
-        say "  everything it remembers would end up in root's home, and the"
-        say "  background service would run with root privileges."
-        say ""
-        say "  Re-run as your normal user, or pass --allow-root if you really mean it."
-        exit 1
+# Match the existing service scope during binary replacement. A legacy root
+# user unit is kept in that scope until the new CLI migrates it; the installer
+# never changes the scope itself, so it cannot disagree with `nico service
+# install` about which instance is current.
+SYSTEMCTL_SCOPE="--user"
+LEGACY_UNIT=""
+LEGACY_IS_OURS=0
+if [ "$(id -u)" = 0 ]; then
+    SYSTEMCTL_SCOPE=""
+    LEGACY_UNIT="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user/nico.service"
+    if [ -f "$LEGACY_UNIT" ] && grep -q '^# Managed by Nico Agents' "$LEGACY_UNIT"; then
+        LEGACY_IS_OURS=1
+    fi
+    if [ ! -e /etc/systemd/system/nico.service ] && [ "$LEGACY_IS_OURS" = 1 ]; then
+        SYSTEMCTL_SCOPE="--user"
     fi
 fi
+systemctl_nico() { systemctl ${SYSTEMCTL_SCOPE:+$SYSTEMCTL_SCOPE} "$@"; }
 
 for tool in curl tar; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is required but was not found"
@@ -240,7 +239,7 @@ resolve_version() {
 }
 
 if ! VERSION="$(resolve_version)"; then
-    die "cannot determine the latest release from ${API_BASE} (network, proxy or rate limit?). Pass --version v0.3.0 to choose one."
+    die "cannot determine the latest release from ${API_BASE} (network, proxy or rate limit?). Pass --version v0.3.1 to choose one."
 fi
 case "$VERSION" in
     *-*)
@@ -253,15 +252,36 @@ step "Release: $VERSION"
 
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t nico)" || die "cannot create a temporary directory"
 SERVICE_WAS_RUNNING=0
+LEGACY_WAS_RUNNING=0
+LEGACY_WAS_ENABLED=0
 SERVICE_RESTARTED=0
+INSTALL_SUCCEEDED=0
 
 # Whatever happens after the old service was stopped, put it back. A failed
 # install, a failed checksum or Ctrl-C must not leave the operator with a
-# working installation that is silently not running.
+# working installation that is silently not running. A running legacy unit is
+# started again only when the current scope cannot be started, so two Nico
+# instances never run at once.
 restore_service() {
-    if [ "$SERVICE_WAS_RUNNING" = "1" ] && [ "$SERVICE_RESTARTED" = "0" ]; then
-        if systemctl --user start nico.service 2>/dev/null; then
+    # A failed update must leave the enabled state as it was, even when no
+    # service was running at the time.
+    if [ "$INSTALL_SUCCEEDED" = "0" ] && [ "$SERVICE_RESTARTED" = "0" ] &&
+        [ "$LEGACY_WAS_ENABLED" = "1" ] && [ "$SYSTEMCTL_SCOPE" = "" ] &&
+        [ "$SERVICE_WAS_RUNNING" = "0" ] && [ "$LEGACY_WAS_RUNNING" = "0" ] &&
+        ! systemctl is-enabled --quiet nico.service >/dev/null 2>&1; then
+        systemctl --user enable nico.service >/dev/null 2>&1 ||
+            warn "the legacy user service could not be re-enabled"
+    fi
+    [ "$SERVICE_RESTARTED" = "0" ] || return 0
+    if [ "$SERVICE_WAS_RUNNING" = "1" ] || [ "$LEGACY_WAS_RUNNING" = "1" ]; then
+        if systemctl_nico start nico.service 2>/dev/null; then
             say "$(mark) Previous service started again"
+        elif [ "$LEGACY_WAS_RUNNING" = "1" ] && [ "$SYSTEMCTL_SCOPE" = "" ] &&
+            { [ "$LEGACY_WAS_ENABLED" = "0" ] ||
+                systemctl is-enabled --quiet nico.service >/dev/null 2>&1 ||
+                systemctl --user enable nico.service 2>/dev/null; } &&
+            systemctl --user start nico.service 2>/dev/null; then
+            warn "the system service did not start; the previous user service is running again"
         else
             warn "the service could not be restarted; run \`nico status\` and \`nico logs\`"
         fi
@@ -368,15 +388,36 @@ if [ "$NEW_VERSION" != "${VERSION#v}" ]; then
 fi
 
 # A running service must be stopped through systemd, not replaced underneath.
+# When an interrupted migration left both units behind, both are stopped so the
+# new binary is never written while any Nico process still maps it.
 SERVICE_WAS_RUNNING=0
+LEGACY_WAS_RUNNING=0
 if command -v systemctl >/dev/null 2>&1 &&
-    systemctl --user is-active --quiet nico.service >/dev/null 2>&1; then
+    systemctl_nico is-active --quiet nico.service >/dev/null 2>&1; then
     SERVICE_WAS_RUNNING=1
     say "$(mark) Stopping the running service"
-    if ! systemctl --user stop nico.service; then
+    if ! systemctl_nico stop nico.service; then
         SERVICE_WAS_RUNNING=0
         rm -f "$TEMP_BIN"
         die "cannot stop nico.service; stop it yourself or use \`nico update\`"
+    fi
+fi
+if [ "$LEGACY_IS_OURS" = "1" ] && [ "$SYSTEMCTL_SCOPE" = "" ]; then
+    if systemctl --user is-active --quiet nico.service >/dev/null 2>&1; then
+        LEGACY_WAS_RUNNING=1
+        say "$(mark) Stopping the legacy user service"
+        if ! systemctl --user stop nico.service; then
+            LEGACY_WAS_RUNNING=0
+            rm -f "$TEMP_BIN"
+            die "cannot stop the legacy user service; stop it with \`systemctl --user stop nico.service\`"
+        fi
+    fi
+    # A migration was interrupted. Keep the old unit from starting at the next
+    # boot while the system unit owns the deployment; a fallback re-enables it.
+    if systemctl --user is-enabled --quiet nico.service >/dev/null 2>&1; then
+        LEGACY_WAS_ENABLED=1
+        systemctl --user disable nico.service >/dev/null 2>&1 ||
+            warn "could not disable the legacy user service; it may start at boot"
     fi
 fi
 
@@ -408,14 +449,24 @@ else
     step "Installed $NEW_VERSION to $(dim "$INSTALL_DIR/$BINARY_NAME")"
 fi
 
-if [ "$SERVICE_WAS_RUNNING" = "1" ]; then
-    if systemctl --user start nico.service 2>/dev/null; then
+if [ "$SERVICE_WAS_RUNNING" = "1" ] || [ "$LEGACY_WAS_RUNNING" = "1" ]; then
+    if systemctl_nico start nico.service 2>/dev/null; then
         SERVICE_RESTARTED=1
         step "Service restarted"
+    elif [ "$LEGACY_WAS_RUNNING" = "1" ] && [ "$SYSTEMCTL_SCOPE" = "" ] &&
+        { [ "$LEGACY_WAS_ENABLED" = "0" ] ||
+            systemctl is-enabled --quiet nico.service >/dev/null 2>&1 ||
+            systemctl --user enable nico.service 2>/dev/null; } &&
+        systemctl --user start nico.service 2>/dev/null; then
+        LEGACY_WAS_RUNNING=0
+        SERVICE_RESTARTED=1
+        warn "the system service did not start; the previous user service is running again"
     else
         warn "the service did not restart; run \`nico logs\` or \`nico status\`"
     fi
 fi
+
+INSTALL_SUCCEEDED=1
 
 # --- PATH ------------------------------------------------------------------
 

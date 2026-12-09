@@ -283,6 +283,7 @@ fn install_unit_writes_a_unit_only_it_may_remove() {
         binary: cli.path("bin/nico"),
         config: cli.config_path(),
         home: cli.path("home"),
+        environment: Vec::new(),
     };
     let path = nico_agents::service::install_unit(&installation).unwrap();
     assert_eq!(path, cli.path("config/systemd/user/nico.service"));

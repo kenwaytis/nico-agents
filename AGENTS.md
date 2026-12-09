@@ -30,7 +30,7 @@ Documents are equal at the storage level. Their meaning comes from their content
 
 Do not introduce an embedded or external database by default. A database must not become a prerequisite for ordinary operation.
 
-Credentials and sensitive runtime information must be isolated from the agent's ordinary document access.
+Credentials and sensitive runtime information must be isolated from the agent's ordinary document access. Root and non-root deployments share the same HOME/XDG document layout; systemd scope differs, not the data model. Tool processes inherit the deploying user’s OS permissions.
 
 ### Simplicity Is a Feature
 
