@@ -1242,7 +1242,16 @@ async fn bash_handles_background_pipe_holders_gracefully_and_enforces_timeout() 
         "noisy background pipe holder ignored timeout: {:?}",
         started.elapsed()
     );
-    nico_agents::tools::cleanup_temp_files();
+    // Remove only this test's spilled log (never call global cleanup_temp_files()
+    // in a parallel test binary, as concurrent tests may be reading their own logs).
+    if let Some((_, tail)) = noisy
+        .text
+        .split_once("saved): ")
+        .or_else(|| noisy.text.split_once("Full output: "))
+        && let Some(path) = tail.split(']').next()
+    {
+        let _ = fs::remove_file(path.trim());
+    }
 }
 
 #[tokio::test]

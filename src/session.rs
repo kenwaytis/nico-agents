@@ -48,6 +48,16 @@ pub fn ensure_root(root: &Path) -> Result<()> {
 }
 
 pub struct Session(PathBuf, std::fs::File);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Explicitly release `flock` on the open file description before closing
+        // the fd so a concurrent `bash` fork() (between fork and exec/O_CLOEXEC)
+        // cannot keep the session lock alive past `Session::drop`.
+        let _ = self.1.unlock();
+    }
+}
+
 impl Session {
     /// Opens one session inside `root`, acquiring its single-writer lock.
     pub fn open(root: &Path, id: &str) -> Result<Self> {
