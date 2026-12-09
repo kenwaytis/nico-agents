@@ -609,8 +609,14 @@ Specialize, Retire) through `DREAM.md`, authoritative runtime rules (so
 upgraded v0.4.x workspaces gain procedural learning without overwriting user
 `DREAM.md`), and turn-level skill/tool evidence in `session::render_turn`.
 Runtime guardrails block `write`/`edit` on `imported-skills/`, `extra_dirs`,
-and `<state>/`, and confine Dreaming `write`/`edit` strictly inside `<workspace>`
-(while honestly documenting that `bash` still inherits OS-account privileges).
+and `<state>/`, confine Dreaming `write`/`edit` strictly inside `<workspace>`,
+and keep `web_search`/`web_fetch` unavailable in Dreaming. Consistent with D3,
+`bash` remains in Dreaming's 4-tool set for workspace inspection and
+organization (`ls`/`find`/`rg`/`mv`) and runs with the deploying OS account's
+privileges (including `root` under root deployment); therefore `bash` can
+technically bypass `write`/`edit` path guardrails, and prohibiting external
+side effects or read-only mutations via `bash` in Dreaming is guidance-enforced
+rather than an OS-level sandbox.
 Legacy v0.2–v0.4 single-file and frontmatter-less skills in `skills/` stay
 discoverable in compatibility mode and migrate safely via `nico skills migrate`
 with originals backed up under `skills/.legacy-backup/`.
