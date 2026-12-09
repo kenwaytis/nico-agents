@@ -122,14 +122,17 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
     match &binary {
         Some(path) => {
             report.push("binary", "Path", Level::Info, path.display().to_string());
-            let in_path = path
-                .parent()
-                .map(|dir| {
-                    std::env::var_os("PATH").is_some_and(|value| {
-                        std::env::split_paths(&value).any(|entry| entry == dir)
+            // `nico` must resolve to this very file; a symlink in another PATH
+            // directory (root's `/usr/local/bin/nico`) counts.
+            let real = path.canonicalize().ok();
+            let in_path = real.is_some()
+                && std::env::var_os("PATH").is_some_and(|value| {
+                    std::env::split_paths(&value).any(|dir| {
+                        ["nico", "nico-agents"]
+                            .iter()
+                            .any(|name| dir.join(name).canonicalize().ok() == real)
                     })
-                })
-                .unwrap_or(false);
+                });
             if in_path {
                 report.push("binary", "In PATH", Level::Ok, "yes");
             } else {
@@ -143,7 +146,11 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                             path.parent().unwrap_or(Path::new(".")).display()
                         ),
                     )
-                    .advice("Add it to PATH, or use the absolute path");
+                    .advice(format!(
+                        "Run `export PATH=\"{}:$PATH\"` (add it to your shell profile to keep it), or use {}",
+                        path.parent().unwrap_or(Path::new(".")).display(),
+                        path.display()
+                    ));
             }
         }
         None => {

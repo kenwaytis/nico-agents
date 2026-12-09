@@ -17,8 +17,8 @@
 set -eu
 
 REPO=${NICO_REPO_DIR:-/src}
-TAG=${NICO_TEST_TAG:-v0.4.0}
-BINARY=/root/.local/bin/nico
+TAG=${NICO_TEST_TAG:-v0.4.1}
+BINARY=/usr/local/bin/nico
 KEY="acceptance-key"
 PASS=0
 FAIL=0
@@ -195,7 +195,7 @@ say "root: fresh install through a pipe"
 install_as_root >/tmp/install-root.log 2>&1 ||
     { cat /tmp/install-root.log; die "root installation failed"; }
 ok "installer accepted root by default"
-expect "binary installed in root's home" test -x "$BINARY"
+expect "binary installed in /usr/local/bin for root" test -x "$BINARY"
 if command -v ldd >/dev/null 2>&1; then
     ldd "$BINARY" 2>&1 | grep -Eq 'not a dynamic executable|statically linked' &&
         ok "binary has no dynamic-library dependency (musl)" ||

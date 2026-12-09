@@ -4,6 +4,22 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.4.1] — 2026-12-09 · Installation UX
+
+Installer-only fix: `nico: command not found` after a root SSH login, because
+the installer put the binary in `~/.local/bin`, which a root login shell does
+not have on `PATH`. No change to the runtime, tools, memory or Dreaming.
+
+### Changed
+
+- **Default install directory**: `/usr/local/bin` for root (effective UID), `~/.local/bin` for other users. Priority: `--dir` > existing installation > default.
+- **Existing installs are found without relying on `PATH`**: the service unit's `ExecStart`, `command -v`, `~/.local/bin` and `/usr/local/bin` are inspected, symlinks are followed to the real file, and only files that report `nico <version>` are adopted. Upgrades happen in place; no second copy appears.
+- **Root with a legacy `/root/.local/bin/nico`**: the installer adds a `/usr/local/bin/nico` symlink (and `nico-agents`) when `nico` does not already resolve; nothing is moved, `ExecStart` and the service account are untouched, and an existing different file is never overwritten.
+- **PATH feedback**: the summary shows the real binary path and only advertises a bare `nico` when it resolves to the installed binary; otherwise it prints the absolute-path commands, an `export PATH=...` line and a profile suggestion (never written automatically).
+- A same-named, non-Nico `nico-agents` file is left alone instead of replaced.
+- If the freshly installed binary does not run, the previous one is restored automatically.
+- `nico update`/`uninstall` treat `/usr/local/bin` as installer-managed (previously refused as a package-manager path); `nico doctor` recognises a PATH symlink and prints a concrete fix.
+
 ## [0.4.0] — 2026-12-09 · General-purpose Tools
 
 Phase 4 overhauls Nico's tool architecture following the Pi (`pi-mono`) and

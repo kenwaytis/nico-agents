@@ -47,15 +47,34 @@ curl -fsSL https://raw.githubusercontent.com/kenwaytis/nico-agents/main/install.
 ```
 
 That single command detects your platform, downloads the release for it, verifies
-the published SHA-256, installs `~/.local/bin/nico` and then starts the
-interactive setup. It needs no sudo, no Rust toolchain and no container runtime.
+the published SHA-256, installs `nico` and then starts the
+interactive setup. It needs no Rust toolchain and no container runtime, and
+never needs sudo.
+
+Where it installs, in priority order:
+
+| Situation | Directory |
+|---|---|
+| `--dir` / `NICO_INSTALL_DIR` given | that directory |
+| Nico already installed (found via the service unit, `PATH`, `~/.local/bin`, `/usr/local/bin`) | the same directory, so there is never a second copy |
+| fresh install as root (effective UID 0) | `/usr/local/bin` |
+| fresh install as any other user | `~/.local/bin` |
+
+After installing, the script checks that `nico` really resolves to the new
+binary. If it does not, it prints the absolute path, an `export PATH=...` line
+for the current shell (a piped script cannot change its parent shell), and a
+one-line profile suggestion; it never edits your shell profile. A root user whose
+existing install lives in `/root/.local/bin` (not on `PATH` in an SSH login)
+gets a `/usr/local/bin/nico` symlink to it; the binary and the service's
+`ExecStart` path do not move, and an existing different `/usr/local/bin/nico` is
+left untouched.
 
 ```sh
 # install without the setup step (for automation)
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.4.0
+curl -fsSL .../install.sh | bash -s -- --version v0.4.1
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -78,7 +97,7 @@ written to the configuration as soon as it has been verified.
 ```text
   NICO AGENTS
 
-  Welcome to Nico  v0.4.0
+  Welcome to Nico  v0.4.1
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -423,7 +442,7 @@ startup rather than silently enabling `bash`, requiring explicit confirmation
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.4.0`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.4.1`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes
@@ -529,7 +548,7 @@ redundant. Removing it is a valid way to force a full re-consolidation.
 | Dreaming never runs | it needs `dream.enabled = true`, an idle window and new experience; `nico dream` runs one now |
 | A message has no answer | `nico quarantine list`; inspect with `show`, then `retry` |
 | Update failed | the previous binary was restored and restarted; `nico logs` says why |
-| Wrong PATH after install | add `~/.local/bin` to `PATH` (the installer prints the line) |
+| `nico: command not found` after install | the installer prints the binary path and an `export PATH=...` line; as root with an existing `/root/.local/bin/nico`: `ln -s /root/.local/bin/nico /usr/local/bin/nico` (re-running the installer does this for you) |
 
 A corrupt session tail is never deleted silently: Nico refuses to load that
 session and reports the record.

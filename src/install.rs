@@ -20,11 +20,12 @@ use std::{
 /// Where the program came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Method {
-    /// Installed by `install.sh` into a user directory (`~/.local/bin/nico`).
+    /// Installed by `install.sh` (`~/.local/bin/nico`, or `/usr/local/bin/nico`
+    /// for root).
     Managed,
     /// `cargo install` into `~/.cargo/bin`.
     Cargo,
-    /// A distribution or system package (`/usr/bin`, `/usr/local/bin`, Nix, ...).
+    /// A distribution or system package (`/usr/bin`, Nix, ...).
     System,
     /// Somewhere else; updatable only when the directory is writable.
     Other,
@@ -76,6 +77,11 @@ pub fn method(binary: &Path) -> Method {
     }
     let local = paths::home().ok().map(|home| home.join(".local"));
     if local.is_some_and(|local| binary.starts_with(&local)) {
+        return Method::Managed;
+    }
+    // `/usr/local/bin` is where the installer puts root's binary; no package
+    // manager owns it, so `update` may replace what lives there.
+    if binary.starts_with("/usr/local/bin") {
         return Method::Managed;
     }
     let system_roots = [
@@ -299,6 +305,8 @@ mod tests {
         assert_eq!(method(&home.join(".cargo/bin/nico")), Method::Cargo);
         assert_eq!(method(&home.join(".local/bin/nico")), Method::Managed);
         assert_eq!(method(Path::new("/usr/bin/nico")), Method::System);
+        assert_eq!(method(Path::new("/usr/local/bin/nico")), Method::Managed);
+        assert_eq!(method(Path::new("/usr/local/share/nico")), Method::System);
         assert_eq!(method(Path::new("/srv/nicobin/nico")), Method::Other);
         assert!(!Method::Cargo.updatable());
         assert!(!Method::System.updatable());
