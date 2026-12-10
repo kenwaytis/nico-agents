@@ -323,10 +323,22 @@ async fn context_trimming_reminds_model_to_reload_previously_activated_skills() 
     let mock = {
         let saw_reload_notice = saw_reload_notice.clone();
         MockServer::start(move |request| {
+            let parsed = body(request);
             let sys = system_prompt(request);
-            if sys.contains("Context trimming notice")
-                && sys.contains("long-task (skills/long-task/SKILL.md)")
-            {
+            // Dedicated tool-free compaction call.
+            if sys.contains("runtime Context Compaction") || parsed.get("tools").is_none() {
+                return sse_text("## Compaction Summary\n- Active task in progress.");
+            }
+            let combined = parsed["messages"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m["content"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            if combined.contains("long-task (skills/long-task/SKILL.md)") {
                 saw_reload_notice.fetch_add(1, Ordering::SeqCst);
             }
             sse_text("继续处理")
@@ -334,7 +346,8 @@ async fn context_trimming_reminds_model_to_reload_previously_activated_skills() 
     }
     .await;
 
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
+    let mut settings = fixture.settings(&mock.url, "deepseek", "test-model");
+    settings.context.window_tokens = Some(12_000);
     agent::prepare(&settings).unwrap();
 
     // Seed session history with an earlier turn that activated `long-task` via `read`,

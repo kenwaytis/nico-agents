@@ -13,10 +13,14 @@
 use crate::{
     auth::{self, ModelCredential},
     config::Config,
+    context::{self, ContextWindowSource},
     dream,
     i18n::{Lang, t, tr},
+    lifecycle,
     service::{self, Availability},
+    session,
     state::{self, RuntimeState},
+    task,
     ux::{Accent, Ui},
 };
 use anyhow::Result;
@@ -183,9 +187,26 @@ pub struct Snapshot {
     pub dreaming_enabled: bool,
     pub dreaming_running: bool,
     pub last_dream_ms: u64,
+    pub last_dream_status: String,
     /// When the last Dreaming attempt started; 0 means no run was ever recorded.
     pub dream_attempted: bool,
-    pub next_dream_ms: u64,
+    pub dream_schedule: String,
+    pub dream_timezone: String,
+    pub next_rotation_ms: u64,
+    pub next_rotation_display: String,
+    pub rotation_pending: bool,
+    pub rotation_pending_day: Option<String>,
+    pub rotation_phase: String,
+    pub context_window_tokens: usize,
+    pub context_window_source: ContextWindowSource,
+    pub compaction_enabled: bool,
+    pub compaction_threshold: f64,
+    pub compaction_target_ratio: f64,
+    pub compaction_model: Option<String>,
+    pub active_session: Option<String>,
+    pub active_context_tokens: usize,
+    pub compaction_count: u64,
+    pub current_task: Option<task::TaskRecord>,
 }
 
 /// The credential state the runtime would use for this provider.
@@ -284,6 +305,72 @@ pub fn collect() -> Result<Snapshot> {
 
     let checkpoint = dream::load(&config.home).unwrap_or_default();
     let dreaming_running = dream::running(&config.home).unwrap_or(false);
+    let daily = lifecycle::load(&config.home).unwrap_or_default();
+    let next_rotation_ms = lifecycle::next_rotation_ms(&config.dream, &daily, now).unwrap_or(now);
+    let next_rotation_display = config
+        .dream
+        .resolved_timezone()
+        .map(|tz| tz.format_local_short(next_rotation_ms))
+        .unwrap_or_else(|_| crate::runtime::format_utc(next_rotation_ms));
+
+    let caps = context::resolve_capabilities(
+        &config.provider,
+        &config.model,
+        config.context.window_tokens,
+    );
+    let active_session = daily
+        .primary_active_session()
+        .map(str::to_owned)
+        .or_else(|| {
+            session::list(&config.sessions).ok().and_then(|mut list| {
+                list.sort_by_key(|a| std::cmp::Reverse(a.modified_ms));
+                list.first()
+                    .and_then(|e| e.name.strip_suffix(".jsonl").map(str::to_owned))
+            })
+        });
+    let session_index = active_session
+        .as_deref()
+        .and_then(|sid| session::read_index_readonly(&config.sessions, sid));
+    let active_context_tokens = session_index
+        .as_ref()
+        .map(|idx| {
+            if idx.last_input_tokens > 0 {
+                idx.last_input_tokens as usize
+            } else {
+                idx.active_tokens_est
+            }
+        })
+        .unwrap_or(0);
+    let compaction_count = session_index.as_ref().map_or(0, |idx| idx.compaction_count);
+    let compaction_model = if config.context.compaction.provider.is_some()
+        || config.context.compaction.model.is_some()
+    {
+        Some(format!(
+            "{}/{}",
+            config
+                .context
+                .compaction
+                .provider
+                .as_deref()
+                .unwrap_or(&config.provider),
+            config
+                .context
+                .compaction
+                .model
+                .as_deref()
+                .unwrap_or(&config.model)
+        ))
+    } else {
+        None
+    };
+    let current_task = task::list_all(&config.home).ok().and_then(|tasks| {
+        tasks
+            .iter()
+            .find(|t| t.phase.is_active())
+            .cloned()
+            .or_else(|| tasks.into_iter().next())
+    });
+
     let bound = auth::ilink_present();
     let channel = channel_view(bound, runtime.as_ref());
     let owner = owner_view(bound, channel, runtime.as_ref());
@@ -313,8 +400,25 @@ pub fn collect() -> Result<Snapshot> {
         dreaming_enabled: config.dream.enabled,
         dreaming_running,
         last_dream_ms: checkpoint.last_success_ms,
+        last_dream_status: checkpoint.last_status,
         dream_attempted: checkpoint.last_attempt_ms > 0,
-        next_dream_ms: dream::next_due_ms(&checkpoint, config.dream.interval_secs),
+        dream_schedule: config.dream.schedule,
+        dream_timezone: config.dream.timezone,
+        next_rotation_ms,
+        next_rotation_display,
+        rotation_pending: daily.is_rotation_pending(),
+        rotation_pending_day: daily.pending_day,
+        rotation_phase: daily.rotation_phase.as_str().to_owned(),
+        context_window_tokens: caps.context_window_tokens,
+        context_window_source: caps.window_source,
+        compaction_enabled: config.context.compaction.enabled,
+        compaction_threshold: config.context.compaction.threshold,
+        compaction_target_ratio: config.context.compaction.target_ratio,
+        compaction_model,
+        active_session,
+        active_context_tokens,
+        compaction_count,
+        current_task,
     })
 }
 
@@ -417,13 +521,18 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         t("status.row.cgroup"),
         t("status.row.provider"),
         t("status.row.model"),
+        t("status.row.context"),
+        t("status.row.compaction"),
+        t("status.row.session"),
+        t("status.row.task"),
         t("status.row.credentials"),
         t("web.label"),
         t("status.row.wechat"),
         t("status.row.owner"),
         t("status.row.dreaming"),
         t("status.row.last_dream"),
-        t("status.row.next_dream"),
+        t("status.row.next_rotation"),
+        t("status.row.rotation"),
         t("status.row.workspace"),
         t("status.row.config"),
     ]
@@ -487,6 +596,77 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         snapshot.model.clone()
     };
     lines.push(label(ui, &t("status.row.model"), model_text, Accent::Bold));
+    let ctx_pct = if snapshot.context_window_tokens > 0 {
+        (snapshot.active_context_tokens as f64 / snapshot.context_window_tokens as f64 * 100.0)
+            .round() as u32
+    } else {
+        0
+    };
+    lines.push(label(
+        ui,
+        &t("status.row.context"),
+        tr(
+            "status.context.value",
+            &[
+                ("used", &snapshot.active_context_tokens),
+                ("window", &snapshot.context_window_tokens),
+                ("pct", &ctx_pct),
+                ("source", &snapshot.context_window_source.as_str()),
+            ],
+        ),
+        if snapshot.context_window_source == ContextWindowSource::FallbackConservative {
+            Accent::Yellow
+        } else {
+            Accent::Dim
+        },
+    ));
+    let comp_state = if snapshot.compaction_enabled {
+        t("common.enabled")
+    } else {
+        t("common.disabled")
+    };
+    let thr_pct = (snapshot.compaction_threshold * 100.0).round() as u32;
+    let tgt_pct = (snapshot.compaction_target_ratio * 100.0).round() as u32;
+    lines.push(label(
+        ui,
+        &t("status.row.compaction"),
+        tr(
+            "status.compaction.value",
+            &[
+                ("state", &comp_state),
+                ("threshold", &thr_pct),
+                ("target", &tgt_pct),
+                ("count", &snapshot.compaction_count),
+            ],
+        ),
+        Accent::Dim,
+    ));
+    if let Some(sid) = &snapshot.active_session {
+        lines.push(label(
+            ui,
+            &t("status.row.session"),
+            sid.clone(),
+            Accent::Dim,
+        ));
+    }
+    if let Some(task) = &snapshot.current_task {
+        let task_accent = match task.phase {
+            task::TaskPhase::Blocked => Accent::Red,
+            task::TaskPhase::Completed => Accent::Green,
+            task::TaskPhase::Cancelled => Accent::Yellow,
+            _ => Accent::Purple,
+        };
+        let detail = tr(
+            "status.task.value",
+            &[
+                ("phase", &task.phase.as_str()),
+                ("model_calls", &task.model_calls),
+                ("tool_calls", &task.tool_calls),
+                ("compactions", &task.compactions),
+            ],
+        );
+        lines.push(label(ui, &t("status.row.task"), detail, task_accent));
+    }
     // A stored key is not an authenticated one: only an unexpired access token is
     // evidence by itself, and even that is labelled as what it is.
     let credential_accent = match snapshot.credentials {
@@ -555,29 +735,42 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         ui,
         &t("status.row.last_dream"),
         if snapshot.last_dream_ms == 0 {
-            t("common.never")
-        } else {
+            if snapshot.last_dream_status.is_empty() {
+                t("common.never")
+            } else {
+                format!("{} ({})", t("common.never"), snapshot.last_dream_status)
+            }
+        } else if snapshot.last_dream_status.is_empty() {
             crate::runtime::format_utc(snapshot.last_dream_ms)
+        } else {
+            format!(
+                "{} ({})",
+                crate::runtime::format_utc(snapshot.last_dream_ms),
+                snapshot.last_dream_status
+            )
         },
         Accent::Dim,
     ));
-    if snapshot.dreaming_enabled && snapshot.dreaming_running {
+    lines.push(label(
+        ui,
+        &t("status.row.next_rotation"),
+        if snapshot.dreaming_running {
+            t("status.dream.after_run")
+        } else {
+            snapshot.next_rotation_display.clone()
+        },
+        Accent::Dim,
+    ));
+    if snapshot.rotation_pending {
+        let day = snapshot.rotation_pending_day.as_deref().unwrap_or("today");
         lines.push(label(
             ui,
-            &t("status.row.next_dream"),
-            t("status.dream.after_run"),
-            Accent::Dim,
-        ));
-    } else if snapshot.dreaming_enabled {
-        lines.push(label(
-            ui,
-            &t("status.row.next_dream"),
-            if snapshot.dream_attempted {
-                crate::runtime::format_utc(snapshot.next_dream_ms)
-            } else {
-                t("status.dream.when_idle")
-            },
-            Accent::Dim,
+            &t("status.row.rotation"),
+            tr(
+                "status.rotation.pending",
+                &[("phase", &snapshot.rotation_phase), ("day", &day)],
+            ),
+            Accent::Yellow,
         ));
     }
     lines.push(String::new());
@@ -665,11 +858,34 @@ pub fn render_json(snapshot: &Snapshot) -> Value {
             OwnerView::Expired => "expired",
             OwnerView::Unknown => "unknown",
         },
+        "context": {
+            "window_tokens": snapshot.context_window_tokens,
+            "window_source": snapshot.context_window_source.as_str(),
+            "active_tokens": snapshot.active_context_tokens,
+            "compaction": {
+                "enabled": snapshot.compaction_enabled,
+                "threshold": snapshot.compaction_threshold,
+                "target_ratio": snapshot.compaction_target_ratio,
+                "model": snapshot.compaction_model,
+                "count": snapshot.compaction_count,
+            },
+        },
+        "session": {
+            "active": snapshot.active_session,
+        },
+        "task": snapshot.current_task.as_ref().map(|t| t.to_json()),
         "dreaming": {
             "enabled": snapshot.dreaming_enabled,
             "running": snapshot.dreaming_running,
+            "schedule": snapshot.dream_schedule,
+            "timezone": snapshot.dream_timezone,
             "last_success_ms": snapshot.last_dream_ms,
-            "next_due_ms": snapshot.next_dream_ms,
+            "last_status": snapshot.last_dream_status,
+            "next_rotation_ms": snapshot.next_rotation_ms,
+            "next_rotation": snapshot.next_rotation_display,
+            "rotation_pending": snapshot.rotation_pending,
+            "rotation_phase": snapshot.rotation_phase,
+            "rotation_pending_day": snapshot.rotation_pending_day,
         },
         "workspace": snapshot.workspace,
         "workspace_ready": snapshot.workspace_ready,

@@ -18,6 +18,8 @@ Commands:
   update                Update to the latest release (--check, --yes)
   uninstall             Remove the program, keeping your data (--purge)
   dream                 Run one Dreaming pass now (--force)
+  compact               Inspect context usage or compact the active session
+  task                  Inspect running/recovery task status or cancel a task
   skills                Manage Agent Skills (list, show, validate, install, enable, disable, remove, migrate)
   workspace             Show or initialize the workspace (compatibility)
   quarantine            Inspect messages with an uncertain outcome
@@ -107,7 +109,7 @@ nico chat <session>           interactive, named session
 nico chat <session> <text>    one message, streamed answer
 echo <text> | nico chat <s>   read one message from stdin
 
-Use `/skill <name> [message]` to explicitly activate an enabled skill.
+Use `/skill <name> [message]` to explicitly activate an enabled skill, or `/compact` to compact context manually.
 
 '''
 serve = '''
@@ -175,10 +177,27 @@ Options:
 
 '''
 dream = '''
-nico dream — run one Dreaming pass now
+nico dream — run one continuous Dreaming pass now
 
-nico dream            consolidate experience added since the last run
+nico dream            consolidate all unprocessed experience across active and archived sessions
 nico dream --force    run even when there is nothing new
+
+'''
+compact = '''
+nico compact — inspect context usage or manually compact a session
+
+nico compact [session]            compact the active (or named) session now
+nico compact [session] --status   show context window, usage and compaction stats
+nico compact --json               machine-readable output
+
+Raw session history is never deleted; compaction appends a Compaction Record.
+
+'''
+task = '''
+nico task — inspect or cancel long-running tasks
+
+nico task [status] [session] [--json]   show active, recent and recovery task state
+nico task cancel [session] [--json]     request cancellation of a running task
 
 '''
 quarantine = '''
@@ -227,7 +246,7 @@ cannot_write = "cannot write {path}"
 update_unknown = "unknown update option: {arg}"
 update_conflict = "use either --mirror or --download-url, not both"
 config_set_batch = "only release source settings can be saved together"
-config_unset_usage = "usage: nico config unset <update.api_url|update.download_url|skills.extra_dirs>"
+config_unset_usage = "usage: nico config unset <key>   (optional overrides, release sources, skills.extra_dirs, or deprecated dream.* keys)"
 needs_value = "{flag} needs a value"
 bad_lang = "unsupported language `{value}`; supported: {supported}"
 config_get_usage = "usage: nico config get <key>"
@@ -235,6 +254,9 @@ config_set_usage = "usage: nico config set <key> <value>   (see `nico config` fo
 config_unknown = "unknown config command `{cmd}`; usage: nico config [path|edit|get <key>|set <key> <value>]"
 lines_number = "--lines needs a number"
 dream_extra = "unexpected argument `{arg}`; usage: nico dream [--force]"
+compact_extra = "unexpected argument `{arg}`; usage: nico compact [session] [--status] [--json]"
+task_extra = "unexpected argument `{arg}`; usage: nico task [status|cancel] [session] [--json]"
+task_unknown = "unknown task action `{action}`; usage: nico task [status|cancel] [session] [--json]"
 workspace_unknown = "unknown workspace command `{cmd}`; usage: nico workspace [init|status]"
 service_unknown = "unknown service action `{action}`; usage: nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
 auth_unknown = "unknown auth target `{target}`; usage: nico auth [deepseek|openai|ilink|status]"
@@ -256,8 +278,9 @@ not_created = " (not created yet)"
 seconds = "{n} s"
 permissions.trust = "OS-account trust boundary (bash/read/write/edit)"
 permissions.blocked = "blocked (legacy allow_write = false; confirm v0.4.0 model)"
-context_value = "{tokens} tokens · {doc} bytes/doc · {skills} bytes skills"
-dreaming_value = "{state} · every {interval} s · idle {idle} s · {model_calls} model / {tool_calls} tool calls"
+context_value = "window {window} · {tokens} core tokens · {doc} bytes/doc · {skills} bytes skills"
+compaction_value = "{state} · trigger {threshold}% · target {target}%"
+dreaming_value = "{state} · daily {schedule} ({timezone}) · idle {idle} s · page {page} B"
 footer = "Environment variables override these values; secrets are never stored here."
 saved_label = "Saved:"
 saved = "{saved} {key} updated in {path}"
@@ -285,6 +308,8 @@ effort = "Effort"
 timeout = "Timeout"
 permissions = "Permissions"
 context = "Context"
+compaction = "Compaction"
+compaction_model = "Compaction model"
 dreaming = "Dreaming"
 dream_model = "Dream model"
 skills_extra_dirs = "Extra skill dirs"
@@ -296,6 +321,14 @@ endpoint_parse = "invalid endpoint URL"
 endpoint_url = "endpoint must be an absolute http(s) URL"
 env_int = "{name} must be an integer"
 field_int = "configuration value `{field}` must be an integer"
+env_float = "{name} must be a number"
+field_float = "configuration value `{field}` must be a number"
+window_tokens = "context.window_tokens must be `auto` or an integer (4096..2000000)"
+compaction_provider = "context.compaction.provider must be deepseek or openai"
+compaction_ratios = "context.compaction.target_ratio must be smaller than context.compaction.threshold"
+dream_schedule = "invalid dream.schedule `{value}`; expected HH:MM (00:00..23:59)"
+dream_timezone = "invalid dream.timezone `{value}`; expected `local`, an IANA timezone (e.g. Asia/Shanghai), or UTC offset"
+float = "{name} must be a number"
 env_bool = "{name} must be one of 1/0/true/false, got `{value}`"
 field_bool = "configuration value `{field}` must be a boolean"
 range = "{name} must be {min}..{max}, got {value}"
@@ -372,12 +405,17 @@ rss = "Memory RSS"
 cgroup = "Service cgroup"
 provider = "Provider"
 model = "Model"
+context = "Context"
+compaction = "Compaction"
+session = "Active session"
+task = "Task"
 credentials = "Credentials"
 wechat = "WeChat"
 owner = "Owner"
 dreaming = "Dreaming"
 last_dream = "Last dream"
-next_dream = "Next dream"
+next_rotation = "Next rotation"
+rotation = "Rotation"
 workspace = "Workspace"
 config = "Config"
 
@@ -417,7 +455,18 @@ disabled = "Disabled"
 running = "Dreaming now"
 idle = "Idle · Enabled"
 after_run = "after this run"
-when_idle = "when idle (no run yet)"
+
+[status.context]
+value = "{used} / {window} tokens ({pct}%, {source})"
+
+[status.compaction]
+value = "{state} · trigger {threshold}% / target {target}% · {count} compactions"
+
+[status.rotation]
+pending = "Pending ({phase}, target day {day})"
+
+[status.task]
+value = "{phase} · {model_calls} model / {tool_calls} tool / {compactions} compact"
 
 [status.workspace]
 ready = "Ready"
@@ -458,6 +507,8 @@ version = "Version"
 file = "File"
 provider = "Provider"
 permissions = "Permissions"
+context_window = "Context window"
+legacy_config = "Legacy config"
 state_dir = "State directory"
 workspace = "Workspace"
 cred_dir = "Credential directory"
@@ -477,7 +528,10 @@ wechat_cred = "WeChat credential"
 owner_binding = "Owner binding"
 wechat = "WeChat"
 configuration = "Configuration"
+schedule = "Daily schedule"
+rotation = "Daily rotation"
 last_run = "Last run"
+tasks = "Tasks"
 systemd = "systemd"
 unit = "Unit"
 enabled_at_boot = "Enabled at boot"
@@ -506,6 +560,9 @@ present = "present"
 bound = "bound"
 wechat_unconfigured = "not configured (terminal only)"
 dream_incomplete = "a previous run did not finish; the next run re-processes that experience"
+legacy_config = "deprecated v0.5 keys safely ignored/migrated: {keys}"
+rotation_pending = "daily rotation is pending ({phase}) for logical day {day}"
+task_blocked = "session `{session}` task is blocked: {reason}"
 unit_active = "active (running), pid {pid}"
 unknown_reason = "unknown reason"
 unit_failed = "failed ({result}), exit status {code}"
@@ -545,6 +602,9 @@ perms_open = "chmod it to 700 (directories) or 600 (files)"
 skills_conflicts = "Run `nico skills validate` and disable one copy with `nico skills disable <name> --source <source>`"
 skills_validate = "Run `nico skills validate` to inspect invalid skills"
 skills_migrate = "Run `nico skills migrate` to preview, then `nico skills migrate --apply` to upgrade safely"
+context_window_fallback = "Set `nico config set context.window_tokens <N>` if your model supports a larger context window"
+legacy_config = "Optional: remove obsolete keys with `nico config unset <key>` (they have no effect in v0.6.0)"
+task_blocked = "Inspect with `nico task status` (and `nico quarantine list` for WeChat) before resuming or cancelling"
 
 [doctor.detail.legacy_docs]
 one = "{docs} still mentions removed v0.3 document tools (runtime prompt overrides them with bash/read/write/edit)"
@@ -977,19 +1037,17 @@ keep = "Type `uninstall` to remove the program (your data stays)"
 [agent.err]
 overlap = "runtime state and workspace must not overlap"
 invalid_message = "invalid message: {bytes} bytes, limit {limit}"
-model_budget = "model-call budget ({limit}) exhausted before the turn finished; the turn was not recorded"
-turn_budget = "this turn grew past the request budget (~{cost} tokens, ceiling {ceiling}); it was not recorded — continue in a new message"
 empty_response = "model returned an empty final response"
-tool_budget = "tool-call budget ({limit}) exhausted before the turn finished; the turn was not recorded"
 run_cancelled = "run cancelled: the user is active"
 
 [agent.note]
 context_budget = "Context budget: {note}"
-context_trimmed = "Context: sending the last {kept} of {total} messages to stay within the request budget."
+compacted = "Context compacted: ~{before} -> ~{after} tokens ({count} messages summarized; raw history preserved)."
+compaction_deferred = "Context compaction failed ({error}); continuing without compacting while request still fits."
+overflow_compacting = "Provider context overflow ({detail}); compacting context and retrying."
 
 [dream.note]
 warning = "Dreaming: {warning}"
-backlog = "Dreaming: more experience is waiting; the next run continues from here."
 
 [dream.reason]
 no_new = "no new experience to consolidate"
@@ -1019,20 +1077,29 @@ cancelled = "Dreaming was cancelled: {reason}"
 failed = "Dreaming failed: {reason}"
 
 [dream.sched]
-unreadable = "Dreaming state unreadable ({error}); retrying later."
-completed = "Dreaming completed: {records} from {sessions}, {model_calls}, {tool_calls}."
-skipped = "Dreaming skipped: {reason}"
 yielded = "Dreaming yielded to the user: {reason}"
 failed = "Dreaming failed: {error}"
+rotated = "Daily rotation completed for {day}: archived {archived} session(s), Dreaming={dream}."
+
+[compact]
+status = "Session `{session}`: ~{used} / {window} tokens (trigger {trigger}, {count} compactions)"
+done = "Compacted session `{session}`: ~{before} -> ~{after} tokens ({count} messages summarized)"
+
+[task.status]
+title = "Nico tasks"
+empty = "No active or recent tasks recorded."
+
+[task.cancel]
+requested = "Cancellation requested for session `{session}`."
+none = "No active task is currently running."
 
 [workspace]
 already_init = "Workspace already initialized; nothing created."
 created = "Created: {items}"
 context_header = "{mode} context: ~{tokens} tokens of {budget} budget"
-dream_summary = "{state} (every {interval} s, idle {idle} s)"
+dream_summary = "{state} (daily {schedule} {timezone}, idle {idle} s)"
 last_row = "last success {success}   last status {status}"
-next_due_immediately = "immediately (no run recorded yet)"
-next_due_row = "next due     {when}"
+next_due_row = "next rotation {when}"
 positions_row = "positions    {count} (now {now})"
 sessions_summary = "{records}, {bytes} bytes"
 

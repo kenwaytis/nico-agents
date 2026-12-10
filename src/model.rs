@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
-const RETRY_DELAY: Duration = Duration::from_millis(500);
+const MAX_TRANSIENT_RETRIES: u32 = 3;
+const BASE_RETRY_DELAY_MS: u64 = 500;
+const MAX_PARALLEL_CALLS_PER_RESPONSE: usize = 64;
 
 #[derive(Default)]
 struct Accumulator {
@@ -15,6 +17,7 @@ struct Accumulator {
     reasoning: String,
     calls: BTreeMap<usize, (String, String, String)>,
     finish: Option<String>,
+    usage: Option<crate::context::TokenUsage>,
     done: bool,
 }
 impl Accumulator {
@@ -24,8 +27,24 @@ impl Accumulator {
             return Ok(());
         }
         let v: Value = serde_json::from_str(payload).context("invalid SSE JSON")?;
-        if v.get("error").is_some() {
-            bail!("provider reported a stream error");
+        if let Some(err) = v.get("error") {
+            let detail = crate::context::sanitize_provider_error(&v.to_string());
+            if crate::context::looks_like_context_overflow(0, &detail)
+                || crate::context::looks_like_context_overflow(0, &err.to_string())
+            {
+                return Err(crate::context::ContextOverflowError {
+                    provider: "deepseek".to_owned(),
+                    detail,
+                }
+                .into());
+            }
+            bail!("provider reported a stream error: {detail}");
+        }
+        if let Some(usage) = v
+            .get("usage")
+            .and_then(crate::context::TokenUsage::from_json)
+        {
+            self.usage = Some(usage);
         }
         let Some(choice) = v["choices"].as_array().and_then(|a| a.first()) else {
             return Ok(());
@@ -43,7 +62,7 @@ impl Accumulator {
         if let Some(calls) = delta["tool_calls"].as_array() {
             for call in calls {
                 let index = call["index"].as_u64().context("tool call missing index")? as usize;
-                if index >= 8 {
+                if index >= MAX_PARALLEL_CALLS_PER_RESPONSE {
                     bail!("too many tool calls");
                 }
                 let c = self.calls.entry(index).or_default();
@@ -84,6 +103,9 @@ impl Accumulator {
                 calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}}));
             }
             msg["tool_calls"] = json!(calls);
+        }
+        if let Some(usage) = self.usage {
+            msg["_usage"] = usage.to_json();
         }
         Ok(msg)
     }
@@ -344,14 +366,17 @@ pub(crate) async fn complete_with_tools(
         supports_image_input("deepseek", model) && has_any_live_images(prompt.messages);
     let mut allow_images = true;
     let mut degraded_images = false;
-    let mut transient_retried = false;
+    let mut transient_retries = 0u32;
+    let has_tools = prompt.tools.as_array().is_some_and(|a| !a.is_empty());
     loop {
-        let body = json!({
+        let mut body = json!({
             "model": model,
             "messages": input(prompt.system, prompt.messages, model, allow_images),
-            "tools": prompt.tools,
             "stream": true
         });
+        if has_tools {
+            body["tools"] = prompt.tools.clone();
+        }
         let response = client
             .post(format!("{base}/chat/completions"))
             .bearer_auth(key)
@@ -362,31 +387,56 @@ pub(crate) async fn complete_with_tools(
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
                 let status = response.status();
-                if allow_images && sending_images && matches!(status.as_u16(), 400 | 422) {
-                    let err_body = response.text().await.unwrap_or_default();
-                    if image_support("deepseek", model) == ImageSupport::Unknown
-                        || looks_like_image_rejection(&err_body)
-                    {
-                        eprintln!(
-                            "Model `{model}` rejected image input (HTTP {status}); retrying with text-only fallback."
-                        );
-                        allow_images = false;
-                        degraded_images = true;
-                        continue;
-                    }
-                    bail!("model HTTP status {status}");
-                }
-                if !transient_retried && transient(status.as_u16()) {
-                    transient_retried = true;
-                    tokio::time::sleep(RETRY_DELAY).await;
+                let retry_after_secs = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok());
+                let err_body = response.text().await.unwrap_or_default();
+                if allow_images
+                    && sending_images
+                    && matches!(status.as_u16(), 400 | 422)
+                    && (image_support("deepseek", model) == ImageSupport::Unknown
+                        || looks_like_image_rejection(&err_body))
+                {
+                    eprintln!(
+                        "Model `{model}` rejected image input (HTTP {status}); retrying with text-only fallback."
+                    );
+                    allow_images = false;
+                    degraded_images = true;
                     continue;
                 }
-                bail!("model HTTP status {status}");
+                if crate::context::looks_like_context_overflow(status.as_u16(), &err_body) {
+                    return Err(crate::context::ContextOverflowError {
+                        provider: "deepseek".to_owned(),
+                        detail: crate::context::sanitize_provider_error(&err_body),
+                    }
+                    .into());
+                }
+                if transient_retries < MAX_TRANSIENT_RETRIES && transient(status.as_u16()) {
+                    let delay_ms = retry_after_secs
+                        .map(|s| s.min(10) * 1000)
+                        .unwrap_or_else(|| BASE_RETRY_DELAY_MS << transient_retries.min(4));
+                    transient_retries += 1;
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    continue;
+                }
+                let detail = crate::context::sanitize_provider_error(&err_body);
+                if detail.is_empty() {
+                    bail!("model HTTP status {status}");
+                }
+                bail!("model HTTP status {status}: {detail}");
             }
             Err(error) => {
-                if !transient_retried {
-                    transient_retried = true;
-                    tokio::time::sleep(RETRY_DELAY).await;
+                let max_retries = if error.is_timeout() {
+                    1
+                } else {
+                    MAX_TRANSIENT_RETRIES
+                };
+                if transient_retries < max_retries {
+                    let delay_ms = BASE_RETRY_DELAY_MS << transient_retries.min(4);
+                    transient_retries += 1;
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     continue;
                 }
                 return Err(error).context("model request failed");

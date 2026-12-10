@@ -24,12 +24,15 @@ use std::path::{Path, PathBuf};
 pub enum Kind {
     Text,
     Integer,
+    Float,
     Boolean,
     Url,
     Path,
     Choice(&'static [&'static str]),
     /// An interface language code; stored in its canonical case (`zh-CN`).
     Language,
+    /// `"auto"` or a positive integer token count.
+    WindowTokens,
 }
 
 /// One configurable setting, as offered by `nico config set` and the wizard.
@@ -147,6 +150,13 @@ pub const SETTINGS: &[Setting] = &[
         help: "web.help",
     },
     Setting {
+        name: "context.window_tokens",
+        section: Some("context"),
+        key: "window_tokens",
+        kind: Kind::WindowTokens,
+        help: "model context window in tokens, or \"auto\"",
+    },
+    Setting {
         name: "context.core_token_budget",
         section: Some("context"),
         key: "core_token_budget",
@@ -168,6 +178,48 @@ pub const SETTINGS: &[Setting] = &[
         help: "bytes for the skills index, 0 disables it",
     },
     Setting {
+        name: "context.compaction.enabled",
+        section: Some("context.compaction"),
+        key: "enabled",
+        kind: Kind::Boolean,
+        help: "enable automatic context compaction",
+    },
+    Setting {
+        name: "context.compaction.threshold",
+        section: Some("context.compaction"),
+        key: "threshold",
+        kind: Kind::Float,
+        help: "context ratio triggering compaction (0.30..0.95)",
+    },
+    Setting {
+        name: "context.compaction.target_ratio",
+        section: Some("context.compaction"),
+        key: "target_ratio",
+        kind: Kind::Float,
+        help: "target context ratio after compaction (0.10..0.70)",
+    },
+    Setting {
+        name: "context.compaction.provider",
+        section: Some("context.compaction"),
+        key: "provider",
+        kind: Kind::Choice(&["deepseek", "openai"]),
+        help: "provider override for context compaction",
+    },
+    Setting {
+        name: "context.compaction.model",
+        section: Some("context.compaction"),
+        key: "model",
+        kind: Kind::Text,
+        help: "model override for context compaction",
+    },
+    Setting {
+        name: "context.compaction.reasoning_effort",
+        section: Some("context.compaction"),
+        key: "reasoning_effort",
+        kind: Kind::Text,
+        help: "reasoning effort override for context compaction",
+    },
+    Setting {
         name: "dream.enabled",
         section: Some("dream"),
         key: "enabled",
@@ -175,46 +227,32 @@ pub const SETTINGS: &[Setting] = &[
         help: "run Dreaming automatically",
     },
     Setting {
-        name: "dream.interval_secs",
+        name: "dream.schedule",
         section: Some("dream"),
-        key: "interval_secs",
-        kind: Kind::Integer,
-        help: "seconds between consolidation cycles (60..2592000)",
+        key: "schedule",
+        kind: Kind::Text,
+        help: "daily rotation & Dreaming time in HH:MM (default 04:00)",
+    },
+    Setting {
+        name: "dream.timezone",
+        section: Some("dream"),
+        key: "timezone",
+        kind: Kind::Text,
+        help: "timezone for daily schedule: \"local\" or IANA name (e.g. Asia/Shanghai)",
     },
     Setting {
         name: "dream.idle_secs",
         section: Some("dream"),
         key: "idle_secs",
         kind: Kind::Integer,
-        help: "quiet seconds required before a run starts",
+        help: "quiet seconds required before a scheduled run starts",
     },
     Setting {
-        name: "dream.timeout_secs",
+        name: "dream.experience_page_bytes",
         section: Some("dream"),
-        key: "timeout_secs",
+        key: "experience_page_bytes",
         kind: Kind::Integer,
-        help: "wall clock limit for one run (10..3600)",
-    },
-    Setting {
-        name: "dream.max_model_calls",
-        section: Some("dream"),
-        key: "max_model_calls",
-        kind: Kind::Integer,
-        help: "model calls allowed in one run (1..64)",
-    },
-    Setting {
-        name: "dream.max_tool_calls",
-        section: Some("dream"),
-        key: "max_tool_calls",
-        kind: Kind::Integer,
-        help: "tool calls allowed in one run (1..512)",
-    },
-    Setting {
-        name: "dream.experience_bytes",
-        section: Some("dream"),
-        key: "experience_bytes",
-        kind: Kind::Integer,
-        help: "conversation bytes read per run (1024..65536)",
+        help: "page size in bytes when Dreaming streams unprocessed experience (4096..262144)",
     },
     Setting {
         name: "dream.provider",
@@ -252,6 +290,30 @@ pub fn toml_literal(setting: &Setting, value: &str) -> Result<String> {
                 .parse()
                 .with_context(|| tr("config.err.integer", &[("name", &setting.name)]))?;
             Ok(number.to_string())
+        }
+        Kind::Float => {
+            let number: f64 = value
+                .parse()
+                .with_context(|| tr("config.err.float", &[("name", &setting.name)]))?;
+            if !number.is_finite() {
+                bail!("{}", tr("config.err.float", &[("name", &setting.name)]));
+            }
+            let rendered = format!("{number}");
+            if rendered.contains('.') {
+                Ok(rendered)
+            } else {
+                Ok(format!("{rendered}.0"))
+            }
+        }
+        Kind::WindowTokens => {
+            if value.eq_ignore_ascii_case("auto") {
+                Ok(toml_string("auto"))
+            } else {
+                let number: i64 = value
+                    .parse()
+                    .with_context(|| t("config.err.window_tokens"))?;
+                Ok(number.to_string())
+            }
         }
         Kind::Boolean => match value.to_ascii_lowercase().as_str() {
             "true" | "1" | "yes" | "on" => Ok("true".to_owned()),
@@ -459,11 +521,18 @@ pub fn configured(name: &str) -> Option<String> {
     let data: toml::Value = text.parse().ok()?;
     let value = match setting.section {
         None => data.get(setting.key)?,
-        Some(section) => data.get(section)?.get(setting.key)?,
+        Some(section) => {
+            let mut cur = &data;
+            for part in section.split('.') {
+                cur = cur.get(part)?;
+            }
+            cur.get(setting.key)?
+        }
     };
     match value {
         toml::Value::String(text) => Some(text.clone()),
         toml::Value::Integer(number) => Some(number.to_string()),
+        toml::Value::Float(number) => Some(number.to_string()),
         toml::Value::Boolean(flag) => Some(flag.to_string()),
         _ => None,
     }
@@ -477,10 +546,26 @@ pub fn unset(name: &str) -> Result<PathBuf> {
     if name == "skills.extra_dirs" {
         return edit_skills_extra_dirs(None);
     }
-    let setting = find(name).with_context(|| tr("config.err.unknown_short", &[("name", &name)]))?;
+    // Also allow cleanly unsetting deprecated v0.5 keys to tidy up migrated configs.
+    let (section, key) = if let Some(setting) = find(name) {
+        (setting.section, setting.key)
+    } else if let Some(legacy_key) = name.strip_prefix("dream.").filter(|k| {
+        matches!(
+            *k,
+            "interval_secs"
+                | "timeout_secs"
+                | "max_model_calls"
+                | "max_tool_calls"
+                | "experience_bytes"
+        )
+    }) {
+        (Some("dream"), legacy_key)
+    } else {
+        bail!("{}", tr("config.err.unknown_short", &[("name", &name)]));
+    };
     let path = paths::config_file()?;
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let updated = remove_from_text(&existing, setting.section, setting.key);
+    let updated = remove_from_text(&existing, section, key);
     Config::parse_text(&path, &updated)
         .with_context(|| tr("config.err.unset_breaks", &[("name", &name)]))?;
     write_config(&path, &updated)?;
@@ -624,6 +709,8 @@ pub fn show(ui: &Ui) -> Result<()> {
         t("config.row.timeout"),
         t("config.row.permissions"),
         t("config.row.context"),
+        t("config.row.compaction"),
+        t("config.row.compaction_model"),
         t("web.label"),
         t("config.row.dreaming"),
         t("config.row.dream_model"),
@@ -692,17 +779,63 @@ pub fn show(ui: &Ui) -> Result<()> {
         },
     ));
     ui_line("");
+    let caps = crate::context::resolve_capabilities(
+        &config.provider,
+        &config.model,
+        config.context.window_tokens,
+    );
+    let window_label = match config.context.window_tokens {
+        Some(n) => format!("{n}"),
+        None => format!("auto ({})", caps.context_window_tokens),
+    };
     ui_line(row(
         &t("config.row.context"),
         &tr(
             "config.context_value",
             &[
+                ("window", &window_label),
                 ("tokens", &config.context.core_token_budget),
                 ("doc", &config.context.document_bytes),
                 ("skills", &config.context.skills_index_bytes),
             ],
         ),
     ));
+    let comp_state = if config.context.compaction.enabled {
+        t("common.enabled")
+    } else {
+        t("common.disabled")
+    };
+    let threshold_pct = (config.context.compaction.threshold * 100.0).round() as u32;
+    let target_pct = (config.context.compaction.target_ratio * 100.0).round() as u32;
+    ui_line(row(
+        &t("config.row.compaction"),
+        &tr(
+            "config.compaction_value",
+            &[
+                ("state", &comp_state),
+                ("threshold", &threshold_pct),
+                ("target", &target_pct),
+            ],
+        ),
+    ));
+    if config.context.compaction.provider.is_some() || config.context.compaction.model.is_some() {
+        let comp_prov = config
+            .context
+            .compaction
+            .provider
+            .as_deref()
+            .unwrap_or(&config.provider);
+        let comp_model = config
+            .context
+            .compaction
+            .model
+            .as_deref()
+            .unwrap_or(&config.model);
+        ui_line(row(
+            &t("config.row.compaction_model"),
+            &format!("{comp_prov} ({comp_model})"),
+        ));
+    }
     ui_line(row(
         &t("config.row.dreaming"),
         &tr(
@@ -716,10 +849,10 @@ pub fn show(ui: &Ui) -> Result<()> {
                         t("common.disabled")
                     },
                 ),
-                ("interval", &config.dream.interval_secs),
+                ("schedule", &config.dream.schedule),
+                ("timezone", &config.dream.timezone),
                 ("idle", &config.dream.idle_secs),
-                ("model_calls", &config.dream.max_model_calls),
-                ("tool_calls", &config.dream.max_tool_calls),
+                ("page", &config.dream.experience_page_bytes),
             ],
         ),
     ));
@@ -826,18 +959,34 @@ pub fn get(name: &str) -> Result<()> {
         "deepseek_base" => config.deepseek_base.clone(),
         "openai_base" => config.openai_base.clone(),
         "openai_auth_base" => config.openai_auth_base.clone(),
+        "context.window_tokens" => config
+            .context
+            .window_tokens
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "auto".to_owned()),
         "context.core_token_budget" => config.context.core_token_budget.to_string(),
         "context.document_bytes" => config.context.document_bytes.to_string(),
         "context.skills_index_bytes" => config.context.skills_index_bytes.to_string(),
+        "context.compaction.enabled" => config.context.compaction.enabled.to_string(),
+        "context.compaction.threshold" => format!("{}", config.context.compaction.threshold),
+        "context.compaction.target_ratio" => format!("{}", config.context.compaction.target_ratio),
+        "context.compaction.provider" => config
+            .context
+            .compaction
+            .provider
+            .clone()
+            .unwrap_or_default(),
+        "context.compaction.model" => config.context.compaction.model.clone().unwrap_or_default(),
+        "context.compaction.reasoning_effort" => {
+            config.context.compaction.effort.clone().unwrap_or_default()
+        }
         "web.enabled" => config.web_enabled.to_string(),
         "web.provider" => "deepseek".to_owned(),
         "dream.enabled" => config.dream.enabled.to_string(),
-        "dream.interval_secs" => config.dream.interval_secs.to_string(),
+        "dream.schedule" => config.dream.schedule.clone(),
+        "dream.timezone" => config.dream.timezone.clone(),
         "dream.idle_secs" => config.dream.idle_secs.to_string(),
-        "dream.timeout_secs" => config.dream.run_timeout_secs.to_string(),
-        "dream.max_model_calls" => config.dream.max_model_calls.to_string(),
-        "dream.max_tool_calls" => config.dream.max_tool_calls.to_string(),
-        "dream.experience_bytes" => config.dream.experience_bytes.to_string(),
+        "dream.experience_page_bytes" => config.dream.experience_page_bytes.to_string(),
         "dream.provider" => config.dream.provider.clone().unwrap_or_default(),
         "dream.model" => config.dream.model.clone().unwrap_or_default(),
         "dream.reasoning_effort" => config.dream.effort.clone().unwrap_or_default(),
@@ -913,9 +1062,15 @@ mod tests {
         let enabled = find("dream.enabled").unwrap();
         assert_eq!(toml_literal(enabled, "yes").unwrap(), "true");
         assert!(toml_literal(enabled, "maybe").is_err());
-        let interval = find("dream.interval_secs").unwrap();
-        assert_eq!(toml_literal(interval, " 7200 ").unwrap(), "7200");
-        assert!(toml_literal(interval, "soon").is_err());
+        let idle = find("dream.idle_secs").unwrap();
+        assert_eq!(toml_literal(idle, " 300 ").unwrap(), "300");
+        assert!(toml_literal(idle, "soon").is_err());
+        let threshold = find("context.compaction.threshold").unwrap();
+        assert_eq!(toml_literal(threshold, "0.75").unwrap(), "0.75");
+        assert!(toml_literal(threshold, "bad").is_err());
+        let win = find("context.window_tokens").unwrap();
+        assert_eq!(toml_literal(win, "auto").unwrap(), "\"auto\"");
+        assert_eq!(toml_literal(win, "128000").unwrap(), "128000");
         let model = find("model").unwrap();
         assert_eq!(toml_literal(model, "a\"b").unwrap(), "\"a\\\"b\"");
     }

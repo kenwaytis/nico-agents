@@ -174,9 +174,9 @@ fn config_editing_preserves_the_file_and_rejects_bad_values() {
 
     // Out-of-range values are refused and nothing is written.
     let before = std::fs::read_to_string(cli.config_path()).unwrap();
-    let (code, _, stderr) = cli.run(&["config", "set", "dream.interval_secs", "5"]);
-    assert_eq!(code, 1, "a value below the validated range must fail");
-    assert!(stderr.contains("dream.interval_secs"), "{stderr}");
+    let (code, _, stderr) = cli.run(&["config", "set", "dream.idle_secs", "999999"]);
+    assert_eq!(code, 1, "a value above the validated range must fail");
+    assert!(stderr.contains("dream.idle_secs"), "{stderr}");
     assert_eq!(std::fs::read_to_string(cli.config_path()).unwrap(), before);
 
     let (code, _, stderr) = cli.run(&["config", "set", "provider", "claude"]);

@@ -1,15 +1,22 @@
-//! Dreaming: an agent run that consolidates experience into workspace documents.
+//! Dreaming: continuous multi-page cognitive consolidation and daily scheduler.
 //!
-//! This is the same agent loop as Awake, with a different goal, prompt and
-//! budget. The runtime owns only what must be deterministic: the checkpoint,
-//! the run lifecycle, incremental selection of new experience, budgets, and
-//! exclusion of concurrent runs.
+//! Dreaming runs the exact same continuous Agent Loop and shared Context
+//! Compaction engine as Awake, with `DREAM.md` loaded and zero artificial
+//! model-call, tool-call, wall-clock, or total-experience caps.
+//!
+//! Experience is read in bounded pages (`experience_page_bytes`) until all
+//! unprocessed history across active and archived sessions is drained.
+//! Checkpoints advance ONLY after each page is fully consolidated (never on
+//! Compaction), so interruptions and crashes resume cleanly without duplicating
+//! or losing experience.
 
 use crate::{
-    agent::{self, Mode, Settings},
+    agent::{self, Mode, RunOptions, Settings},
     i18n::{t, tn, tr},
+    lifecycle::{self, TickOutcome},
     runtime::{Activity, format_utc, is_cancelled, now_ms},
     session,
+    tz::{Clock, SystemClock},
 };
 use anyhow::{Context, Result};
 use fs2::FileExt;
@@ -20,6 +27,7 @@ use std::{
     collections::BTreeMap,
     fs::OpenOptions,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::watch;
@@ -31,7 +39,7 @@ const STATE_FILE: &str = "dream-state.json";
 const LOCK_FILE: &str = "dream.lock";
 const RETRY_SECS: u64 = 1800;
 /// Persisted status while a run is in progress; a leftover value means it was
-/// interrupted (crash or kill) and the same experience will be processed again.
+/// interrupted (crash or kill) and uncommitted pages will be processed again.
 const RUNNING_STATUS: &str = "running";
 const MAX_TEXT_CHARS: usize = 600;
 
@@ -48,6 +56,7 @@ pub struct Checkpoint {
     pub last_success_ms: u64,
     pub last_attempt_ms: u64,
     pub last_status: String,
+    pub last_run_id: String,
 }
 
 pub fn state_path(home: &Path) -> PathBuf {
@@ -69,6 +78,7 @@ pub fn load(home: &Path) -> Result<Checkpoint> {
         last_success_ms: value["last_success_ms"].as_u64().unwrap_or(0),
         last_attempt_ms: value["last_attempt_ms"].as_u64().unwrap_or(0),
         last_status: value["last_status"].as_str().unwrap_or("").to_owned(),
+        last_run_id: value["last_run_id"].as_str().unwrap_or("").to_owned(),
         positions: BTreeMap::new(),
     };
     if let Some(entries) = value["positions"].as_object() {
@@ -102,12 +112,14 @@ pub fn save(home: &Path, checkpoint: &Checkpoint) -> Result<()> {
         "last_success_ms": checkpoint.last_success_ms,
         "last_attempt_ms": checkpoint.last_attempt_ms,
         "last_status": checkpoint.last_status,
+        "last_run_id": checkpoint.last_run_id,
     });
     std::fs::create_dir_all(home)?;
     crate::auth::write_private(home, STATE_FILE, &serde_json::to_vec_pretty(&value)?)
 }
 
-/// New experience selected for one run, plus the positions it would advance to.
+/// One page of unprocessed experience selected for consolidation, plus the
+/// positions it would advance to once consolidated.
 #[derive(Debug, Default)]
 pub struct Experience {
     pub digest: String,
@@ -116,18 +128,19 @@ pub struct Experience {
     pub turns: usize,
     pub bytes: usize,
     pub warnings: Vec<String>,
-    /// True when some records were left for a later run.
-    pub backlog: bool,
+    /// True when more unprocessed records follow in subsequent pages.
+    pub more_pages: bool,
 }
 
-/// Collects records added since the last successful consolidation.
+/// Collects one page (up to `dream.experience_page_bytes`) of records added
+/// since the last committed checkpoint across both archived and active sessions.
 ///
-/// Positions advance only when the caller commits them, so selecting experience
-/// never loses data, however often it is repeated.
+/// Positions advance only when the caller commits them after a page finishes,
+/// so selecting experience or compacting context never loses data.
 pub fn collect(settings: &Settings, checkpoint: &Checkpoint) -> Result<Experience> {
-    let budget = settings.dream.experience_bytes;
+    let page_budget = settings.dream.experience_page_bytes;
     let mut experience = Experience::default();
-    for entry in session::list(&settings.sessions)? {
+    for entry in session::list_all_for_dreaming(&settings.sessions)? {
         let position = checkpoint
             .positions
             .get(&entry.name)
@@ -136,18 +149,34 @@ pub fn collect(settings: &Settings, checkpoint: &Checkpoint) -> Result<Experienc
         if position.bytes >= entry.bytes {
             continue;
         }
-        let remaining = budget.saturating_sub(experience.digest.len());
-        if remaining < 512 {
-            experience.backlog = true;
+        let remaining = page_budget.saturating_sub(experience.digest.len());
+        if remaining < 512 && experience.sessions > 0 {
+            experience.more_pages = true;
             break;
         }
-        let tail = session::read_turns(&settings.sessions, &entry.name, position.bytes, remaining)?;
+        let tail = session::read_turns(
+            &settings.sessions,
+            &entry.name,
+            position.bytes,
+            remaining.max(512),
+        )?;
         if let Some(warning) = &tail.stopped {
             experience
                 .warnings
                 .push(format!("{}: {warning}", entry.name));
         }
         if tail.turns.is_empty() {
+            // If only metadata/compaction lines existed up to `tail.next` and no error stopped it,
+            // advance past those non-experience bytes cleanly.
+            if tail.stopped.is_none() && tail.next > position.bytes {
+                experience.positions.insert(
+                    entry.name.clone(),
+                    Position {
+                        bytes: tail.next,
+                        turns: position.turns,
+                    },
+                );
+            }
             continue;
         }
         experience.digest.push_str(&format!(
@@ -171,8 +200,9 @@ pub fn collect(settings: &Settings, checkpoint: &Checkpoint) -> Result<Experienc
         );
         experience.sessions += 1;
         experience.turns += tail.turns.len();
-        if tail.next < entry.bytes {
-            experience.backlog = true;
+        if tail.next < entry.bytes && tail.stopped.is_none() {
+            experience.more_pages = true;
+            break;
         }
     }
     experience.bytes = experience.digest.len();
@@ -212,8 +242,10 @@ pub struct Report {
     pub sessions: usize,
     pub turns: usize,
     pub bytes: usize,
-    pub model_calls: u32,
-    pub tool_calls: u32,
+    pub pages: usize,
+    pub model_calls: u64,
+    pub tool_calls: u64,
+    pub compactions: u64,
     pub summary: String,
 }
 
@@ -226,14 +258,16 @@ impl Report {
             sessions: 0,
             turns: 0,
             bytes: 0,
+            pages: 0,
             model_calls: 0,
             tool_calls: 0,
+            compactions: 0,
             summary: String::new(),
         }
     }
 }
 
-/// Runs one Dreaming run, respecting the single-run lock.
+/// Runs one continuous multi-page Dreaming consolidation, acquiring `dream.lock`.
 pub async fn run_once(
     settings: &Settings,
     activity: &Activity,
@@ -241,106 +275,182 @@ pub async fn run_once(
     stream: bool,
 ) -> Result<Report> {
     agent::prepare(settings)?;
-    let Some(_run_lock) = acquire_run_lock(&settings.home)? else {
+    let Some(run_lock) = acquire_run_lock(&settings.home)? else {
         return Ok(Report::skipped(
             "another Dreaming run is already in progress",
         ));
     };
+    run_with_lock(settings, activity, trigger, stream, &run_lock).await
+}
+
+/// Runs continuous multi-page Dreaming while the caller already holds `dream.lock`
+/// (used by both `run_once` and `lifecycle::tick_daily_lifecycle`).
+pub(crate) async fn run_with_lock(
+    settings: &Settings,
+    activity: &Activity,
+    trigger: Trigger,
+    stream: bool,
+    _run_lock: &std::fs::File,
+) -> Result<Report> {
+    agent::prepare(settings)?;
     let mut checkpoint = load(&settings.home)?;
-    let experience = collect(settings, &checkpoint)?;
+    let first_page = collect(settings, &checkpoint)?;
     let force = matches!(trigger, Trigger::Manual { force: true });
-    if experience.sessions == 0 && !force {
+
+    if first_page.sessions == 0 && !force {
+        // Advance past any metadata-only/compaction-only trailing offsets without calling the model.
+        for (name, pos) in &first_page.positions {
+            checkpoint.positions.insert(name.clone(), *pos);
+        }
         checkpoint.last_attempt_ms = now_ms();
         checkpoint.last_status = Status::Skipped.as_str().to_owned();
         save(&settings.home, &checkpoint)?;
-        return Ok(Report::skipped(if experience.warnings.is_empty() {
+        return Ok(Report::skipped(if first_page.warnings.is_empty() {
             "no new experience to consolidate".to_owned()
         } else {
             format!(
                 "no new experience to consolidate ({})",
-                experience.warnings.join("; ")
+                first_page.warnings.join("; ")
             )
         }));
     }
-    let started = now_ms();
-    let run_id = next_run_id(&settings.home, started);
-    let prompt = experience_prompt(&experience, &checkpoint, started);
-    for warning in &experience.warnings {
-        eprintln!("{}", tr("dream.note.warning", &[("warning", warning)]));
-    }
-    if experience.backlog {
-        eprintln!("{}", t("dream.note.backlog"));
-    }
+
     let mark = activity.mark();
     if activity.is_busy() || activity.mark() != mark {
         return Ok(Report::skipped("the user is active"));
     }
+
+    let started = now_ms();
+    let run_id = next_run_id(&settings.home, started);
+    let prior_status = checkpoint.last_status.clone();
+
     // Record the attempt before touching the workspace: if this process dies
-    // mid-run, the next run sees an unfinished attempt and warns the model.
+    // mid-page, the next run sees `running` and checks existing docs before writing.
     checkpoint.last_attempt_ms = started;
     checkpoint.last_status = RUNNING_STATUS.to_owned();
+    checkpoint.last_run_id = run_id.clone();
     save(&settings.home, &checkpoint)?;
-    let limits = agent::Limits {
-        model_calls: settings.dream.max_model_calls,
-        tool_calls: settings.dream.max_tool_calls,
-        cancel: Some((activity.clone(), mark)),
+
+    let mut report = Report {
+        status: Status::Completed,
+        reason: String::new(),
+        run_id: run_id.clone(),
+        sessions: 0,
+        turns: 0,
+        bytes: 0,
+        pages: 0,
+        model_calls: 0,
+        tool_calls: 0,
+        compactions: 0,
+        summary: String::new(),
     };
-    let result = tokio::time::timeout(
-        Duration::from_secs(settings.dream.run_timeout_secs),
-        agent::run_prompt(
+    let mut touched_sessions = std::collections::BTreeSet::new();
+    let mut advanced_positions: BTreeMap<String, Position> = BTreeMap::new();
+    let mut current_page = Some(first_page);
+
+    loop {
+        let page = match current_page.take() {
+            Some(p) => p,
+            None => {
+                let next_page = collect(settings, &checkpoint)?;
+                if next_page.sessions == 0 {
+                    // Advance any metadata-only trailing bytes cleanly.
+                    if !next_page.positions.is_empty() {
+                        for (name, pos) in next_page.positions {
+                            checkpoint.positions.insert(name.clone(), pos);
+                            advanced_positions.insert(name, pos);
+                        }
+                        save(&settings.home, &checkpoint)?;
+                    }
+                    break;
+                }
+                next_page
+            }
+        };
+
+        for warning in &page.warnings {
+            eprintln!("{}", tr("dream.note.warning", &[("warning", warning)]));
+        }
+
+        let page_num = report.pages + 1;
+        let prompt = experience_prompt(&page, &checkpoint, &prior_status, started, page_num);
+        let options = RunOptions {
+            cancel: Some((activity.clone(), mark)),
+        };
+
+        // NO wall-clock timeout, NO model-call cap, NO tool-call cap!
+        // Context Compaction runs automatically inside `agent::run_prompt` if
+        // Dreaming's working memory approaches the model's context window.
+        let outcome = agent::run_prompt(
             settings,
             Mode::Dreaming,
             &dreams_dir(&settings.home),
             &run_id,
             &prompt,
             stream,
-            limits,
-        ),
-    )
-    .await;
-    let mut report = Report {
-        status: Status::Failed,
-        reason: String::new(),
-        run_id: run_id.clone(),
-        sessions: experience.sessions,
-        turns: experience.turns,
-        bytes: experience.bytes,
-        model_calls: 0,
-        tool_calls: 0,
-        summary: String::new(),
-    };
-    match result {
-        Ok(Ok(turn)) => {
-            report.status = Status::Completed;
-            report.model_calls = turn.model_calls;
-            report.tool_calls = turn.tool_calls;
-            report.summary = turn.reply;
-        }
-        Ok(Err(error)) => {
-            let message = error.to_string();
-            report.status = if is_cancelled(&error) {
-                Status::Cancelled
-            } else {
-                Status::Failed
-            };
-            report.reason = message;
-        }
-        Err(_) => {
-            report.status = Status::Failed;
-            report.reason = format!("run exceeded {} s", settings.dream.run_timeout_secs);
+            options,
+        )
+        .await;
+
+        match outcome {
+            Ok(turn) => {
+                report.pages += 1;
+                report.turns += page.turns;
+                report.bytes += page.bytes;
+                report.model_calls += turn.model_calls;
+                report.tool_calls += turn.tool_calls;
+                report.compactions += turn.compactions;
+                if !turn.reply.trim().is_empty() {
+                    if !report.summary.is_empty() {
+                        report.summary.push('\n');
+                    }
+                    report.summary.push_str(turn.reply.trim());
+                }
+                // Commit THIS page's checkpoint ONLY after the page completed cleanly!
+                // Compaction inside `run_prompt` never touches `checkpoint`.
+                for (name, position) in &page.positions {
+                    touched_sessions.insert(name.clone());
+                    checkpoint.positions.insert(name.clone(), *position);
+                    advanced_positions.insert(name.clone(), *position);
+                }
+                save(&settings.home, &checkpoint)?;
+
+                if page.sessions == 0 || !page.more_pages {
+                    // Check if any additional unprocessed sessions remain beyond this page.
+                    if page.sessions == 0 {
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                report.status = if is_cancelled(&error) {
+                    Status::Cancelled
+                } else {
+                    Status::Failed
+                };
+                report.reason = error.to_string();
+                break;
+            }
         }
     }
+
+    report.sessions = touched_sessions.len();
     let finished = now_ms();
     checkpoint.last_attempt_ms = started;
     checkpoint.last_status = report.status.as_str().to_owned();
+    checkpoint.last_run_id = run_id.clone();
     if report.status == Status::Completed {
-        for (name, position) in &experience.positions {
-            checkpoint.positions.insert(name.clone(), *position);
-        }
         checkpoint.last_success_ms = finished;
     }
     save(&settings.home, &checkpoint)?;
-    write_run_record(settings, &report, trigger, started, finished, &experience)?;
+    write_run_record(
+        settings,
+        &report,
+        trigger,
+        started,
+        finished,
+        &advanced_positions,
+    )?;
     Ok(report)
 }
 
@@ -361,7 +471,7 @@ fn next_run_id(home: &Path, now: u64) -> String {
     candidate
 }
 
-fn acquire_run_lock(home: &Path) -> Result<Option<std::fs::File>> {
+pub(crate) fn acquire_run_lock(home: &Path) -> Result<Option<std::fs::File>> {
     std::fs::create_dir_all(home)?;
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
@@ -371,11 +481,7 @@ fn acquire_run_lock(home: &Path) -> Result<Option<std::fs::File>> {
     Ok(file.try_lock_exclusive().ok().map(|_| file))
 }
 
-/// True when a Dreaming run currently holds the run lock.
-///
-/// This is the cross-process truth used by `nico status`: the lock is held for
-/// the whole run and released by the operating system if the process dies, so a
-/// stale lock can never be reported as a running dream.
+/// True when a Dreaming or daily rotation run currently holds the run lock.
 pub fn running(home: &Path) -> Result<bool> {
     let path = home.join(LOCK_FILE);
     let file = match OpenOptions::new().write(true).open(&path) {
@@ -392,15 +498,14 @@ fn write_run_record(
     trigger: Trigger,
     started: u64,
     finished: u64,
-    experience: &Experience,
+    advanced_positions: &BTreeMap<String, Position>,
 ) -> Result<()> {
     if report.run_id.is_empty() {
         return Ok(());
     }
     let dir = dreams_dir(&settings.home);
     std::fs::create_dir_all(&dir)?;
-    let positions: serde_json::Map<String, Value> = experience
-        .positions
+    let positions: serde_json::Map<String, Value> = advanced_positions
         .iter()
         .map(|(name, position)| {
             (
@@ -424,9 +529,11 @@ fn write_run_record(
         "duration_ms": finished.saturating_sub(started),
         "sessions": report.sessions,
         "turns": report.turns,
+        "pages": report.pages,
         "experience_bytes": report.bytes,
         "model_calls": report.model_calls,
         "tool_calls": report.tool_calls,
+        "compactions": report.compactions,
         "advanced_positions": positions,
     });
     crate::auth::write_private(
@@ -436,24 +543,34 @@ fn write_run_record(
     )
 }
 
-fn experience_prompt(experience: &Experience, checkpoint: &Checkpoint, started: u64) -> String {
-    let mut prompt = format!("本次整理开始于 {}。\n", format_utc(started));
-    if checkpoint.last_success_ms == 0 {
-        prompt.push_str("这是第一次整理，之前没有已巩固的记忆。\n");
+fn experience_prompt(
+    experience: &Experience,
+    checkpoint: &Checkpoint,
+    prior_status: &str,
+    started: u64,
+    page_num: usize,
+) -> String {
+    let mut prompt = if page_num == 1 {
+        let mut p = format!("本次整理开始于 {}。\n", format_utc(started));
+        if checkpoint.last_success_ms == 0 {
+            p.push_str("这是第一次整理，之前没有已巩固的记忆。\n");
+        } else {
+            p.push_str(&format!(
+                "上一次成功整理是在 {}。\n",
+                format_utc(checkpoint.last_success_ms)
+            ));
+        }
+        if matches!(prior_status, "failed" | "cancelled") || prior_status == RUNNING_STATUS {
+            p.push_str(&format!(
+                "注意：上一次整理没有正常结束（{}），可能已经改过部分记忆文档或 skills/。动手之前先检查相关文档和现有 skills/，避免重复创建或重复写入。\n",
+                prior_status
+            ));
+        }
+        p
     } else {
-        prompt.push_str(&format!(
-            "上一次成功整理是在 {}。\n",
-            format_utc(checkpoint.last_success_ms)
-        ));
-    }
-    if matches!(checkpoint.last_status.as_str(), "failed" | "cancelled")
-        || checkpoint.last_status == RUNNING_STATUS
-    {
-        prompt.push_str(&format!(
-            "注意：上一次整理没有正常结束（{}），可能已经改过部分记忆文档或 skills/。动手之前先检查相关文档和现有 skills/，避免重复创建或重复写入。\n",
-            checkpoint.last_status
-        ));
-    }
+        format!("继续本次整理：第 {page_num} 页未处理经历。\n")
+    };
+
     if experience.sessions == 0 {
         prompt.push_str(
             "\n自上次整理以来没有新的经历记录。这次不要凭空编造内容；\
@@ -462,26 +579,34 @@ fn experience_prompt(experience: &Experience, checkpoint: &Checkpoint, started: 
         return prompt;
     }
     prompt.push_str(&format!(
-        "\n以下是自上次整理以来新增的经历，共 {} 条记录，来自 {} 个会话：\n{}\n",
+        "\n以下是待整理的经历（第 {page_num} 页，共 {} 条记录，来自 {} 个会话）：\n{}\n",
         experience.turns, experience.sessions, experience.digest
     ));
-    if experience.backlog {
-        prompt.push_str("\n（还有更多新经历没有纳入本次，会在下次整理中处理。）\n");
+    if experience.more_pages {
+        prompt.push_str(
+            "\n（后面还有更多待整理经历，处理完本页并简短总结后，运行时会自动继续送入下一页。）\n",
+        );
     }
     prompt.push_str(
-        "\n请按 DREAM.md 和系统规则整理这些经历：同时关注陈述性记忆（USER.md / MEMORY.md / 主题文档）与程序性记忆（skills/ 中的标准 Agent Skills）。只更新确实有真实依据的内容，不要全量重写，不要修改 imported-skills/，也不要执行任何外部业务操作。完成后用几行说明你改了什么（若无需改动也请直接说明）。\n",
+        "\n请按 DREAM.md 和系统规则整理这些经历：同时关注陈述性记忆（USER.md / MEMORY.md / 主题文档）与程序性记忆（skills/ 中的标准 Agent Skills）。只更新确实有真实依据的内容，不要全量重写，不要修改 imported-skills/，也不要执行任何外部业务操作。完成后用几行说明本页改了什么（若无需改动也请直接说明）。\n",
     );
     prompt
 }
 
-/// Background scheduler used by the receiver. Awake always takes priority.
-pub async fn scheduler(
+/// Background daily rotation & Dreaming scheduler used by `nico serve`.
+///
+/// Awake always takes priority. Even when `dream.enabled = false`, daily Session
+/// Rotation still runs on schedule without advancing Dreaming checkpoints.
+pub async fn scheduler(settings: Settings, activity: Activity, shutdown: watch::Receiver<bool>) {
+    scheduler_with_clock(settings, activity, shutdown, Arc::new(SystemClock)).await;
+}
+
+pub async fn scheduler_with_clock(
     settings: Settings,
     activity: Activity,
     mut shutdown: watch::Receiver<bool>,
+    clock: Arc<dyn Clock>,
 ) {
-    // Check once at start: a fresh installation or a restarted service with
-    // waiting experience should consolidate as soon as it is idle.
     let mut next = tokio::time::Instant::now();
     loop {
         tokio::select! {
@@ -492,80 +617,65 @@ pub async fn scheduler(
             }
             _ = tokio::time::sleep_until(next) => {}
         }
-        if !settings.dream.enabled {
-            return;
-        }
-        let now = now_ms();
-        let interval = settings.dream.interval_secs.saturating_mul(1000);
-        let idle = settings.dream.idle_secs.saturating_mul(1000);
-        let checkpoint = match load(&settings.home) {
-            Ok(checkpoint) => checkpoint,
-            Err(error) => {
-                eprintln!("{}", tr("dream.sched.unreadable", &[("error", &error)]));
-                next = after(RETRY_SECS);
-                continue;
+        match lifecycle::tick_daily_lifecycle(&settings, &activity, clock.as_ref()).await {
+            Ok(TickOutcome::UpToDate) => {
+                let now = clock.now_ms();
+                let daily = lifecycle::load(&settings.home).unwrap_or_default();
+                let due = lifecycle::next_rotation_ms(&settings.dream, &daily, now)
+                    .unwrap_or_else(|_| now.saturating_add(3_600_000));
+                next = at(due, now);
             }
-        };
-        let due = checkpoint.last_attempt_ms.saturating_add(interval);
-        if now < due {
-            next = at(due);
-            continue;
-        }
-        if activity.is_busy() || now.saturating_sub(activity.last_activity_ms()) < idle {
-            next = after(30);
-            continue;
-        }
-        let report = match run_once(&settings, &activity, Trigger::Scheduled, false).await {
-            Ok(report) => report,
-            Err(error) => {
-                eprintln!("{}", tr("dream.sched.failed", &[("error", &error)]));
-                next = after(RETRY_SECS);
-                continue;
+            Ok(TickOutcome::DeferredBusy { .. }) | Ok(TickOutcome::WaitingIdle { .. }) => {
+                next = after(30);
             }
-        };
-        match report.status {
-            Status::Completed => {
-                let records = tn("dream.plural.records", report.turns as u64, &[]);
-                let sessions = tn("dream.plural.sessions", report.sessions as u64, &[]);
-                let model_calls = tn("dream.plural.model_calls", report.model_calls as u64, &[]);
-                let tool_calls = tn("dream.plural.tool_calls", report.tool_calls as u64, &[]);
+            Ok(TickOutcome::Locked) => {
+                next = after(60);
+            }
+            Ok(TickOutcome::YieldedToUser { .. }) => {
+                eprintln!(
+                    "{}",
+                    tr("dream.sched.yielded", &[("reason", &"user activity")])
+                );
+                next = after(30);
+            }
+            Ok(TickOutcome::DreamFailed { reason, .. }) => {
+                eprintln!("{}", tr("dream.sched.failed", &[("error", &reason)]));
+                next = after(RETRY_SECS);
+            }
+            Ok(TickOutcome::Rotated {
+                day,
+                archived_sessions,
+                dream_status,
+            }) => {
+                let status_str = dream_status.map(Status::as_str).unwrap_or("disabled");
                 eprintln!(
                     "{}",
                     tr(
-                        "dream.sched.completed",
+                        "dream.sched.rotated",
                         &[
-                            ("records", &records),
-                            ("sessions", &sessions),
-                            ("model_calls", &model_calls),
-                            ("tool_calls", &tool_calls),
+                            ("day", &day),
+                            ("archived", &archived_sessions),
+                            ("dream", &status_str),
                         ]
                     )
                 );
+                let now = clock.now_ms();
+                let daily = lifecycle::load(&settings.home).unwrap_or_default();
+                let due = lifecycle::next_rotation_ms(&settings.dream, &daily, now)
+                    .unwrap_or_else(|_| now.saturating_add(3_600_000));
+                next = at(due, now);
             }
-            Status::Skipped => eprintln!(
-                "{}",
-                tr(
-                    "dream.sched.skipped",
-                    &[("reason", &localize_reason(&report.reason))]
-                )
-            ),
-            Status::Cancelled => eprintln!(
-                "{}",
-                tr("dream.sched.yielded", &[("reason", &report.reason)])
-            ),
-            Status::Failed => {
-                eprintln!("{}", tr("dream.sched.failed", &[("error", &report.reason)]))
+            Err(error) => {
+                eprintln!("{}", tr("dream.sched.failed", &[("error", &error)]));
+                next = after(RETRY_SECS);
             }
         }
-        next = match report.status {
-            Status::Completed => at(now_ms().saturating_add(interval)),
-            _ => after(RETRY_SECS),
-        };
     }
 }
 
-fn at(target_ms: u64) -> tokio::time::Instant {
-    let delta = target_ms.saturating_sub(now_ms());
+fn at(target_ms: u64, now: u64) -> tokio::time::Instant {
+    let delta = target_ms.saturating_sub(now);
+    // Re-check at least hourly so system clock adjustments or DST edges are picked up cleanly.
     tokio::time::Instant::now() + Duration::from_millis(delta.min(3_600_000))
 }
 
@@ -589,11 +699,22 @@ pub fn localize_reason(reason: &str) -> String {
     reason.to_owned()
 }
 
-/// Next scheduled consolidation, for operator output.
-pub fn next_due_ms(checkpoint: &Checkpoint, interval_secs: u64) -> u64 {
-    checkpoint
-        .last_attempt_ms
-        .saturating_add(interval_secs.saturating_mul(1000))
+/// Logs a human-friendly completion summary for `nico dream`.
+pub fn format_cli_completed(report: &Report) -> String {
+    let records = tn("dream.plural.records", report.turns as u64, &[]);
+    let sessions = tn("dream.plural.sessions", report.sessions as u64, &[]);
+    let model_calls = tn("dream.plural.model_calls", report.model_calls, &[]);
+    let tool_calls = tn("dream.plural.tool_calls", report.tool_calls, &[]);
+    tr(
+        "dream.cli.completed",
+        &[
+            ("run_id", &report.run_id),
+            ("records", &records),
+            ("sessions", &sessions),
+            ("model_calls", &model_calls),
+            ("tool_calls", &tool_calls),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -641,6 +762,7 @@ mod tests {
             last_success_ms: 7,
             last_attempt_ms: 0,
             last_status: "completed".into(),
+            last_run_id: "dream-1".into(),
         };
         save(dir.path(), &checkpoint).unwrap();
         let loaded = load(dir.path()).unwrap();
@@ -648,10 +770,11 @@ mod tests {
         assert_eq!(loaded.positions["a.jsonl"].turns, 3);
         assert_eq!(loaded.last_success_ms, 7);
         assert_eq!(loaded.last_status, "completed");
+        assert_eq!(loaded.last_run_id, "dream-1");
     }
 
     #[test]
-    fn collection_is_incremental() {
+    fn collection_is_incremental_across_active_and_archived() {
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(dir.path());
         session::ensure_root(&settings.sessions).unwrap();
@@ -678,10 +801,10 @@ mod tests {
     }
 
     #[test]
-    fn several_sessions_are_drained_across_runs_without_gaps() {
+    fn several_sessions_are_drained_across_pages_without_gaps() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = settings(dir.path());
-        settings.dream.experience_bytes = 1024;
+        settings.dream.experience_page_bytes = 1024;
         session::ensure_root(&settings.sessions).unwrap();
         for name in ["a", "b"] {
             let record = session::Session::open(&settings.sessions, name).unwrap();
@@ -691,7 +814,7 @@ mod tests {
         }
         let mut checkpoint = Checkpoint::default();
         let mut advanced = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             let experience = collect(&settings, &checkpoint).unwrap();
             for (name, position) in &experience.positions {
                 advanced.push(name.clone());
@@ -722,7 +845,6 @@ mod tests {
             .unwrap();
         let path = record.path().to_path_buf();
         let len = std::fs::metadata(&path).unwrap().len();
-        // Drop the final newline to simulate an interrupted append.
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
         let mut positions = BTreeMap::new();
@@ -747,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_states_the_window_and_backlog() {
+    fn prompt_states_the_window_and_pagination() {
         let experience = Experience {
             digest: "\n[1] user: hi\n".into(),
             sessions: 1,
@@ -755,15 +877,15 @@ mod tests {
             bytes: 14,
             warnings: Vec::new(),
             positions: BTreeMap::new(),
-            backlog: true,
+            more_pages: true,
         };
         let checkpoint = Checkpoint {
             last_success_ms: 1_767_225_600_000,
             ..Checkpoint::default()
         };
-        let prompt = experience_prompt(&experience, &checkpoint, 1_767_312_000_000);
+        let prompt = experience_prompt(&experience, &checkpoint, "", 1_767_312_000_000, 1);
         assert!(prompt.contains("2026-01-01T00:00:00Z"));
-        assert!(prompt.contains("还有更多新经历"));
+        assert!(prompt.contains("下一页"));
         assert!(prompt.contains("DREAM.md"));
     }
 
@@ -783,15 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn due_time_uses_the_last_attempt() {
-        let checkpoint = Checkpoint {
-            last_attempt_ms: 1000,
-            ..Checkpoint::default()
-        };
-        assert_eq!(next_due_ms(&checkpoint, 60), 61_000);
-    }
-
-    #[test]
     fn run_lock_is_exclusive() {
         let dir = tempfile::tempdir().unwrap();
         let first = acquire_run_lock(dir.path()).unwrap();
@@ -801,30 +914,22 @@ mod tests {
         assert!(acquire_run_lock(dir.path()).unwrap().is_some());
     }
 
-    #[test]
-    fn skipped_reports_do_not_advance_the_checkpoint() {
-        let report = Report::skipped("no new experience to consolidate");
-        assert_eq!(report.status, Status::Skipped);
-        assert!(report.reason.contains("no new experience"));
-    }
-
     #[tokio::test]
-    async fn forced_runs_are_allowed_without_new_experience() {
-        // Nothing to consolidate: the run is refused before any model call, and
-        // the checkpoint records the attempt so the schedule does not spin.
+    async fn skipped_reports_do_not_advance_the_checkpoint() {
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(dir.path());
         agent::prepare(&settings).unwrap();
-        let activity = Activity::new();
-        let report = run_once(&settings, &activity, Trigger::Manual { force: true }, false)
-            .await
-            .unwrap();
-        assert_eq!(report.status, Status::Failed);
-        assert!(
-            report.reason.contains("model request failed") || report.reason.contains("connect")
-        );
-        let checkpoint = load(&settings.home).unwrap();
-        assert_eq!(checkpoint.last_status, "failed");
-        assert_eq!(checkpoint.positions.len(), 0);
+        let report = run_once(
+            &settings,
+            &Activity::new(),
+            Trigger::Manual { force: false },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.status, Status::Skipped);
+        let cp = load(&settings.home).unwrap();
+        assert_eq!(cp.last_status, "skipped");
+        assert!(cp.positions.is_empty());
     }
 }

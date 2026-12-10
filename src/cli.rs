@@ -68,6 +68,16 @@ pub enum Command {
     Dream {
         force: bool,
     },
+    Compact {
+        session: Option<String>,
+        status: bool,
+        json: bool,
+    },
+    Task {
+        action: String,
+        session: Option<String>,
+        json: bool,
+    },
     Workspace {
         action: String,
     },
@@ -286,6 +296,47 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
                 bail!("{}", tr("cli.err.dream_extra", &[("arg", &extra)]));
             }
             Ok(Command::Dream { force })
+        }
+        "compact" => {
+            if help {
+                return Ok(Command::Help(Some("compact".into())));
+            }
+            let status = take_flag(&mut args, &["--status"]);
+            let json = take_flag(&mut args, &["--json"]);
+            let session = take_value(&mut args, &["--session", "-s"])?
+                .or_else(|| (!args.is_empty()).then(|| args.remove(0)));
+            if let Some(extra) = args.first() {
+                bail!("{}", tr("cli.err.compact_extra", &[("arg", extra)]));
+            }
+            Ok(Command::Compact {
+                session,
+                status,
+                json,
+            })
+        }
+        "task" => {
+            if help {
+                return Ok(Command::Help(Some("task".into())));
+            }
+            let json = take_flag(&mut args, &["--json"]);
+            let action = if args.is_empty() {
+                "status".to_owned()
+            } else {
+                args.remove(0)
+            };
+            let session = take_value(&mut args, &["--session", "-s"])?
+                .or_else(|| (!args.is_empty()).then(|| args.remove(0)));
+            if let Some(extra) = args.first() {
+                bail!("{}", tr("cli.err.task_extra", &[("arg", extra)]));
+            }
+            match action.as_str() {
+                "status" | "cancel" => Ok(Command::Task {
+                    action,
+                    session,
+                    json,
+                }),
+                other => bail!("{}", tr("cli.err.task_unknown", &[("action", &other)])),
+            }
         }
         "workspace" => {
             let action = args.first().cloned().unwrap_or_else(|| "status".to_owned());
@@ -513,6 +564,8 @@ pub async fn main() -> Result<i32> {
             command,
             Command::Status { .. }
                 | Command::Doctor { .. }
+                | Command::Compact { .. }
+                | Command::Task { .. }
                 | Command::Skills(
                     SkillsCommand::List { .. }
                         | SkillsCommand::Show { .. }
@@ -626,8 +679,24 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             Ok(OK)
         }
         Command::ConfigUnset(key) => {
-            if crate::release_source::Source::from_key(&key).is_none() && key != "skills.extra_dirs"
-            {
+            let unsettable = crate::release_source::Source::from_key(&key).is_some()
+                || matches!(
+                    key.as_str(),
+                    "skills.extra_dirs"
+                        | "context.window_tokens"
+                        | "context.compaction.provider"
+                        | "context.compaction.model"
+                        | "context.compaction.reasoning_effort"
+                        | "dream.provider"
+                        | "dream.model"
+                        | "dream.reasoning_effort"
+                        | "dream.interval_secs"
+                        | "dream.timeout_secs"
+                        | "dream.max_model_calls"
+                        | "dream.max_tool_calls"
+                        | "dream.experience_bytes"
+                );
+            if !unsettable {
                 bail!("{}", t("cli.err.config_unset_usage"));
             }
             let path = configure::unset(&key)?;
@@ -659,6 +728,16 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
         Command::Update(options) => update::run(&ui, options).await,
         Command::Uninstall(options) => uninstall::run(&ui, options),
         Command::Dream { force } => dream_command(force).await,
+        Command::Compact {
+            session,
+            status,
+            json,
+        } => compact_command(&ui, session.as_deref(), status, json).await,
+        Command::Task {
+            action,
+            session,
+            json,
+        } => task_command(&ui, &action, session.as_deref(), json),
         Command::Workspace { action } => workspace_command(&action),
         Command::Quarantine {
             action,
@@ -947,6 +1026,34 @@ async fn chat(ui: &Ui, session: &str, message: Option<String>) -> Result<i32> {
                 if matches!(text, "/exit" | "/quit" | "exit" | "quit") {
                     break;
                 }
+                if text == "/compact" {
+                    match crate::compaction::compact_session_manual(
+                        &settings,
+                        &settings.sessions,
+                        session,
+                    )
+                    .await
+                    {
+                        Ok(outcome) => {
+                            crate::ux::line(format!(
+                                "  {}",
+                                ui.ok(&tr(
+                                    "compact.done",
+                                    &[
+                                        ("session", &session),
+                                        ("before", &outcome.tokens_before),
+                                        ("after", &outcome.tokens_after),
+                                        ("count", &outcome.compacted_messages),
+                                    ]
+                                ))
+                            ));
+                        }
+                        Err(error) => {
+                            crate::ux::line(format!("  {}", ui.fail(&setup::one_line(&error))));
+                        }
+                    }
+                    continue;
+                }
                 match run_with_interrupt(agent::run_turn(&settings, session, text, true)).await {
                     Ok(reply) => {
                         if !reply.is_empty() {
@@ -1030,23 +1137,7 @@ async fn dream_command(force: bool) -> Result<i32> {
     crate::tools::cleanup_temp_files();
     match report.status {
         dream::Status::Completed => {
-            let records = tn("dream.plural.records", report.turns as u64, &[]);
-            let sessions = tn("dream.plural.sessions", report.sessions as u64, &[]);
-            let model_calls = tn("dream.plural.model_calls", report.model_calls as u64, &[]);
-            let tool_calls = tn("dream.plural.tool_calls", report.tool_calls as u64, &[]);
-            println!(
-                "\n{}",
-                tr(
-                    "dream.cli.completed",
-                    &[
-                        ("run_id", &report.run_id),
-                        ("records", &records),
-                        ("sessions", &sessions),
-                        ("model_calls", &model_calls),
-                        ("tool_calls", &tool_calls),
-                    ]
-                )
-            );
+            println!("\n{}", dream::format_cli_completed(&report));
             Ok(OK)
         }
         dream::Status::Skipped => {
@@ -1171,6 +1262,14 @@ fn workspace_status(settings: &agent::Settings) -> Result<()> {
     } else {
         t("common.disabled")
     };
+    let daily = crate::lifecycle::load(&settings.home).unwrap_or_default();
+    let now = crate::runtime::now_ms();
+    let next_rot = crate::lifecycle::next_rotation_ms(&settings.dream, &daily, now).unwrap_or(now);
+    let next_due = settings
+        .dream
+        .resolved_timezone()
+        .map(|tz| tz.format_local_short(next_rot))
+        .unwrap_or_else(|_| crate::runtime::format_utc(next_rot));
     out(format!(
         "\n{} {}",
         crate::ux::pad_right(&t("workspace.row.dreaming"), col),
@@ -1178,7 +1277,8 @@ fn workspace_status(settings: &agent::Settings) -> Result<()> {
             "workspace.dream_summary",
             &[
                 ("state", &dream_state),
-                ("interval", &settings.dream.interval_secs),
+                ("schedule", &settings.dream.schedule),
+                ("timezone", &settings.dream.timezone),
                 ("idle", &settings.dream.idle_secs),
             ]
         )
@@ -1200,14 +1300,6 @@ fn workspace_status(settings: &agent::Settings) -> Result<()> {
             &[("success", &last_success), ("status", &last_status)]
         )
     ));
-    let next_due = if checkpoint.last_attempt_ms == 0 {
-        t("workspace.next_due_immediately")
-    } else {
-        crate::runtime::format_utc(dream::next_due_ms(
-            &checkpoint,
-            settings.dream.interval_secs,
-        ))
-    };
     out(format!(
         "  {}",
         tr("workspace.next_due_row", &[("when", &next_due)])
@@ -1232,6 +1324,180 @@ fn workspace_status(settings: &agent::Settings) -> Result<()> {
         )
     ));
     Ok(())
+}
+
+async fn compact_command(
+    ui: &Ui,
+    session_opt: Option<&str>,
+    status_only: bool,
+    json_out: bool,
+) -> Result<i32> {
+    let settings = settings()?;
+    crate::tools::check_execution_policy(settings.allow_write)?;
+    let daily = crate::lifecycle::load(&settings.home).unwrap_or_default();
+    let session_id = match session_opt {
+        Some(s) => {
+            crate::session::validate_name(s)?;
+            s.to_owned()
+        }
+        None => daily
+            .primary_active_session()
+            .map(str::to_owned)
+            .or_else(|| {
+                crate::session::list(&settings.sessions)
+                    .ok()
+                    .and_then(|mut list| {
+                        list.sort_by_key(|a| std::cmp::Reverse(a.modified_ms));
+                        list.first()
+                            .and_then(|e| e.name.strip_suffix(".jsonl").map(str::to_owned))
+                    })
+            })
+            .unwrap_or_else(|| "terminal".to_owned()),
+    };
+
+    let caps = crate::context::resolve_capabilities(
+        &settings.provider,
+        &settings.model,
+        settings.context.window_tokens,
+    );
+    let thresholds = crate::context::compute_thresholds(&caps, &settings.context);
+
+    if status_only {
+        let idx = crate::session::read_index_readonly(&settings.sessions, &session_id)
+            .unwrap_or_default();
+        let active_tokens = if idx.last_input_tokens > 0 {
+            idx.last_input_tokens as usize
+        } else {
+            idx.active_tokens_est
+        };
+        if json_out {
+            let payload = serde_json::json!({
+                "session": session_id,
+                "window_tokens": caps.context_window_tokens,
+                "window_source": caps.window_source.as_str(),
+                "trigger_tokens": thresholds.trigger_tokens,
+                "target_tokens": thresholds.target_tokens,
+                "active_tokens": active_tokens,
+                "compactions": idx.compaction_count,
+                "compaction_enabled": settings.context.compaction.enabled,
+                "threshold": settings.context.compaction.threshold,
+                "target_ratio": settings.context.compaction.target_ratio,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+            return Ok(OK);
+        }
+        crate::ux::line(tr(
+            "compact.status",
+            &[
+                ("session", &session_id),
+                ("used", &active_tokens),
+                ("window", &caps.context_window_tokens),
+                ("trigger", &thresholds.trigger_tokens),
+                ("count", &idx.compaction_count),
+            ],
+        ));
+        return Ok(OK);
+    }
+
+    let outcome = run_with_interrupt(crate::compaction::compact_session_manual(
+        &settings,
+        &settings.sessions,
+        &session_id,
+    ))
+    .await?;
+    if json_out {
+        let payload = serde_json::json!({
+            "session": session_id,
+            "tokens_before": outcome.tokens_before,
+            "tokens_after": outcome.tokens_after,
+            "compacted_messages": outcome.compacted_messages,
+            "compaction_seq": outcome.record.seq,
+            "model": format!("{}/{}", outcome.record.provider, outcome.record.model),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        crate::ux::line(ui.ok(&tr(
+            "compact.done",
+            &[
+                ("session", &session_id),
+                ("before", &outcome.tokens_before),
+                ("after", &outcome.tokens_after),
+                ("count", &outcome.compacted_messages),
+            ],
+        )));
+    }
+    Ok(OK)
+}
+
+fn task_command(ui: &Ui, action: &str, session_opt: Option<&str>, json_out: bool) -> Result<i32> {
+    let settings = settings()?;
+    match action {
+        "cancel" => {
+            let cancelled = crate::task::request_cancel(&settings.home, session_opt)?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "cancelled": cancelled.is_some(),
+                        "session": cancelled,
+                    }))?
+                );
+                return Ok(OK);
+            }
+            match cancelled {
+                Some(sid) => {
+                    crate::ux::line(ui.ok(&tr("task.cancel.requested", &[("session", &sid)])));
+                }
+                None => {
+                    crate::ux::line(format!("  {}", ui.dim(&t("task.cancel.none"))));
+                }
+            }
+            Ok(OK)
+        }
+        _ => {
+            let tasks = match session_opt {
+                Some(sid) => {
+                    crate::session::validate_name(sid)?;
+                    crate::task::load(&settings.home, sid)?
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                }
+                None => crate::task::list_all(&settings.home)?,
+            };
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "tasks": tasks.iter().map(crate::task::TaskRecord::to_json).collect::<Vec<_>>(),
+                    }))?
+                );
+                return Ok(OK);
+            }
+            crate::ux::line("");
+            crate::ux::line(format!("  {}", ui.title(&t("task.status.title"))));
+            crate::ux::line("");
+            if tasks.is_empty() {
+                crate::ux::line(format!("  {}", ui.dim(&t("task.status.empty"))));
+                crate::ux::line("");
+                return Ok(OK);
+            }
+            for task in tasks.iter().take(10) {
+                let phase = task.phase.as_str();
+                crate::ux::line(format!(
+                    "  {}  [{}]  model={} tool={} compact={}",
+                    task.session_id, phase, task.model_calls, task.tool_calls, task.compactions
+                ));
+                if !task.user_prompt_preview.is_empty() {
+                    crate::ux::line(format!("    {}", ui.dim(&task.user_prompt_preview)));
+                }
+                if let Some(reason) = &task.blocked_reason {
+                    crate::ux::line(format!("    {}", ui.warn(reason)));
+                }
+            }
+            crate::ux::line("");
+            Ok(OK)
+        }
+    }
 }
 
 fn quarantine_command(action: &str, name: Option<&str>, force: bool) -> Result<i32> {
@@ -1839,6 +2105,8 @@ pub fn help_text(topic: Option<&str>) -> String {
         "update",
         "uninstall",
         "dream",
+        "compact",
+        "task",
         "quarantine",
         "skills",
     ];
@@ -1979,6 +2247,14 @@ mod tests {
             parse_args(&["config", "path"]).unwrap(),
             Command::ConfigPath
         ));
+        assert!(matches!(
+            parse_args(&["compact", "demo", "--status"]).unwrap(),
+            Command::Compact { session: Some(s), status: true, json: false } if s == "demo"
+        ));
+        assert!(matches!(
+            parse_args(&["task", "cancel", "demo"]).unwrap(),
+            Command::Task { action, session: Some(s), json: false } if action == "cancel" && s == "demo"
+        ));
     }
 
     #[test]
@@ -2019,6 +2295,8 @@ mod tests {
             Some("update"),
             Some("uninstall"),
             Some("dream"),
+            Some("compact"),
+            Some("task"),
             Some("quarantine"),
             Some("skills"),
         ] {

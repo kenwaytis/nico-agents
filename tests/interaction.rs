@@ -5,9 +5,18 @@ mod support;
 use nico_agents::{
     agent, dream,
     ilink::{self, Endpoint, run_loop},
+    lifecycle,
     runtime::Activity,
     session,
 };
+
+fn seed_due_daily_state(home: &std::path::Path) {
+    let state = lifecycle::DailyState {
+        last_completed_day: Some("2020-01-01".to_owned()),
+        ..Default::default()
+    };
+    lifecycle::save(home, &state).unwrap();
+}
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -103,6 +112,7 @@ async fn user_messages_are_answered_while_dreaming_runs() {
         settings
     };
     agent::prepare(&settings).unwrap();
+    seed_due_daily_state(&settings.home);
     let record = session::Session::open(&settings.sessions, "chat").unwrap();
     record
         .append(&[json!({"role":"user","content":"旧的经历"})])
@@ -210,6 +220,7 @@ async fn a_batch_of_messages_is_never_dropped_by_dreaming() {
         settings
     };
     agent::prepare(&settings).unwrap();
+    seed_due_daily_state(&settings.home);
     let record = session::Session::open(&settings.sessions, "chat").unwrap();
     record
         .append(&[json!({"role":"user","content":"旧的经历"})])
@@ -302,6 +313,7 @@ async fn dreaming_never_messages_the_user() {
         settings
     };
     agent::prepare(&settings).unwrap();
+    seed_due_daily_state(&settings.home);
     let record = session::Session::open(&settings.sessions, "chat").unwrap();
     record
         .append(&[json!({"role":"user","content":"经历"})])

@@ -288,52 +288,31 @@ async fn user_activity_cancels_a_running_dream() {
 }
 
 #[tokio::test]
-async fn model_call_budget_stops_the_run_without_advancing() {
+async fn dreaming_exceeds_old_model_and_tool_call_caps_and_completes() {
+    // v0.6.0: artificial model_calls/tool_calls/wall-clock caps are removed;
+    // Dreaming continues until consolidation is complete.
     let fixture = Fixture::new();
-    let mock = MockServer::start(|_| sse_tool("c1", "read", r#"{"path":"MEMORY.md"}"#)).await;
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
-    let mut settings = settings;
-    settings.dream.max_model_calls = 2;
-    agent::prepare(&settings).unwrap();
-    add_turn(&settings, "chat", "经历");
-    let report = dream::run_once(
-        &settings,
-        &Activity::new(),
-        Trigger::Manual { force: false },
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.status, Status::Failed);
-    assert!(
-        report.reason.contains("model-call budget"),
-        "{}",
-        report.reason
-    );
-    assert_eq!(mock.requests().len(), 2);
-    let checkpoint = dream::load(&settings.home).unwrap();
-    assert!(checkpoint.positions.is_empty());
-}
-
-#[tokio::test]
-async fn tool_call_budget_stops_the_run() {
-    let fixture = Fixture::new();
-    let mock = MockServer::start(|_| {
-        Response::sse(&[
-            &support::sse_data(&json!({"choices":[{"delta":{"tool_calls":[
-                {"index":0,"id":"a","function":{"name":"read","arguments":"{\"path\":\"MEMORY.md\"}"}},
-                {"index":1,"id":"b","function":{"name":"read","arguments":"{\"path\":\"USER.md\"}"}}
-            ]}}]})),
-            &support::sse_data(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})),
-            "data: [DONE]\n\n",
-        ])
-    })
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mock = {
+        let calls = calls.clone();
+        MockServer::start(move |_| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            if n < 20 {
+                let path = if n.is_multiple_of(2) {
+                    "MEMORY.md"
+                } else {
+                    "USER.md"
+                };
+                sse_tool(&format!("c{n}"), "read", &format!(r#"{{"path":"{path}"}}"#))
+            } else {
+                sse_text("完成超过旧预算的多步整理")
+            }
+        })
+    }
     .await;
     let settings = fixture.settings(&mock.url, "deepseek", "test-model");
-    let mut settings = settings;
-    settings.dream.max_tool_calls = 1;
     agent::prepare(&settings).unwrap();
-    add_turn(&settings, "chat", "经历");
+    add_turn(&settings, "chat", "重要经历");
     let report = dream::run_once(
         &settings,
         &Activity::new(),
@@ -342,35 +321,11 @@ async fn tool_call_budget_stops_the_run() {
     )
     .await
     .unwrap();
-    assert_eq!(report.status, Status::Failed);
-    assert!(
-        report.reason.contains("tool-call budget"),
-        "{}",
-        report.reason
-    );
-}
-
-#[tokio::test]
-async fn run_duration_is_bounded() {
-    let fixture = Fixture::new();
-    let mock = MockServer::start(|_| sse_text("late").delayed(Duration::from_secs(30))).await;
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
-    let mut settings = settings;
-    settings.dream.run_timeout_secs = 1;
-    agent::prepare(&settings).unwrap();
-    add_turn(&settings, "chat", "经历");
-    let started = std::time::Instant::now();
-    let report = dream::run_once(
-        &settings,
-        &Activity::new(),
-        Trigger::Manual { force: false },
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.status, Status::Failed);
-    assert!(report.reason.contains("exceeded"), "{}", report.reason);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(report.status, Status::Completed, "{}", report.reason);
+    assert_eq!(report.model_calls, 21);
+    assert_eq!(report.tool_calls, 20);
+    let checkpoint = dream::load(&settings.home).unwrap();
+    assert_eq!(checkpoint.positions["chat.jsonl"].turns, 1);
 }
 
 #[tokio::test]
@@ -447,7 +402,7 @@ async fn dreaming_gets_strictly_the_four_general_purpose_tools() {
 }
 
 #[tokio::test]
-async fn scheduler_consolidates_when_due_and_stops_on_shutdown() {
+async fn scheduler_consolidates_when_daily_rotation_due_and_stops_on_shutdown() {
     let fixture = Fixture::new();
     let requests = Arc::new(AtomicUsize::new(0));
     let mock = {
@@ -458,11 +413,19 @@ async fn scheduler_consolidates_when_due_and_stops_on_shutdown() {
         })
     }
     .await;
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
-    let mut settings = settings;
+    let mut settings = fixture.settings(&mock.url, "deepseek", "test-model");
     settings.dream.idle_secs = 0;
+    settings.dream.schedule = "04:00".into();
+    settings.dream.timezone = "UTC".into();
     agent::prepare(&settings).unwrap();
     add_turn(&settings, "chat", "经历");
+    // Seed daily-state so yesterday was completed and today's 04:00 rotation is due now.
+    let daily = nico_agents::lifecycle::DailyState {
+        active_logical_day: Some("2020-01-01".into()),
+        last_completed_day: Some("2020-01-01".into()),
+        ..nico_agents::lifecycle::DailyState::default()
+    };
+    nico_agents::lifecycle::save(&settings.home, &daily).unwrap();
     let activity = Activity::new();
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(dream::scheduler(
@@ -491,21 +454,43 @@ async fn scheduler_consolidates_when_due_and_stops_on_shutdown() {
 }
 
 #[tokio::test]
-async fn scheduler_does_nothing_when_disabled() {
+async fn scheduler_skips_dreaming_when_disabled_but_rotates_sessions() {
     let fixture = Fixture::new();
     let mock = MockServer::start(|_| sse_text("never")).await;
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
-    let mut settings = settings;
+    let mut settings = fixture.settings(&mock.url, "deepseek", "test-model");
     settings.dream.enabled = false;
+    settings.dream.idle_secs = 0;
+    settings.dream.schedule = "04:00".into();
+    settings.dream.timezone = "UTC".into();
     agent::prepare(&settings).unwrap();
     add_turn(&settings, "chat", "经历");
-    let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(dream::scheduler(settings, Activity::new(), stop_rx));
-    tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .expect("a disabled scheduler must return immediately")
-        .unwrap();
-    assert!(mock.requests().is_empty());
+    let mut daily = nico_agents::lifecycle::DailyState {
+        active_logical_day: Some("2020-01-01".into()),
+        last_completed_day: Some("2020-01-01".into()),
+        ..nico_agents::lifecycle::DailyState::default()
+    };
+    daily.active_sessions.insert("chat".into(), "chat".into());
+    nico_agents::lifecycle::save(&settings.home, &daily).unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(dream::scheduler(settings.clone(), Activity::new(), stop_rx));
+    for _ in 0..100 {
+        let st = nico_agents::lifecycle::load(&settings.home).unwrap();
+        if st.last_completed_day.as_deref() != Some("2020-01-01") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stop_tx.send(true).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    assert!(
+        mock.requests().is_empty(),
+        "Dreaming must not call model when disabled"
+    );
+    let cp = dream::load(&settings.home).unwrap();
+    assert!(
+        cp.positions.is_empty(),
+        "unprocessed experience must not be falsely marked consolidated when Dreaming is disabled"
+    );
 }
 
 #[tokio::test]
@@ -532,23 +517,22 @@ async fn scheduler_waits_while_the_agent_is_busy() {
 }
 
 #[tokio::test]
-async fn a_large_experience_window_is_consolidated_within_its_budget() {
-    // The Awake prompt limit must not silently block a full Dreaming window.
+async fn a_large_experience_backlog_is_drained_across_multiple_pages_in_one_run() {
+    // v0.6.0: experience_page_bytes is a page size, not a total Dreaming budget.
+    // All unprocessed records are consolidated across pages in one continuous run.
     let fixture = Fixture::new();
-    let prompt_bytes = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
     let mock = {
-        let prompt_bytes = prompt_bytes.clone();
-        MockServer::start(move |request| {
-            prompt_bytes.store(dream_prompt(request).len(), Ordering::SeqCst);
-            sse_text("整理完成")
+        let calls = calls.clone();
+        MockServer::start(move |_request| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            sse_text("整理本页完成")
         })
     }
     .await;
-    let settings = fixture.settings(&mock.url, "deepseek", "test-model");
-    let mut settings = settings;
-    settings.dream.experience_bytes = 64 * 1024;
+    let mut settings = fixture.settings(&mock.url, "deepseek", "test-model");
+    settings.dream.experience_page_bytes = 32 * 1024;
     agent::prepare(&settings).unwrap();
-    // Many long turns: the digest is capped per line, so volume comes from count.
     let record = session::Session::open(&settings.sessions, "chat").unwrap();
     let long = "长".repeat(600);
     for index in 0..120 {
@@ -571,21 +555,17 @@ async fn a_large_experience_window_is_consolidated_within_its_budget() {
     .unwrap();
     assert_eq!(report.status, Status::Completed, "{}", report.reason);
     assert!(
-        report.bytes > 48 * 1024,
-        "experience was unexpectedly small: {}",
-        report.bytes
+        report.pages >= 3,
+        "expected multi-page draining, got {}",
+        report.pages
     );
-    // The Awake prompt limit (32 KiB) must not clip a full Dreaming window.
-    assert!(
-        prompt_bytes.load(Ordering::SeqCst) > 48 * 1024,
-        "prompt was clipped: {}",
-        prompt_bytes.load(Ordering::SeqCst)
-    );
-    assert!(report.bytes <= settings.dream.experience_bytes);
+    assert_eq!(report.turns, 120, "all 120 turns should be consolidated");
     let checkpoint = dream::load(&settings.home).unwrap();
-    assert!(checkpoint.positions["chat.jsonl"].turns > 1);
-    // Whatever did not fit is left for the next run, not dropped.
-    assert!(checkpoint.positions["chat.jsonl"].bytes < report_bytes(&settings, "chat"));
+    assert_eq!(checkpoint.positions["chat.jsonl"].turns, 120);
+    assert_eq!(
+        checkpoint.positions["chat.jsonl"].bytes,
+        report_bytes(&settings, "chat")
+    );
 }
 
 #[tokio::test]

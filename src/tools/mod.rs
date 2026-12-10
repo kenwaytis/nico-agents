@@ -296,23 +296,13 @@ impl Store {
         }
     }
 
-    /// Execute a native tool outside a budgeted agent turn.
+    /// Execute a native or web tool with per-operation resource protection only
+    /// (no cumulative per-turn output budget).
     pub async fn execute(
         &self,
         name: &str,
         arguments: &str,
         cancel: Option<&(Activity, u64)>,
-    ) -> Result<ToolOutput> {
-        self.execute_budgeted(name, arguments, cancel, truncate::DEFAULT_MAX_BYTES)
-            .await
-    }
-
-    pub(crate) async fn execute_budgeted(
-        &self,
-        name: &str,
-        arguments: &str,
-        cancel: Option<&(Activity, u64)>,
-        budget: usize,
     ) -> Result<ToolOutput> {
         let args: Value =
             serde_json::from_str(arguments).context("tool arguments must be a JSON object")?;
@@ -331,7 +321,7 @@ impl Store {
                 self.web
                     .as_ref()
                     .context("Web tools are not available in this run.")?
-                    .execute(name, &args, cancel, budget)
+                    .execute(name, &args, cancel, truncate::DEFAULT_MAX_BYTES)
                     .await
             }
             other => bail!("unknown tool `{other}`"),

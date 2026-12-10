@@ -541,6 +541,7 @@ mod tests {
             core_token_budget: 3000,
             document_bytes: 12288,
             skills_index_bytes: 0,
+            ..ContextConfig::default()
         };
         let context = build_system_prompt(dir.path(), Mode::Awake, &config).unwrap();
         assert!(context.system.contains("context budget"));

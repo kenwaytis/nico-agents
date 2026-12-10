@@ -4,6 +4,86 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.6.0] — 2026-12-10 · Continuous Agent Runtime
+
+Rebuilds Nico around two core principles — **Bound the context, not the agent**
+and **Continuous Agent, Ephemeral Context** — removing all artificial execution
+budgets while adding model-aware automatic Context Compaction, append-only
+Compaction Records with rebuildable indexes, incremental crash-recoverable task
+state, and calendar-driven Daily Session Rotation. Zero new external
+dependencies and zero databases.
+
+### Removed Artificial Execution Limits
+
+- Removed all per-turn and per-Dreaming execution caps: model call limits, tool
+  call limits, cumulative tool argument/output byte limits, cumulative image
+  count limits, fixed 12k/36k/44k context caps, fixed 20-turn / 1 MiB session
+  load caps, Dreaming wall-clock timeout, and Dreaming total experience cap.
+- Retained single-operation resource protection (HTTP timeouts, streaming `read`
+  pagination, single-result output cap with private temp-file spill for both
+  `bash` and `web_fetch`, image decode bounds, single-call argument guard).
+
+### Added
+
+- **Model Context Window Awareness (`src/context.rs`)**:
+  - Unified model capability registry covering DeepSeek and OpenAI models,
+    explicit `context.window_tokens` override (`"auto"` default), conservative
+    32,768-token fallback with diagnostics for unrecognized models, provider
+    `usage` parsing, calibrated lightweight token estimation, and provider
+    `ContextOverflowError` detection across HTTP and SSE error paths.
+- **Unified Automatic & Manual Context Compaction (`src/compaction.rs`)**:
+  - Shared identically by Awake and Dreaming (`[context.compaction]`:
+    `enabled = true`, `threshold = 0.75`, `target_ratio = 0.30`, plus optional
+    independent `provider`, `model`, `reasoning_effort` override).
+  - Triggers inside active Agent Loops without terminating the task, accounts
+    for output token reserve, preserves atomic `assistant(tool_calls) + tool`
+    protocol pairing, preserves activated skill references across compactions,
+    supports chunked splitting/retries on oversized inputs, and never corrupts
+    the session on failure.
+  - Added `nico compact [session] [--status] [--json]` and in-chat `/compact`.
+- **Append-Only Compaction Records & Disposable Index (`src/session.rs`)**:
+  - Raw session history is never deleted or overwritten; each compaction appends
+    a structured `CompactionRecord` to `<session>.jsonl`.
+  - Disposable, rebuildable `<session>.index.json` enables O(active_window)
+    context loads regardless of historical file size.
+- **Incremental Long-Task Persistence, Side-Effect-Safe Recovery & Cancellation (`src/task.rs`, `src/agent.rs`)**:
+  - Persists every message, tool start/finish, and task phase incrementally to
+    `<state>/tasks/<session>.json` and `<session>.tools.jsonl`.
+  - Recovery replays finished tools from `.tools.jsonl` without re-execution,
+    runs unstarted/read-only calls, and blocks in-flight side-effectful calls
+    with unknown outcome (`needs_confirmation = true`) instead of blindly
+    re-running them.
+  - Added cross-process file-based cancellation (`nico task status`,
+    `nico task cancel [session]`) and a non-budget `StuckLoopGuard` for
+    repeated identical failing tool calls.
+- **Calendar-Driven Daily Session Rotation & Continuous Dreaming (`src/lifecycle.rs`, `src/tz.rs`, `src/dream.rs`)**:
+  - Zero-dependency pure-Rust TZif / `/etc/localtime` / POSIX TZ / DST calendar
+    scheduler defaulting to `[dream].schedule = "04:00"`, `timezone = "local"`,
+    `idle_secs = 300`, and paginated `experience_page_bytes = 65536`.
+  - Defers rotation cleanly when a user task is running, yields Dreaming
+    immediately on foreground messages while keeping committed pages and
+    pending rotation, merges multi-day outages into a single consolidation pass,
+    handles DST gaps/overlaps and backward clock jumps idempotently, and still
+    rotates/archives sessions when `dream.enabled = false` without advancing
+    `dream-state.json` checkpoints.
+- **CLI, Observability & 4-Language i18n**:
+  - Enriched `nico status` (text + `--json`) and `nico doctor` with active
+    session, model context window/source, active token usage, compaction count,
+    next daily rotation time, pending rotation flag, active/blocked task status,
+    and legacy config key notices across `en`, `zh-CN`, `zh-TW`, and `ja`.
+
+### Compatibility & Migration
+
+- Existing v0.5.0 `config.toml` files load cleanly without error: removed cap
+  fields (`dream.interval_secs`, `dream.max_model_calls`, `dream.max_tool_calls`,
+  `dream.run_timeout_secs`, `dream.timeout_secs`, `dream.experience_bytes`) are
+  ignored at runtime (`experience_bytes` migrates automatically as fallback for
+  `experience_page_bytes`), surfaced by `nico doctor`, and removable with
+  `nico config unset`.
+- Legacy JSON-array `<session>.jsonl` files, existing active sessions (adopted
+  seamlessly on first day), memories, skills, credentials, WeChat iLink
+  recovery, and root/non-root systemd services continue working untouched.
+
 ## [0.5.0] — 2026-12-09 · Skills & Procedural Learning
 
 Standard Agent Skills support deeply integrated with Dreaming so Nico can

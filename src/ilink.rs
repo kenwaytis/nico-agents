@@ -633,13 +633,16 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
     // Journald gets plain lines: no art, no ANSI, no interactive spinner.
     eprintln!("{}", t("ilink.serve.started"));
     // Any inbound message cancels a running Dreaming run and takes priority.
-    let turn = |session: String, text: String| {
+    // Daily Session Rotation resolves the current logical day's active session.
+    let turn = |base_session: String, text: String| {
         let settings = settings.clone();
         let activity = activity.clone();
         async move {
             activity.poke();
             let _busy = activity.enter();
-            agent::run_channel_turn(&settings, &session, &text).await
+            let active_session = crate::lifecycle::resolve_active_session(&settings, &base_session)
+                .unwrap_or(base_session);
+            agent::run_channel_turn(&settings, &active_session, &text).await
         }
     };
     let shutdown = async move {

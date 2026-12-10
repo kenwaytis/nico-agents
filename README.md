@@ -77,7 +77,7 @@ curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.5.0
+curl -fsSL .../install.sh | bash -s -- --version v0.6.0
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -118,7 +118,7 @@ is written to the configuration as soon as it has been verified.
     3. 繁體中文
     4. 日本語
 
-  Welcome to Nico  v0.5.0
+  Welcome to Nico  v0.6.0
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -204,6 +204,8 @@ Rules the wizard follows, so you can trust what it prints:
 | `nico update` | Update to the latest stable release (`--check`, `--version`, `--yes`) |
 | `nico uninstall` | Remove the program and keep your data (`--purge` to delete it) |
 | `nico dream` | Run one Dreaming pass now (`--force`) |
+| `nico compact` | Compact active session context (`[session]`, `--status`, `--json`) |
+| `nico task` | Inspect or cancel a running/blocked session task (`status`, `cancel`) |
 | `nico skills` | Manage Agent Skills (`list`, `show`, `validate`, `install`, `enable`, `disable`, `remove`, `migrate`) |
 | `nico workspace` | Show or initialize the workspace (compatibility) |
 | `nico quarantine` | Inspect messages whose outcome is unknown |
@@ -238,10 +240,23 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
   continuously acquires, refines, consolidates, specializes, and recoverably
   archives (`skills/.archived/`) skills from real experience. See
   [SKILLS.md](SKILLS.md).
-- **Dreaming.** Once a day, while you are quiet, Nico consolidates new
-  experience into both declarative memory (`USER.md`, `MEMORY.md`, topic docs)
-  and procedural skills (`skills/`). Interaction always wins: an incoming
-  message cancels a running dream and the run resumes next time.
+- **Continuous Agent Runtime & Automatic Context Compaction (v0.6.0).** *Bound
+  the context, not the agent.* Nico has no artificial model-call, tool-call,
+  or fixed session-turn limits. Both Awake and Dreaming share model-aware
+  Context Compaction (default trigger 75%, target 30%, optional independent
+  compaction model), append-only Compaction Records with a disposable rebuildable
+  index (raw history is never deleted), incremental crash-recoverable task
+  state that never blindly re-runs side-effectful tools, and cross-process task
+  cancellation (`nico task cancel`).
+- **Calendar Daily Session Rotation & Dreaming (v0.6.0).** At your configured
+  local wall-clock time (default `04:00` `local`, configurable IANA timezone),
+  Nico waits for any active task to reach a safe boundary, runs continuous
+  multi-page Dreaming over all unprocessed experience into declarative memory
+  (`USER.md`, `MEMORY.md`, topic docs) and procedural skills (`skills/`),
+  archives the previous day's session under `sessions/archive/<YYYY-MM-DD>/`,
+  and starts a fresh daily session. Interaction always wins: an incoming
+  message immediately yields Dreaming while keeping committed pages and pending
+  rotation until idle again.
 - **WeChat, owner only.** Through the iLink bot protocol: QR login, one bound
   owner, text messages. Messages whose outcome is uncertain are quarantined
   instead of being silently repeated.
@@ -270,9 +285,18 @@ workspace = "/home/you/.local/share/nico-agents/workspace"   # documents
 # allow_write = true           # legacy v0.3 flag; `false` blocks startup in v0.4.0
 
 [context]
+window_tokens = "auto"         # or explicit integer token window
 core_token_budget = 6000
 document_bytes = 12288
 skills_index_bytes = 4000
+
+[context.compaction]
+enabled = true
+threshold = 0.75               # trigger ratio of usable window (0.30..0.95)
+target_ratio = 0.30            # post-compaction target ratio (0.10..0.70)
+# provider = "deepseek"        # optional independent compaction model
+# model = "deepseek-chat"
+# reasoning_effort = "low"
 
 [web]
 enabled = true                 # default; a DeepSeek key is also required
@@ -283,12 +307,10 @@ provider = "deepseek"          # the only supported Web provider
 
 [dream]
 enabled = true
-interval_secs = 86400
+schedule = "04:00"             # daily wall-clock rotation time (HH:MM)
+timezone = "local"             # "local", IANA zone (e.g. "Asia/Shanghai"), or "+08:00"
 idle_secs = 300
-timeout_secs = 300
-max_model_calls = 16
-max_tool_calls = 80
-experience_bytes = 65536
+experience_page_bytes = 65536  # pagination chunk size (not a total run cap)
 # provider = "openai"          # optional override; unset fields inherit
 # model = "..."
 ```
@@ -393,12 +415,14 @@ delete documents as it sees fit. There is no predefined taxonomy; `memory/`,
 
   Provider        OpenAI Subscription
   Model           gpt-…
+  Context         12400 / 272000 tokens (5%, metadata)
+  Compaction      enabled · trigger 75% / target 30% · 0 compactions
   Credentials     Authenticated · access valid 41m
   WeChat          Connected
   Owner           Authorized
   Dreaming        Idle · Enabled
-  Last dream      2026-12-07T03:12:44Z
-  Next dream      2026-12-08T03:12:44Z
+  Last dream      2026-12-10T04:01:12Z
+  Next rotation   2026-12-11 04:00 (local)
 
   Workspace       Ready
   Config          /home/you/.config/nico-agents/config.toml
@@ -533,7 +557,7 @@ startup rather than silently enabling `bash`, requiring explicit confirmation
 If GitHub downloads time out (for example on a mainland China VPS), use a proxy
 that you trust. `ghfast.top` is an example, not a built-in default. The commands
 below also migrate v0.4.1/v0.4.2: their updater cannot reliably use a download
-mirror, so rerun the **v0.5.0 installer** once as the original deployment user
+mirror, so rerun the **v0.6.0 installer** once as the original deployment user
 (root for a root system service). Existing installations are upgraded in place
 using their normal `HOME`/XDG/`NICO_CONFIG`; omit `--no-setup` for guided setup on
 a new machine, or run `nico setup` later. If the proxy cannot serve the installer
@@ -546,9 +570,9 @@ script, transfer `install.sh` from a trusted connection and use the same flags.
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.5.0/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.0/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.5.0 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.0 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -599,7 +623,7 @@ source. Release signatures are not part of this version.
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.5.0`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.6.0`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes

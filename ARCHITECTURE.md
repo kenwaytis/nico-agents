@@ -49,13 +49,18 @@ Modules:
 | `src/state.rs` | The runtime status document written by `serve` |
 | `src/paths.rs` | XDG paths, `~` expansion, atomic file replacement, removal boundaries |
 | `src/config.rs` | Configuration file plus environment overrides, validated ranges |
-| `src/agent.rs` | One agent loop for both modes: context, model call, tool batch, budgets, cancellation |
+| `src/agent.rs` | Continuous agent loop for both modes: incremental persistence, in-loop compaction, overflow recovery, stuck-loop guard, cancellation, crash resume |
+| `src/context.rs` | Model capability & context window registry, provider usage parsing, calibrated token estimation, threshold calculation, overflow detection |
+| `src/compaction.rs` | Unified Context Compaction engine shared by Awake & Dreaming: atomic tool-pair splitting, tool-free summarization, chunked fallback, manual compaction |
+| `src/task.rs` | Incremental per-session task state (`<state>/tasks/<session>.json`), side-effect-aware crash recovery, file-based cross-process cancellation |
+| `src/lifecycle.rs` | Calendar-driven Daily Session Rotation state machine (`<state>/daily-state.json`), active session resolution, archiving, missed-day catch-up |
+| `src/tz.rs` | Zero-dependency pure-Rust TZif v1/v2/v3, `/etc/localtime`, POSIX TZ, fixed-offset calendar & DST engine with injectable `Clock` |
 | `src/workspace.rs` | Workspace initialization, default documents, layered context assembly |
 | `src/skills.rs` | Standard Agent Skills: safe YAML parsing, validation, multi-source discovery, conflicts, persistent state, install, legacy migration, `/skill` |
-| `src/tools/` | Four general-purpose tools, truncation, image processing, env auditing, process-group cleanup |
-| `src/tools/web.rs` | Optional Awake-only standalone DeepSeek Search and Fetch; URL validation, bounded async HTTP, retry and output formatting |
-| `src/session.rs` | Append-only JSONL conversation store, incremental reads, transcript view |
-| `src/dream.rs` | Dreaming checkpoint, experience selection, run lifecycle, scheduler, run lock |
+| `src/tools/` | Four general-purpose tools, single-op truncation + private temp-file spill, image processing, env auditing, process-group cleanup |
+| `src/tools/web.rs` | Optional Awake-only standalone DeepSeek Search and Fetch; URL validation, bounded async HTTP, retry, temp-file spill on truncation |
+| `src/session.rs` | Append-only JSONL store with structured message & Compaction Records, disposable rebuildable `<session>.index.json`, archive listing, `.tools.jsonl` lookup |
+| `src/dream.rs` | Continuous multi-page Dreaming consolidation, per-page checkpoint commits, daily lifecycle scheduler, run lock |
 | `src/runtime.rs` | Activity/cancellation signal, workspace write lock, time helpers |
 | `src/model.rs`, `src/openai.rs` | DeepSeek OpenAI-compatible streaming; OpenAI Codex streaming and token refresh |
 | `src/ilink.rs` | WeChat iLink receiver, message phases, quarantine, progress observer |
@@ -135,77 +140,76 @@ idle grace window or timeout; background processes intentionally spawned with
 `setsid()`/`setpgid()`, are not forcefully killed by Nico (under systemd,
 stopping the service unit cleans up the cgroup).
 
-### D4 — Context: core documents in, everything else on demand
+### D4 — Context: core documents in, model-aware window & automatic Compaction (revised in v0.6.0)
 
 **Requirement:** the agent must feel continuous on the first token of every run,
-without a context that grows with the workspace.
+must never be artificially cut off by fixed turn or call caps, and must keep
+every provider request safely inside the active model's real context window.
 
-**Decision:** four documents (five when dreaming) are injected with source markers
-and a fixed order. Each gets a guaranteed share of `core_token_budget`; leftover
-budget flows to the earlier documents because `AGENTS.md` carries behavior rules.
-Truncation is stated in the prompt with byte counts and the `read` call that
-continues it, and on stderr for the operator. Skills contribute a one-line index.
-History is available as a read-only `sessions/` transcript view.
+**Decision:** four documents (five when dreaming) are injected fresh on every
+request with source markers and a fixed order, sharing `core_token_budget`.
+Skills contribute a budgeted one-line index. History is loaded from the latest
+valid Compaction Record via a disposable rebuildable `<session>.index.json`
+sidecar (never scanning older compacted lines or imposing fixed 20-turn / 1 MiB
+truncation).
 
-The message side has hard bounds so that no request can exceed a provider context
-window, however long the session or however large a document:
+There are **no** cumulative per-turn or per-Dreaming limits on model calls, tool
+calls, tool output bytes, tool argument bytes, image count, or wall-clock time.
+Instead, **single-operation resource guards** remain alongside **automatic Context
+Compaction**:
 
-| Bound | Value | Why |
+| Guard | Value | Why |
 | --- | --- | --- |
-| earlier messages per request | ~12k tokens, whole turns dropped | long sessions stay usable |
-| current turn per request | ~36k tokens (Awake), ~44k (Dreaming), else the turn fails before the next call | tool calls and results must stay paired, so this one cannot be trimmed |
-| one `read` / `bash` / Web result | 2000 lines or 32 KiB | a single file or command cannot flood a request; `read` streams fixed-size chunks with bounded scan/memory; `bash` spills full output to a private `0600` temp file (10 MiB cap, bounded ring + stale cleanup) |
+| active request context | model-aware (`context.window_tokens = "auto"` or override), proactive compaction at `threshold` (default `0.75`) toward `target_ratio` (default `0.30`), reserving output & protocol headroom | keeps active context renewable inside any model's window without terminating long tasks |
+| one `read` / `bash` / `web_fetch` result | 2000 lines or 32 KiB inline | a single file, command, or webpage cannot flood one step; `read` streams fixed chunks; `bash` and `web_fetch` spill full output to private `0600` temp files so nothing is lost |
 | image decoding in `read` | 20 MiB raw, 16384 px edge, 32 MP, 128 MiB decode alloc; resized to ≤2000×2000 / 2 MiB base64 | prevents decompression bombs from OOM-killing a small VPS |
-| tool output per turn | 48 KiB text; at most 4 images / 8 MiB base64 | a sequence of calls or images cannot exhaust context or VPS RAM |
 | persisted image history | base64 stripped before writing `<session>.jsonl` | keeps session logs compact; models can re-`read` an image if needed later |
-| tool-call arguments | 48 KiB per call, 64 KiB per turn | model-emitted bodies enter the *next* request, so they are bounded too |
+| single tool-call arguments | 48 KiB per individual call; up to 64 parallel calls per response | prevents one malformed call from bloating a request; no cumulative per-turn cap |
 
-The Dreaming ceiling is higher because its user message is the runtime-composed
-experience digest; `experience_bytes` is capped at 64 KiB so that digest plus tool
-output and the system prompt stay inside the same request envelope.
+The raw session record is strictly append-only and never rewritten or trimmed by
+Compaction. Compaction appends a `CompactionRecord` to `<session>.jsonl`,
+preserving full traceability and allowing the agent to re-read older history with
+`read` or `bash` whenever needed.
 
-The session record itself is never trimmed, so these bounds cost nothing in
-traceability. A turn that hits its ceiling is abandoned before a model call and
-reported as an error; nothing is recorded, so the next message starts from a clean
-request. An oversized tool call is refused before execution and replayed with a
-small marker, so the failure is recoverable inside the same turn.
+**Rejected:** injecting the whole workspace; loading all skills; fixed 12k/36k/44k
+hard context ceilings; artificial model/tool call budgets; per-provider prompt
+templates.
 
-**Rejected:** injecting the whole workspace; loading all skills; per-provider
-prompt templates (the system prompt is now a parameter, so the two providers share
-it).
+### D5 — Dreaming is a continuous mode of the agent loop, distinct from Compaction (revised in v0.6.0)
 
-### D5 — Dreaming is a mode of the agent loop, not a pipeline
+**Requirement:** consolidation should reuse the agent loop, tools, providers,
+and Compaction infrastructure while staying clearly separate from short-term
+Context Compaction.
 
-**Requirement:** consolidation should reuse the loop, tools and providers, and its
-strategy should be expressed in a document the user can edit.
+**Decision:** `Mode::Dreaming` runs the same continuous `run_prompt` with
+`DREAM.md` loaded and drains **all** unprocessed experience across active and
+archived sessions page by page (`dream.experience_page_bytes` is a pagination
+chunk size, not a total run cap). There are no Dreaming model-call, tool-call,
+total-experience, or wall-clock ceilings. When a long Dreaming pass builds up
+context pressure, it invokes the exact same shared Compaction engine as Awake,
+without advancing `dream-state.json` until a page actually completes.
 
-**Decision:** `Mode::Dreaming` runs the same `run_prompt` with `DREAM.md` loaded, a
-budget instead of a conversation, and the newly selected experience as the user
-message. The runtime only does what must be deterministic: checkpoint, selection,
-lifecycle, budgets, locking, cancellation.
+**Rejected:** a separate memory-extraction pipeline, an ETL job, simplifying
+Dreaming into one Compaction call, or reusing Dreaming for short-term Compaction.
 
-**Rejected:** a separate memory-extraction pipeline, an ETL job, a summary service.
+### D6 — Per-page byte-offset checkpoint across active and archived sessions (revised in v0.6.0)
 
-### D6 — Checkpoint by byte offset per conversation record
+**Requirement:** process all unprocessed experience across days and session
+archives without losing, skipping, or duplicating work on failure, interruption,
+or rotation.
 
-**Requirement:** process only new experience; survive failure and restart without
-losing or duplicating work.
+**Decision:** `<state>/dream-state.json` stores, per session key (both active
+`<session>.jsonl` and archived `archive/<day>/<session>.jsonl`), the byte offset
+and turn count consumed, plus last attempt/success/status. Selection reads
+complete records forward in pages of `experience_page_bytes`. Each page commits
+its checkpoint only after that page's Dreaming turn succeeds (never during
+Compaction or on cancellation/error). When Daily Session Rotation moves a session
+to `sessions/archive/<day>/`, its checkpoint key is remapped atomically so
+already-consolidated history is never re-processed. A malformed or truncated
+record stops consumption at that offset and is reported, never skipped silently.
 
-**Decision:** `<state>/dream-state.json` stores, per session file, the byte offset
-and turn count consumed, plus last attempt/success/status. Selection is a forward
-read of complete records from that offset, bounded by `experience_bytes`; a
-partially read file leaves a backlog for the next run. The checkpoint advances only
-after a fully completed run. A malformed or truncated record stops consumption at
-that offset and is reported, never skipped silently. The attempt is persisted as
-`running` before the workspace is touched, so a crash is distinguishable from a
-clean failure and the retry prompt says the previous attempt did not finish.
-
-**Rejected:** timestamps (records had none; time is now recorded per message with
-`_at`, but byte offsets are exact and cheap), "last N turns" windows (would
-re-process), a cursor stored in the workspace (it is runtime state, not knowledge).
-
-**Trade-off:** the checkpoint is derived state outside the workspace. Losing it
-means re-reading history from the start, which is safe but redundant.
+**Rejected:** timestamps, "last N turns" windows, single-run total byte caps, or
+cursors stored in the workspace.
 
 ### D6b — Forgetting is model behaviour, not a runtime guarantee
 
@@ -455,12 +459,27 @@ Runtime state, outside the workspace:
 <state>/
 ├── dreams/<run-id>.jsonl      # Dreaming transcripts
 ├── dreams/<run-id>.json       # Dreaming run metadata
-├── dream-state.json           # checkpoint: positions, last attempt/success/status
+├── tasks/<session>.json       # incremental task execution & recovery state (0600)
+├── tasks/<session>.cancel     # transient cross-process cancel flag (0600)
+├── daily-state.json           # calendar daily rotation phase, active sessions, archive handoff
+├── dream-state.json           # checkpoint: per-session byte offsets (active & archive), status
 ├── skills-state.json          # persistent enable/disable state per source and skill name (0600)
 ├── skills.lock                # cross-process lock for skill state, install and migration
 ├── runtime.json               # what the receiver is doing (status reads this)
-├── dream.lock                 # single Dreaming run
+├── dream.lock                 # single Dreaming / rotation run
 └── workspace.lock             # workspace write serialization
+```
+
+Inside `<workspace>/sessions/`, each session remains plain append-only JSONL with
+a disposable derived index and daily archives:
+
+```text
+<workspace>/sessions/
+├── <session>.jsonl            # append-only messages + Compaction Records (legacy array lines supported)
+├── <session>.index.json       # disposable, rebuildable sidecar for O(active_window) loads
+├── <session>.tools.jsonl      # append-only tool start/finish events for crash replay
+├── <session>.lock             # single-writer flock
+└── archive/<YYYY-MM-DD>/      # completed daily sessions moved atomically at rotation
 ```
 
 ## Testing strategy
@@ -630,3 +649,70 @@ rename; multi-file installation and legacy migration use hidden staging
 directories validated before rename (and backups on migration) so incomplete
 skills are never exposed to discovery, while acknowledging POSIX filesystems do
 not provide multi-file cross-directory transactions.
+
+### D21 — Continuous Agent Runtime, Shared Compaction, Incremental Recovery & Daily Session Rotation (v0.6.0)
+
+**Requirement:** let Nico work continuously across long tasks (minutes, hours, or
+days) without artificial model-call, tool-call, or fixed context ceilings, while
+remaining lightweight on a 2 vCPU / 4 GB VPS with zero databases and minimal
+dependencies.
+
+**Decision:** follow two core principles — *Bound the context, not the agent* and
+*Continuous Agent, Ephemeral Context* — built from five cohesive modules:
+
+1. **Model context window awareness (`src/context.rs`)**: maintain known model
+   metadata for DeepSeek and OpenAI models, honor explicit
+   `context.window_tokens` overrides (`"auto"` by default), fall back explicitly
+   to a conservative 32,768-token window with diagnostics for unknown models
+   (never pretending to know an unknown model's capacity), parse real provider
+   `usage` tokens from SSE responses, calibrate lightweight local estimates
+   against actual provider usage without adding a heavy tokenizer crate, and
+   detect provider `ContextOverflowError` across HTTP 400/413/422 and SSE error
+   events.
+2. **Unified Context Compaction (`src/compaction.rs`)**: shared identically by
+   Awake and Dreaming. Triggers proactively before model calls when active
+   context reaches `threshold` (default `0.75`) of the usable window (explicitly
+   reserving output token and protocol headroom), after bulky tool results, on
+   new user messages, on provider overflow errors, or manually via `nico compact`
+   / `/compact`. Runs inside an active Agent Loop without terminating the task,
+   partitions history into atomic `assistant(tool_calls) + tool` units so
+   provider tool-call pairing is never violated, invokes a dedicated tool-free
+   model call (defaulting to the active model, with optional independent
+   `context.compaction.{provider,model,reasoning_effort}` override), supports
+   chunked splitting on oversized inputs, preserves previously activated skill
+   references across compactions, and appends a `CompactionRecord` to
+   `<session>.jsonl` only after summarization succeeds (never modifying or
+   deleting raw history).
+3. **Append-only Session & disposable index (`src/session.rs`)**: supports both
+   legacy v0.5 JSON-array lines and v0.6 structured per-message / compaction
+   JSONL records, paired with a rebuildable `<session>.index.json` sidecar so
+   `load_active_context()` seeks directly to the latest valid compaction
+   boundary in O(active_window) time and memory.
+4. **Incremental task persistence & side-effect-aware recovery (`src/task.rs`)**:
+   persists every user prompt, assistant response, tool start/finish, and phase
+   transition incrementally into `<session>.jsonl`, `<session>.tools.jsonl`, and
+   `<state>/tasks/<session>.json`. On crash recovery, `inspect_recovery`
+   replays finished tool results from `.tools.jsonl` without re-executing them,
+   runs unstarted or pure `read` calls, and marks any in-flight side-effectful
+   tool (`bash`, `write`, `edit`, `web_*`) with unknown outcome as
+   `BlockedNeedsConfirmation` rather than blindly re-executing it. File-based
+   `<state>/tasks/<session>.cancel` enables zero-IPC cross-process cancellation
+   (`nico task cancel`). A non-budget `StuckLoopGuard` detects repeated
+   identical failing tool calls (never counting healthy progress), guiding
+   reflection and backoff before blocking genuinely stuck loops.
+5. **Calendar-driven Daily Session Rotation (`src/lifecycle.rs`, `src/tz.rs`)**:
+   replaces fixed-interval Dreaming with a zero-dependency pure-Rust TZif /
+   `/etc/localtime` / POSIX TZ / DST calendar scheduler defaulting to `04:00`
+   `local` (supporting IANA zones like `Asia/Shanghai` or `America/New_York`).
+   At rotation time, running foreground tasks are never interrupted (rotation is
+   marked `pending` until a safe idle boundary); incoming user messages during
+   Dreaming immediately preempt Dreaming while preserving committed pages and
+   keeping rotation pending; missed multi-day outages consolidate all backlog
+   in one merged pass; backward clock jumps and restarts are idempotent; and
+   when `dream.enabled = false`, daily Session Rotation still archives the
+   previous day's session without advancing `dream-state.json` checkpoints.
+
+**Rejected:** raising legacy numeric caps instead of removing them, adding a
+tokenizer or timezone crate dependency, introducing SQLite/vector DBs for
+session indexing, reusing the full Dreaming agent loop for short-term Compaction,
+or introducing a workflow engine / IPC daemon for task recovery and cancellation.

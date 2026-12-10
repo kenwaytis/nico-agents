@@ -6,23 +6,58 @@ pub const DEFAULT_DEEPSEEK_BASE: &str = "https://api.deepseek.com";
 pub const DEFAULT_OPENAI_BASE: &str = "https://chatgpt.com/backend-api";
 pub const DEFAULT_OPENAI_AUTH_BASE: &str = "https://auth.openai.com";
 
-/// Limits applied to the documents that are loaded into every model call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Automatic context compaction settings, shared by Awake and Dreaming.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactionConfig {
+    pub enabled: bool,
+    /// Trigger compaction when context reaches this fraction of the model window (default 0.75).
+    pub threshold: f64,
+    /// Target fraction of the model window to retain after compaction (default 0.30).
+    pub target_ratio: f64,
+    /// Optional independent model provider for compaction; unset inherits the active mode.
+    pub provider: Option<String>,
+    /// Optional independent model name for compaction; unset inherits the active mode.
+    pub model: Option<String>,
+    /// Optional independent reasoning effort for compaction; unset inherits the active mode.
+    pub effort: Option<String>,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold: 0.75,
+            target_ratio: 0.30,
+            provider: None,
+            model: None,
+            effort: None,
+        }
+    }
+}
+
+/// Limits applied to core documents and context window / compaction policy.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContextConfig {
+    /// Explicit model context window override (`None` = `"auto"` from provider metadata/fallback).
+    pub window_tokens: Option<usize>,
     /// Budget for core documents, in estimated tokens.
     pub core_token_budget: usize,
     /// Maximum bytes loaded from a single core document.
     pub document_bytes: usize,
     /// Maximum bytes used by the skills index (0 disables it).
     pub skills_index_bytes: usize,
+    /// Automatic context compaction configuration.
+    pub compaction: CompactionConfig,
 }
 
 impl Default for ContextConfig {
     fn default() -> Self {
         Self {
+            window_tokens: None,
             core_token_budget: 6000,
             document_bytes: 12288,
             skills_index_bytes: 4000,
+            compaction: CompactionConfig::default(),
         }
     }
 }
@@ -34,36 +69,50 @@ pub struct SkillsConfig {
     pub extra_dirs: Vec<PathBuf>,
 }
 
-/// Configuration of the Dreaming mode.
+/// Configuration of daily Session Rotation and Dreaming.
+///
+/// Artificial execution budgets (`max_model_calls`, `max_tool_calls`,
+/// `timeout_secs`, `interval_secs`) were removed in v0.6.0. Legacy values in
+/// older `config.toml` files are ignored cleanly without failing startup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DreamConfig {
     pub enabled: bool,
-    pub interval_secs: u64,
+    /// Daily local wall-clock rotation/Dreaming time (`HH:MM`, default `"04:00"`).
+    pub schedule: String,
+    /// `"local"` or an explicit IANA timezone (e.g. `"Asia/Shanghai"`, `"UTC"`).
+    pub timezone: String,
+    /// Quiet seconds required before starting scheduled rotation/Dreaming.
     pub idle_secs: u64,
+    /// Page size for streaming unprocessed experience into Dreaming (not a total cap).
+    pub experience_page_bytes: usize,
     /// Optional model override; unset fields inherit the Awake configuration.
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub max_model_calls: u32,
-    pub max_tool_calls: u32,
-    pub run_timeout_secs: u64,
-    pub experience_bytes: usize,
 }
 
 impl Default for DreamConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            interval_secs: 86_400,
+            schedule: "04:00".to_owned(),
+            timezone: "local".to_owned(),
             idle_secs: 300,
+            experience_page_bytes: 32_768,
             provider: None,
             model: None,
             effort: None,
-            max_model_calls: 16,
-            max_tool_calls: 80,
-            run_timeout_secs: 300,
-            experience_bytes: 65_536,
         }
+    }
+}
+
+impl DreamConfig {
+    pub fn parsed_schedule(&self) -> Result<crate::tz::DailyTime> {
+        crate::tz::DailyTime::parse(&self.schedule)
+    }
+
+    pub fn resolved_timezone(&self) -> Result<crate::tz::TimeZone> {
+        crate::tz::TimeZone::resolve(&self.timezone)
     }
 }
 
@@ -79,7 +128,7 @@ pub struct Config {
     pub timeout: u64,
     /// The file this configuration was read from (it may not exist).
     pub path: PathBuf,
-    /// Runtime state: session store, locks, Dreaming bookkeeping.
+    /// Runtime state: locks, Dreaming/daily bookkeeping, task recovery state.
     pub home: PathBuf,
     /// The workspace: persistent documents, identity, memory and skills.
     pub workspace: PathBuf,
@@ -93,6 +142,9 @@ pub struct Config {
     pub dream: DreamConfig,
     pub skills: SkillsConfig,
     pub web_enabled: bool,
+    /// Legacy v0.2–v0.5 execution-budget keys still present in `config.toml`
+    /// that are safely ignored (or migrated) in v0.6.0.
+    pub deprecated_keys: Vec<String>,
 }
 
 pub fn endpoint(value: Option<String>, default: &str) -> Result<String> {
@@ -138,6 +190,24 @@ impl<'a> Reader<'a> {
                 .with_context(|| tr("config.err.field_int", &[("field", &field)])),
         }
     }
+    fn float(&self, env_name: &str, field: &str) -> Result<Option<f64>> {
+        if let Ok(value) = env::var(env_name) {
+            let parsed: f64 = value
+                .trim()
+                .parse()
+                .with_context(|| tr("config.err.env_float", &[("name", &env_name)]))?;
+            if !parsed.is_finite() {
+                bail!("{}", tr("config.err.env_float", &[("name", &env_name)]));
+            }
+            return Ok(Some(parsed));
+        }
+        match self.table.and_then(|t| t.get(field)) {
+            None => Ok(None),
+            Some(toml::Value::Float(f)) if f.is_finite() => Ok(Some(*f)),
+            Some(toml::Value::Integer(n)) => Ok(Some(*n as f64)),
+            Some(_) => bail!("{}", tr("config.err.field_float", &[("field", &field)])),
+        }
+    }
     fn boolean(&self, env_name: &str, field: &str) -> Result<Option<bool>> {
         if let Ok(value) = env::var(env_name) {
             return match value.trim() {
@@ -159,6 +229,9 @@ impl<'a> Reader<'a> {
                 .map(Some)
                 .with_context(|| tr("config.err.field_bool", &[("field", &field)])),
         }
+    }
+    fn has_field(&self, field: &str) -> bool {
+        self.table.and_then(|t| t.get(field)).is_some()
     }
 }
 
@@ -196,6 +269,64 @@ fn bounded_usize(name: &str, value: usize, min: usize, max: usize) -> Result<usi
         );
     }
     Ok(value)
+}
+
+fn bounded_f64(name: &str, value: f64, min: f64, max: f64) -> Result<f64> {
+    if !value.is_finite() || value < min || value > max {
+        bail!(
+            "{}",
+            tr(
+                "config.err.range",
+                &[
+                    ("name", &name),
+                    ("min", &min),
+                    ("max", &max),
+                    ("value", &value)
+                ]
+            )
+        );
+    }
+    Ok(value)
+}
+
+fn parse_window_tokens(context: &Reader<'_>) -> Result<Option<usize>> {
+    if let Ok(raw) = env::var("NICO_CONTEXT_WINDOW_TOKENS") {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+            return Ok(None);
+        }
+        let n: usize = trimmed.parse().with_context(|| {
+            tr(
+                "config.err.env_int",
+                &[("name", &"NICO_CONTEXT_WINDOW_TOKENS")],
+            )
+        })?;
+        return Ok(Some(bounded_usize(
+            "context.window_tokens",
+            n,
+            4_096,
+            2_000_000,
+        )?));
+    }
+    match context.table.and_then(|t| t.get("window_tokens")) {
+        None => Ok(None),
+        Some(toml::Value::String(s)) if s.trim().eq_ignore_ascii_case("auto") => Ok(None),
+        Some(toml::Value::Integer(n)) => {
+            let n = usize::try_from(*n).with_context(|| {
+                tr(
+                    "config.err.field_int",
+                    &[("field", &"context.window_tokens")],
+                )
+            })?;
+            Ok(Some(bounded_usize(
+                "context.window_tokens",
+                n,
+                4_096,
+                2_000_000,
+            )?))
+        }
+        Some(_) => bail!("{}", t("config.err.window_tokens")),
+    }
 }
 
 pub(crate) fn read_text(path: &std::path::Path) -> Result<String> {
@@ -240,6 +371,7 @@ impl Config {
     pub(crate) fn from_document(path: &std::path::Path, data: &toml::Value) -> Result<Self> {
         let path = path.to_path_buf();
         let top = Reader::new(Some(data));
+        let mut deprecated_keys = Vec::new();
         let language = match data.get("language") {
             None => crate::i18n::Lang::En,
             Some(value) => value
@@ -297,9 +429,42 @@ impl Config {
             .map(|value| crate::paths::expand_tilde(&value))
             .transpose()?
             .unwrap_or_else(|| workspace.join("sessions"));
-        let context = top.section("context");
+        let context_sec = top.section("context");
+        let comp_sec = context_sec.section("compaction");
+        let comp_provider = comp_sec.text("NICO_CONTEXT_COMPACTION_PROVIDER", "provider");
+        if let Some(value) = &comp_provider
+            && !matches!(value.as_str(), "deepseek" | "openai")
+        {
+            bail!("{}", t("config.err.compaction_provider"));
+        }
+        let threshold = match comp_sec.float("NICO_CONTEXT_COMPACTION_THRESHOLD", "threshold")? {
+            Some(value) => bounded_f64("context.compaction.threshold", value, 0.30, 0.95)?,
+            None => CompactionConfig::default().threshold,
+        };
+        let target_ratio =
+            match comp_sec.float("NICO_CONTEXT_COMPACTION_TARGET_RATIO", "target_ratio")? {
+                Some(value) => bounded_f64("context.compaction.target_ratio", value, 0.10, 0.70)?,
+                None => CompactionConfig::default().target_ratio,
+            };
+        if target_ratio >= threshold {
+            bail!("{}", t("config.err.compaction_ratios"));
+        }
+        let compaction = CompactionConfig {
+            enabled: comp_sec
+                .boolean("NICO_CONTEXT_COMPACTION_ENABLED", "enabled")?
+                .unwrap_or_else(|| CompactionConfig::default().enabled),
+            threshold,
+            target_ratio,
+            provider: comp_provider,
+            model: comp_sec.text("NICO_CONTEXT_COMPACTION_MODEL", "model"),
+            effort: comp_sec.text(
+                "NICO_CONTEXT_COMPACTION_REASONING_EFFORT",
+                "reasoning_effort",
+            ),
+        };
         let context = ContextConfig {
-            core_token_budget: match context
+            window_tokens: parse_window_tokens(&context_sec)?,
+            core_token_budget: match context_sec
                 .integer("NICO_CONTEXT_TOKEN_BUDGET", "core_token_budget")?
             {
                 Some(value) => bounded_usize(
@@ -310,7 +475,7 @@ impl Config {
                 )?,
                 None => ContextConfig::default().core_token_budget,
             },
-            document_bytes: match context
+            document_bytes: match context_sec
                 .integer("NICO_CONTEXT_DOCUMENT_BYTES", "document_bytes")?
             {
                 Some(value) => bounded_usize(
@@ -321,7 +486,7 @@ impl Config {
                 )?,
                 None => ContextConfig::default().document_bytes,
             },
-            skills_index_bytes: match context
+            skills_index_bytes: match context_sec
                 .integer("NICO_CONTEXT_SKILLS_BYTES", "skills_index_bytes")?
             {
                 Some(value) => bounded_usize(
@@ -332,6 +497,7 @@ impl Config {
                 )?,
                 None => ContextConfig::default().skills_index_bytes,
             },
+            compaction,
         };
         if let Some(web) = data.get("web") {
             let table = web.as_table().with_context(|| t("web.config_table"))?;
@@ -348,62 +514,72 @@ impl Config {
             .unwrap_or(true);
         let skills = parse_skills_config(data)?;
         let dream = top.section("dream");
+        // Detect removed v0.2–v0.5 execution-limit keys so existing configs
+        // migrate smoothly without failing startup, and those limits NEVER apply.
+        for legacy in [
+            "interval_secs",
+            "timeout_secs",
+            "max_model_calls",
+            "max_tool_calls",
+        ] {
+            if dream.has_field(legacy) {
+                deprecated_keys.push(format!("dream.{legacy}"));
+            }
+        }
         let provider_override = dream.text("NICO_DREAM_PROVIDER", "provider");
         if let Some(value) = &provider_override
             && !matches!(value.as_str(), "deepseek" | "openai")
         {
             bail!("{}", t("config.err.dream_provider"));
         }
+        let schedule = dream
+            .text("NICO_DREAM_SCHEDULE", "schedule")
+            .unwrap_or_else(|| DreamConfig::default().schedule);
+        crate::tz::DailyTime::parse(&schedule)
+            .with_context(|| tr("config.err.dream_schedule", &[("value", &schedule)]))?;
+        let timezone = dream
+            .text("NICO_DREAM_TIMEZONE", "timezone")
+            .unwrap_or_else(|| DreamConfig::default().timezone);
+        crate::tz::TimeZone::resolve(&timezone)
+            .with_context(|| tr("config.err.dream_timezone", &[("value", &timezone)]))?;
+
+        // `experience_page_bytes` controls page size (not a total Dreaming budget).
+        // Legacy `experience_bytes` is accepted as a seamless migration alias.
+        let experience_page_bytes =
+            match dream.integer("NICO_DREAM_EXPERIENCE_PAGE_BYTES", "experience_page_bytes")? {
+                Some(value) => bounded_usize(
+                    "dream.experience_page_bytes",
+                    usize::try_from(value)?,
+                    4_096,
+                    262_144,
+                )?,
+                None => match dream.integer("NICO_DREAM_EXPERIENCE_BYTES", "experience_bytes")? {
+                    Some(legacy) => {
+                        if dream.has_field("experience_bytes") {
+                            deprecated_keys.push("dream.experience_bytes".to_owned());
+                        }
+                        usize::try_from(legacy)
+                            .unwrap_or(DreamConfig::default().experience_page_bytes)
+                            .clamp(4_096, 262_144)
+                    }
+                    None => DreamConfig::default().experience_page_bytes,
+                },
+            };
+
         let dream = DreamConfig {
             enabled: dream
                 .boolean("NICO_DREAM_ENABLED", "enabled")?
                 .unwrap_or_else(|| DreamConfig::default().enabled),
-            interval_secs: match dream.integer("NICO_DREAM_INTERVAL_SECS", "interval_secs")? {
-                Some(value) => {
-                    bounded_u64("dream.interval_secs", u64::try_from(value)?, 60, 2_592_000)?
-                }
-                None => DreamConfig::default().interval_secs,
-            },
+            schedule,
+            timezone,
             idle_secs: match dream.integer("NICO_DREAM_IDLE_SECS", "idle_secs")? {
                 Some(value) => bounded_u64("dream.idle_secs", u64::try_from(value)?, 0, 86_400)?,
                 None => DreamConfig::default().idle_secs,
             },
+            experience_page_bytes,
             provider: provider_override,
             model: dream.text("NICO_DREAM_MODEL", "model"),
             effort: dream.text("NICO_DREAM_REASONING_EFFORT", "reasoning_effort"),
-            max_model_calls: match dream.integer("NICO_DREAM_MAX_MODEL_CALLS", "max_model_calls")? {
-                Some(value) => u32::try_from(bounded_u64(
-                    "dream.max_model_calls",
-                    u64::try_from(value)?,
-                    1,
-                    64,
-                )?)?,
-                None => DreamConfig::default().max_model_calls,
-            },
-            max_tool_calls: match dream.integer("NICO_DREAM_MAX_TOOL_CALLS", "max_tool_calls")? {
-                Some(value) => u32::try_from(bounded_u64(
-                    "dream.max_tool_calls",
-                    u64::try_from(value)?,
-                    1,
-                    512,
-                )?)?,
-                None => DreamConfig::default().max_tool_calls,
-            },
-            run_timeout_secs: match dream.integer("NICO_DREAM_TIMEOUT_SECS", "timeout_secs")? {
-                Some(value) => bounded_u64("dream.timeout_secs", u64::try_from(value)?, 10, 3600)?,
-                None => DreamConfig::default().run_timeout_secs,
-            },
-            experience_bytes: match dream
-                .integer("NICO_DREAM_EXPERIENCE_BYTES", "experience_bytes")?
-            {
-                Some(value) => bounded_usize(
-                    "dream.experience_bytes",
-                    usize::try_from(value)?,
-                    1024,
-                    65_536,
-                )?,
-                None => DreamConfig::default().experience_bytes,
-            },
         };
         Ok(Self {
             language,
@@ -427,7 +603,7 @@ impl Config {
                 top.text("NICO_OPENAI_AUTH_BASE", "openai_auth_base"),
                 DEFAULT_OPENAI_AUTH_BASE,
             )?,
-            // Writing is core functionality in v0.2.0; the policy layer decides what is writable.
+            // Writing is core functionality in v0.2.0+; the policy layer decides what is writable.
             allow_write: top
                 .boolean("NICO_ALLOW_WRITE", "allow_write")?
                 .unwrap_or(true),
@@ -435,6 +611,7 @@ impl Config {
             dream,
             skills,
             web_enabled,
+            deprecated_keys,
         })
     }
 }
@@ -514,21 +691,88 @@ mod tests {
 
     #[test]
     fn sections_and_defaults_are_partial() {
-        let data = parse("[dream]\nenabled = false\ninterval_secs = 7200\n");
+        let data = parse("[dream]\nenabled = false\nschedule = \"03:30\"\n");
         let dream = Reader::new(Some(&data)).section("dream");
         assert_eq!(
             dream.boolean("NICO_TEST_UNSET_A", "enabled").unwrap(),
             Some(false)
         );
         assert_eq!(
-            dream.integer("NICO_TEST_UNSET_B", "interval_secs").unwrap(),
-            Some(7200)
+            dream.text("NICO_TEST_UNSET_B", "schedule"),
+            Some("03:30".to_owned())
+        );
+    }
+
+    #[test]
+    fn legacy_execution_limits_load_cleanly_and_are_ignored() {
+        let cfg = Config::parse_text(
+            std::path::Path::new("config.toml"),
+            r#"
+provider = "deepseek"
+model = "deepseek-chat"
+
+[dream]
+enabled = true
+interval_secs = 86400
+idle_secs = 120
+timeout_secs = 300
+max_model_calls = 16
+max_tool_calls = 80
+experience_bytes = 65536
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.dream.schedule, "04:00");
+        assert_eq!(cfg.dream.timezone, "local");
+        assert_eq!(cfg.dream.idle_secs, 120);
+        assert_eq!(cfg.dream.experience_page_bytes, 65_536);
+        assert!(
+            cfg.deprecated_keys
+                .contains(&"dream.interval_secs".to_owned())
         );
         assert!(
-            dream
-                .integer("NICO_TEST_UNSET_C", "max_tool_calls")
-                .unwrap()
-                .is_none()
+            cfg.deprecated_keys
+                .contains(&"dream.max_model_calls".to_owned())
+        );
+        assert!(
+            cfg.deprecated_keys
+                .contains(&"dream.max_tool_calls".to_owned())
+        );
+        assert!(
+            cfg.deprecated_keys
+                .contains(&"dream.timeout_secs".to_owned())
+        );
+    }
+
+    #[test]
+    fn compaction_and_window_config_validate_properly() {
+        let cfg = Config::parse_text(
+            std::path::Path::new("config.toml"),
+            r#"
+[context]
+window_tokens = 128000
+
+[context.compaction]
+enabled = true
+threshold = 0.80
+target_ratio = 0.25
+provider = "deepseek"
+model = "deepseek-chat"
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.context.window_tokens, Some(128_000));
+        assert_eq!(cfg.context.compaction.threshold, 0.80);
+        assert_eq!(cfg.context.compaction.target_ratio, 0.25);
+        assert_eq!(cfg.context.compaction.provider.as_deref(), Some("deepseek"));
+
+        // target_ratio >= threshold must be rejected.
+        assert!(
+            Config::parse_text(
+                std::path::Path::new("config.toml"),
+                "[context.compaction]\nthreshold = 0.50\ntarget_ratio = 0.50\n"
+            )
+            .is_err()
         );
     }
 

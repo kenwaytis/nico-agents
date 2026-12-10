@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN --no-setup
 
 # 安装指定版本
-curl -fsSL .../install.sh | bash -s -- --version v0.5.0
+curl -fsSL .../install.sh | bash -s -- --version v0.6.0
 
 # 安装到自定义目录
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 受限网络下的安装与更新
 
-中国大陆 VPS 若下载 GitHub Release 超时，可使用你信任的代理。`ghfast.top` 仅为示例，绝非默认源。以下命令也适用于从 v0.4.1/v0.4.2 迁移：旧版更新器不能可靠使用下载镜像，请以原部署账号（root 系统服务用 root）运行一次 **v0.5.0 安装器**，沿用现有 HOME、XDG 或 `NICO_CONFIG`，原地升级。首次安装可去掉 `--no-setup` 启动向导，或稍后运行 `nico setup`。若代理无法提供脚本，先从可信网络传入 `install.sh`，再使用相同安装参数。
+中国大陆 VPS 若下载 GitHub Release 超时，可使用你信任的代理。`ghfast.top` 仅为示例，绝非默认源。以下命令也适用于从 v0.4.1/v0.4.2 迁移：旧版更新器不能可靠使用下载镜像，请以原部署账号（root 系统服务用 root）运行一次 **v0.6.0 安装器**，沿用现有 HOME、XDG 或 `NICO_CONFIG`，原地升级。首次安装可去掉 `--no-setup` 启动向导，或稍后运行 `nico setup`。若代理无法提供脚本，先从可信网络传入 `install.sh`，再使用相同安装参数。
 
 ```sh
 (
@@ -91,9 +91,9 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.5.0/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.0/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.5.0 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.0 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -177,18 +177,24 @@ workspace = "/home/you/.local/share/nico-agents/workspace"   # 工作区文档�
 # sessions = "<workspace>/sessions"                          # 默认位置
 
 [context]
+window_tokens = "auto"         # 自动识别模型窗口，或显式填写整数
 core_token_budget = 6000
 document_bytes = 12288
 skills_index_bytes = 4000
 
+[context.compaction]
+enabled = true
+threshold = 0.75               # 上下文接近可用窗口 75% 时自动压缩
+target_ratio = 0.30            # 压缩目标占用约 30%
+# provider = "deepseek"        # 可选：独立压缩模型
+# model = "deepseek-chat"
+
 [dream]
 enabled = true
-interval_secs = 86400
+schedule = "04:00"             # 每日日切与 Dreaming 本地时间（HH:MM）
+timezone = "local"             # "local"、IANA 时区（如 "Asia/Shanghai"）或 "+08:00"
 idle_secs = 300
-timeout_secs = 300
-max_model_calls = 16
-max_tool_calls = 80
-experience_bytes = 65536
+experience_page_bytes = 65536  # 分页读取大小（不再限制单次总量）
 ```
 
 通过 `nico config set <key> <value>` 修改时仅原地更新对应键值，保留文件中已有注释与未知字段。
@@ -204,6 +210,7 @@ experience_bytes = 65536
 
 ## 核心特性与安全模型
 
+- **持续运行架构与自动上下文压缩（v0.6.0）**：遵循 **Bound the context, not the agent**，彻底移除模型/工具调用次数与固定上下文截断上限；Awake 与 Dreaming 共用模型窗口感知的自动 Context Compaction（追加写 Compaction Record、保留完整原始历史、支持独立压缩模型与 `nico compact` / `/compact`）、增量崩溃恢复（对外部副作用操作拒绝盲目重放）、跨进程取消（`nico task cancel`）以及基于本地日历时间的每日 Session Rotation（默认每日 `04:00`）。
 - **Everything is Doc（万物皆文档）**：所有长期状态与对话记录均以开放的 Markdown 与 JSONL 文件存放，无需 Nico 运行即可直接阅读与编辑。
 - **标准 Agent Skills 与程序性学习（v0.5.0）**：`skills/` 是 Nico 遵循开放 [Agent Skills 标准](https://agentskills.io/specification) 的程序性记忆，支持三层渐进式披露、`/skill <名称>` 显式激活、只读外部技能（`imported-skills/` 与 `[skills].extra_dirs`），并与 Dreaming 深度整合实现持续习得、精进、整合、分化与可恢复归档（`skills/.archived/`）。详见 [SKILLS.md](SKILLS.md)。
 - **四个通用工具（v0.4.0）**：`bash`、`read`（支持文本分页与图片多模态输入）、`write`（原子排他新建，不覆盖已有文件）与 `edit`（多区域精确替换并保留换行符、BOM 与权限）。

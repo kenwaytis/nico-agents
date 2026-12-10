@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang ja --no-setup
 
 # バージョンを指定してインストール
-curl -fsSL .../install.sh | bash -s -- --version v0.5.0
+curl -fsSL .../install.sh | bash -s -- --version v0.6.0
 
 # 指定ディレクトリへインストール
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 接続が制限されたネットワークでのインストールと更新
 
-GitHub Release のダウンロードがタイムアウトする場合は、信頼できるプロキシを使用してください。`ghfast.top` は例で、既定値ではありません。v0.4.1/v0.4.2 からの移行にも使えます。旧アップデーターは配信ミラーを正しく使えないため、元の配備ユーザー（root のシステムサービスなら root）で **v0.5.0 のインストーラー**を一度実行し、現在の HOME、XDG、`NICO_CONFIG` を引き継ぎます。新規インストールでは `--no-setup` を外すか、後で `nico setup` を実行します。プロキシからスクリプトを取得できない場合は、信頼できる経路で `install.sh` を転送し、同じ引数で実行してください。
+GitHub Release のダウンロードがタイムアウトする場合は、信頼できるプロキシを使用してください。`ghfast.top` は例で、既定値ではありません。v0.4.1/v0.4.2 からの移行にも使えます。旧アップデーターは配信ミラーを正しく使えないため、元の配備ユーザー（root のシステムサービスなら root）で **v0.6.0 のインストーラー**を一度実行し、現在の HOME、XDG、`NICO_CONFIG` を引き継ぎます。新規インストールでは `--no-setup` を外すか、後で `nico setup` を実行します。プロキシからスクリプトを取得できない場合は、信頼できる経路で `install.sh` を転送し、同じ引数で実行してください。
 
 ```sh
 (
@@ -91,9 +91,9 @@ GitHub Release のダウンロードがタイムアウトする場合は、信�
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.5.0/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.0/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.5.0 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.0 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -177,18 +177,24 @@ workspace = "/home/you/.local/share/nico-agents/workspace"   # ドキュメン�
 # sessions = "<workspace>/sessions"                          # デフォルト
 
 [context]
+window_tokens = "auto"         # モデルのコンテキスト長を自動判定、または整数で明示指定
 core_token_budget = 6000
 document_bytes = 12288
 skills_index_bytes = 4000
 
+[context.compaction]
+enabled = true
+threshold = 0.75               # 利用可能ウィンドウの 75% 付近で自動圧縮
+target_ratio = 0.30            # 圧縮後の目標占有率 30%
+# provider = "deepseek"        # 任意：圧縮専用プロバイダー／モデル
+# model = "deepseek-chat"
+
 [dream]
 enabled = true
-interval_secs = 86400
+schedule = "04:00"             # 毎日の日次ローテーション＆Dreaming 時刻（HH:MM）
+timezone = "local"             # "local"、IANA タイムゾーン（例 "Asia/Tokyo"）、または "+09:00"
 idle_secs = 300
-timeout_secs = 300
-max_model_calls = 16
-max_tool_calls = 80
-experience_bytes = 65536
+experience_page_bytes = 65536  # ページ単位の読み込みサイズ（総量上限ではありません）
 ```
 
 `nico config set <key> <value>` は該当行のみを更新し、ファイル内のコメントや未知のキーをそのまま保持します。
@@ -204,6 +210,7 @@ experience_bytes = 65536
 
 ## 主な特徴とセキュリティ
 
+- **継続実行ランタイムと自動 Context Compaction（v0.6.0）**：**Bound the context, not the agent** の原則に基づき、モデル／ツール呼び出し回数や固定コンテキスト上限を撤廃。Awake と Dreaming が共通の自動コンテキスト圧縮（追記型 Compaction Record で生履歴を完全保持、独立圧縮モデル・`nico compact`・`/compact` 対応）、副作用を保護する増分クラッシュ回復、クロスプロセスキャンセル（`nico task cancel`）、および現地時刻ベースの日次 Session Rotation（既定 `04:00`）を備えます。
 - **Everything is Doc**：すべての記憶・設定・履歴をオープンな Markdown と JSONL で管理し、Nico を停止した状態でも直接閲覧・編集・バックアップできます。
 - **標準 Agent Skills と手続き学習（v0.5.0）**：`skills/` はオープンな [Agent Skills 仕様](https://agentskills.io/specification) に準拠した Nico の手続き記憶です。3 段階の段階的開示、`/skill <名前>` による明示的起動、読み取り専用の外部スキル（`imported-skills/` と `[skills].extra_dirs`）に加え、Dreaming と連携して実経験から継続的に習得・改善・統合・分化・復元可能アーカイブ（`skills/.archived/`）を行います。詳細は [SKILLS.md](SKILLS.md) を参照してください。
 - **4 つの汎用ツール（v0.4.0）**：`bash`、`read`（テキストページングおよび画像入力）、`write`（既存ファイルを上書きしない原子的作成）、`edit`（複数箇所の厳密置換、改行コード・BOM・権限を保持）。

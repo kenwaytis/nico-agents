@@ -116,7 +116,9 @@ fn prune_stale_temp_files(dir: &Path) {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if !(name_str.starts_with("nico-bash-") && name_str.ends_with(".log")) {
+        if !((name_str.starts_with("nico-bash-") && name_str.ends_with(".log"))
+            || (name_str.starts_with("nico-web-") && name_str.ends_with(".md")))
+        {
             continue;
         }
         let path = entry.path();
@@ -137,6 +139,35 @@ fn prune_stale_temp_files(dir: &Path) {
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+/// Spills a large single-operation tool output to a private (`0o600`) temporary
+/// file tracked by the process ring so the agent can inspect it via `read`.
+pub(crate) fn spill_text_file(prefix: &str, ext: &str, content: &[u8]) -> Option<PathBuf> {
+    let dir = env::temp_dir();
+    prune_stale_temp_files(&dir);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(
+        "{prefix}-{}-{}-{seq}.{ext}",
+        std::process::id(),
+        now_ms()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).ok()?;
+    let capped = &content[..content.len().min(MAX_TEMP_OUTPUT_BYTES)];
+    if file.write_all(capped).is_err() {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    drop(file);
+    track_temp_file(path.clone());
+    Some(path)
 }
 
 /// Removes all spilled bash temp files created by this process. Called during

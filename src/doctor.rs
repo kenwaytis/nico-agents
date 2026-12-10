@@ -276,6 +276,43 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                     )
                     .advice_loc(t_both("doctor.advice.allow_write_false"));
             }
+            let caps = crate::context::resolve_capabilities(
+                &config.provider,
+                &config.model,
+                config.context.window_tokens,
+            );
+            let win_detail = format!(
+                "{} tokens ({})",
+                caps.context_window_tokens,
+                caps.window_source.as_str()
+            );
+            let win_level = if caps.window_source
+                == crate::context::ContextWindowSource::FallbackConservative
+            {
+                Level::Warn
+            } else {
+                Level::Ok
+            };
+            let check = report.push_loc(
+                "config",
+                key("doctor.check.context_window"),
+                win_level,
+                (win_detail.clone(), win_detail),
+            );
+            if caps.window_source == crate::context::ContextWindowSource::FallbackConservative {
+                check.advice_loc(t_both("doctor.advice.context_window_fallback"));
+            }
+            if !config.deprecated_keys.is_empty() {
+                let joined = config.deprecated_keys.join(", ");
+                report
+                    .push_loc(
+                        "config",
+                        key("doctor.check.legacy_config"),
+                        Level::Info,
+                        tr_both("doctor.detail.legacy_config", &[("keys", &joined)]),
+                    )
+                    .advice_loc(t_both("doctor.advice.legacy_config"));
+            }
         }
         Err(error) => {
             let line = setup::one_line(error);
@@ -554,6 +591,28 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                 setup::dream_summary(&cfg_settings),
             ),
         );
+        let sched_detail = format!("{} ({})", config.dream.schedule, config.dream.timezone);
+        report.push_loc(
+            "dreaming",
+            key("doctor.check.schedule"),
+            Level::Info,
+            (sched_detail.clone(), sched_detail),
+        );
+        if let Ok(daily) = crate::lifecycle::load(&config.home)
+            && daily.is_rotation_pending()
+        {
+            let day = daily.pending_day.as_deref().unwrap_or("today");
+            let phase = daily.rotation_phase.as_str();
+            report.push_loc(
+                "dreaming",
+                key("doctor.check.rotation"),
+                Level::Warn,
+                tr_both(
+                    "doctor.detail.rotation_pending",
+                    &[("phase", &phase), ("day", &day)],
+                ),
+            );
+        }
         if config.dream.enabled {
             let checkpoint = dream::load(&config.home).unwrap_or_default();
             if checkpoint.last_status == "running" {
@@ -563,6 +622,27 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                     Level::Warn,
                     t_both("doctor.detail.dream_incomplete"),
                 );
+            }
+        }
+        if let Ok(tasks) = crate::task::list_all(&config.home) {
+            let blocked: Vec<_> = tasks
+                .iter()
+                .filter(|t| t.phase == crate::task::TaskPhase::Blocked)
+                .collect();
+            if !blocked.is_empty() {
+                let first = blocked[0];
+                let reason = first.blocked_reason.as_deref().unwrap_or("blocked");
+                report
+                    .push_loc(
+                        "runtime",
+                        key("doctor.check.tasks"),
+                        Level::Warn,
+                        tr_both(
+                            "doctor.detail.task_blocked",
+                            &[("session", &first.session_id), ("reason", &reason)],
+                        ),
+                    )
+                    .advice_loc(t_both("doctor.advice.task_blocked"));
             }
         }
     }

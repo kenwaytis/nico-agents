@@ -522,6 +522,8 @@ mod tests {
             "update",
             "uninstall",
             "dream",
+            "compact",
+            "task",
             "quarantine",
             "skills",
         ] {

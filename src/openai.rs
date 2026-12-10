@@ -12,6 +12,9 @@ use std::{
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const EXPIRY_MARGIN_MS: u64 = 120_000;
+const MAX_TRANSIENT_RETRIES: u32 = 3;
+const BASE_RETRY_DELAY_MS: u64 = 500;
+const MAX_PARALLEL_CALLS_PER_RESPONSE: usize = 64;
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -344,11 +347,28 @@ impl Client {
             && crate::model::has_any_live_images(prompt.messages);
         let mut allow_images = true;
         let mut degraded_images = false;
+        let mut transient_retries = 0u32;
         let mut access = self.ensure_access(None).await?;
         loop {
             let input = convert(prompt.messages, model, allow_images)?;
             let body = json!({"model":model,"instructions":prompt.system,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":{"effort":effort,"summary":"auto"}});
-            let mut response = self.request(&access, &body).await?;
+            let mut response = match self.request(&access, &body).await {
+                Ok(r) => r,
+                Err(error) => {
+                    let is_timeout = error.chain().any(|c| {
+                        c.downcast_ref::<reqwest::Error>()
+                            .is_some_and(|e| e.is_timeout())
+                    });
+                    let max_retries = if is_timeout { 1 } else { MAX_TRANSIENT_RETRIES };
+                    if transient_retries < max_retries {
+                        let delay_ms = BASE_RETRY_DELAY_MS << transient_retries.min(4);
+                        transient_retries += 1;
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
             if response.status().as_u16() == 401 {
                 // Auth failure after the access token was issued: one refresh and one retry.
                 access = self.ensure_access(Some(&access.token)).await?;
@@ -359,6 +379,11 @@ impl Client {
             }
             if !response.status().is_success() {
                 let status = response.status();
+                let retry_after_secs = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok());
                 let raw_err = response.text().await.unwrap_or_default();
                 if allow_images
                     && sending_images
@@ -372,6 +397,23 @@ impl Client {
                     );
                     allow_images = false;
                     degraded_images = true;
+                    continue;
+                }
+                if crate::context::looks_like_context_overflow(status.as_u16(), &raw_err) {
+                    return Err(crate::context::ContextOverflowError {
+                        provider: "openai".to_owned(),
+                        detail: crate::context::sanitize_provider_error(&raw_err),
+                    }
+                    .into());
+                }
+                if transient_retries < MAX_TRANSIENT_RETRIES
+                    && matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
+                {
+                    let delay_ms = retry_after_secs
+                        .map(|s| s.min(10) * 1000)
+                        .unwrap_or_else(|| BASE_RETRY_DELAY_MS << transient_retries.min(4));
+                    transient_retries += 1;
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     continue;
                 }
                 let error: Value = serde_json::from_str(&raw_err).unwrap_or(Value::Null);
@@ -470,6 +512,7 @@ async fn read_stream(response: reqwest::Response, show: bool, model: &str) -> Re
     let mut items = std::collections::BTreeMap::<u64, Value>::new();
     let mut completed = false;
     let mut streamed = String::new();
+    let mut usage: Option<crate::context::TokenUsage> = None;
     while let Some(chunk) = stream.next().await {
         buffer.extend_from_slice(&chunk.context("Codex stream interrupted")?);
         if buffer.len() > 1024 * 1024 {
@@ -505,6 +548,12 @@ async fn read_stream(response: reqwest::Response, show: bool, model: &str) -> Re
                             bail!("Codex response not completed");
                         }
                         completed = true;
+                        if let Some(u) = event["response"]
+                            .get("usage")
+                            .and_then(crate::context::TokenUsage::from_json)
+                        {
+                            usage = Some(u);
+                        }
                         if let Some(output) = event["response"]["output"].as_array() {
                             for (index, item) in output.iter().enumerate() {
                                 items.insert(index as u64, item.clone());
@@ -512,7 +561,17 @@ async fn read_stream(response: reqwest::Response, show: bool, model: &str) -> Re
                         }
                     }
                     "response.failed" | "response.incomplete" | "error" => {
-                        bail!("Codex response failed or incomplete")
+                        let detail = crate::context::sanitize_provider_error(&event.to_string());
+                        if crate::context::looks_like_context_overflow(0, &detail)
+                            || crate::context::looks_like_context_overflow(0, &event.to_string())
+                        {
+                            return Err(crate::context::ContextOverflowError {
+                                provider: "openai".to_owned(),
+                                detail,
+                            }
+                            .into());
+                        }
+                        bail!("Codex response failed or incomplete: {detail}")
                     }
                     _ => {}
                 }
@@ -533,7 +592,7 @@ async fn read_stream(response: reqwest::Response, show: bool, model: &str) -> Re
         .filter(|i| i["type"] == "function_call")
         .map(|i| json!({"id":i["call_id"],"type":"function","function":{"name":i["name"],"arguments":i["arguments"]}}))
         .collect();
-    if calls.len() > 8
+    if calls.len() > MAX_PARALLEL_CALLS_PER_RESPONSE
         || calls.iter().any(|c| {
             c["id"].as_str().is_none()
                 || c["function"]["name"].as_str().is_none()
@@ -542,9 +601,11 @@ async fn read_stream(response: reqwest::Response, show: bool, model: &str) -> Re
     {
         bail!("invalid Codex tool calls");
     }
-    Ok(
-        json!({"role":"assistant", "content": if streamed.is_empty() {Value::Null} else {json!(streamed)}, "tool_calls":calls, "_provider":"openai", "_model":model, "_openai_items":items}),
-    )
+    let mut msg = json!({"role":"assistant", "content": if streamed.is_empty() {Value::Null} else {json!(streamed)}, "tool_calls":calls, "_provider":"openai", "_model":model, "_openai_items":items});
+    if let Some(u) = usage {
+        msg["_usage"] = u.to_json();
+    }
+    Ok(msg)
 }
 
 #[cfg(test)]

@@ -44,6 +44,17 @@ Avoid unnecessary dependencies, background processes, service layers, configurat
 
 A feature that can be implemented reliably with ordinary files, standard operating system facilities, and a small amount of Rust code should not require an additional service.
 
+### Bound the Context, Not the Agent
+
+> Bound the context, not the agent.
+>
+> An agent's ability to work must never be bounded by an arbitrary number of model calls or tool calls. Context is a renewable resource, not an execution budget. The agent should continue working until its task is complete, explicitly cancelled, or genuinely blocked.
+
+- **Continuous Agent, Ephemeral Context**: working context is a renewable workspace managed by automatic Context Compaction and daily Session Rotation, never a hard execution ceiling on how long a task or Dreaming pass may work.
+- Never reintroduce artificial per-turn or per-Dreaming caps on model calls, tool calls, cumulative tool output/argument bytes, cumulative image count, fixed turn counts, or Dreaming wall-clock duration.
+- Distinguish execution budgets from single-operation resource protection: keep per-request HTTP timeouts, streaming pagination in `read`, single-tool output bounds with full temp-file spilling (`bash`, `web_fetch`), image decode guards, and provider protocol limits.
+- Keep Compaction and Dreaming strictly separate: Compaction is shared runtime infrastructure that summarizes short-term working memory without altering long-term memory or closing the session; Dreaming is the agent's own daily cognitive consolidation over raw experience.
+
 ### Always Available, Not Always Thinking
 
 Nico is an event-driven agent.
@@ -153,20 +164,21 @@ Prefer a single lightweight process with asynchronous I/O and bounded resource c
 
 The runtime should account for:
 
-- Process restarts and interrupted execution.
+- Process restarts and interrupted execution, with incremental per-step task persistence (`<state>/tasks/<session>.json`) and side-effect-aware recovery.
 - Network failures and temporary provider unavailability.
 - Authentication expiration and renewal.
 - Duplicate incoming events.
-- Task cancellation and execution timeouts.
-- Controlled retries and backoff.
+- Explicit cross-process task cancellation (`nico task cancel`) and per-operation timeouts.
+- Controlled retries, backoff, and non-budget stuck-failure loop reflection/blocking.
 - Concurrent access to persistent documents.
+- Calendar-driven daily Session Rotation (`[dream].schedule` & `timezone`) with foreground-task deferral and missed-day catch-up.
 - Graceful shutdown.
 
-Do not assume that an external action is safe to repeat after a crash or timeout.
+Do not assume that an external action is safe to repeat after a crash or timeout. Never blindly re-execute an in-flight side-effectful tool whose completion cannot be verified.
 
 Where reliable recovery requires persistent execution state, represent that state using documents.
 
-Avoid unbounded queues, unbounded conversation contexts, uncontrolled task spawning, and continuously growing in-memory state.
+Avoid unbounded queues, unbounded active request contexts (use automatic Context Compaction and disposable rebuildable session indexes), uncontrolled task spawning, and continuously growing in-memory state.
 
 The initial idle memory target is below 50 MB RSS, subject to measurement. Treat this as an engineering target rather than an excuse for premature optimization.
 

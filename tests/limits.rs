@@ -26,15 +26,20 @@ fn add_turn(settings: &agent::Settings, index: usize, tool_result: &str) {
 }
 
 #[tokio::test]
-async fn a_long_session_sends_a_bounded_request_and_keeps_working() {
+async fn a_long_session_compacts_automatically_and_keeps_working() {
     let fixture = Fixture::new();
-    let bodies = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
     let largest = Arc::new(AtomicUsize::new(0));
     let mock = {
-        let bodies = bodies.clone();
+        let calls = calls.clone();
         let largest = largest.clone();
         MockServer::start(move |request| {
-            bodies.fetch_add(1, Ordering::SeqCst);
+            calls.fetch_add(1, Ordering::SeqCst);
+            let parsed = body(request);
+            // Compaction calls have no tools; return a concise handoff summary.
+            if parsed.get("tools").is_none() {
+                return sse_text("## Summary\nEarlier turns summarized.");
+            }
             largest.fetch_max(request.body.len(), Ordering::SeqCst);
             sse_text("还在")
         })
@@ -49,30 +54,37 @@ async fn a_long_session_sends_a_bounded_request_and_keeps_working() {
     }
     let reply = run_turn(&settings, "long", "继续", false).await.unwrap();
     assert_eq!(reply, "还在");
-    assert_eq!(bodies.load(Ordering::SeqCst), 1);
-    let request = mock.requests()[0].clone();
-    let sent = body(&request);
+    // Compaction ran automatically before the main model call!
+    assert!(calls.load(Ordering::SeqCst) >= 2);
+    let main_requests: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .filter(|r| body(r).get("tools").is_some())
+        .collect();
+    assert_eq!(main_requests.len(), 1);
+    let sent = body(&main_requests[0]);
     let messages = sent["messages"].as_array().unwrap();
     assert!(
-        request.body.len() < 300 * 1024,
+        main_requests[0].body.len() < 300 * 1024,
         "request grew to {} bytes",
-        request.body.len()
+        main_requests[0].body.len()
     );
-    // The current turn is included, the oldest turns were dropped.
     let contents: Vec<String> = messages
         .iter()
         .filter_map(|message| message["content"].as_str().map(str::to_owned))
         .collect();
     assert!(contents.iter().any(|content| content.contains("继续")));
     assert!(
-        !contents
+        contents
             .iter()
-            .any(|content| content.contains("第 0 轮问题")),
-        "the oldest turn should have been trimmed"
+            .any(|content| content.contains("Context Compaction Summary")),
+        "expected compaction summary in active request"
     );
-    // The turn is still persisted normally.
+    // Raw history and the new turn are preserved completely in append-only JSONL.
     let stored = std::fs::read_to_string(fixture.path("state/sessions/long.jsonl")).unwrap();
+    assert!(stored.contains("第 0 轮问题"));
     assert!(stored.contains("继续"));
+    assert!(stored.contains("\"type\":\"compaction\""));
 }
 
 #[tokio::test]
@@ -248,40 +260,48 @@ async fn oversized_tool_arguments_are_refused_before_they_bloat_the_request() {
 }
 
 #[tokio::test]
-async fn a_turn_that_grows_past_the_budget_fails_cleanly() {
+async fn a_turn_that_grows_past_window_compacts_in_loop_and_completes() {
+    // v0.6.0: instead of aborting a long turn at a fixed token ceiling,
+    // Context Compaction runs inside the active Agent Loop and finishes the task.
     let fixture = Fixture::new();
-    let requests = Arc::new(AtomicUsize::new(0));
+    let main_calls = Arc::new(AtomicUsize::new(0));
+    let compactions = Arc::new(AtomicUsize::new(0));
     let mock = {
-        let requests = requests.clone();
-        MockServer::start(move |_request| {
-            requests.fetch_add(1, Ordering::SeqCst);
-            // Every round adds ~8000 tokens of assistant text plus another call.
-            let text = "说".repeat(8_000);
-            let payload = format!(
-                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                json!({"choices":[{"delta":{"content":text,"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{\"path\":\"MEMORY.md\"}"}}]}}]}),
-                json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})
-            );
-            support::Response {
-                status: 200,
-                content_type: "text/event-stream".into(),
-                chunks: vec![payload.into_bytes()],
-                delay_before: std::time::Duration::ZERO,
-                delay_between: std::time::Duration::ZERO,
+        let main_calls = main_calls.clone();
+        let compactions = compactions.clone();
+        MockServer::start(move |request| {
+            let parsed = body(request);
+            if parsed.get("tools").is_none() {
+                compactions.fetch_add(1, Ordering::SeqCst);
+                return sse_text("Summarized prior tool rounds; continue finishing task.");
+            }
+            let n = main_calls.fetch_add(1, Ordering::SeqCst);
+            if n < 6 {
+                let text = "说".repeat(6_000);
+                let payload = format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices":[{"delta":{"content":text,"tool_calls":[{"index":0,"id":format!("c{n}"),"function":{"name":"read","arguments":"{\"path\":\"MEMORY.md\"}"}}]}}]}),
+                    json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})
+                );
+                support::Response {
+                    status: 200,
+                    content_type: "text/event-stream".into(),
+                    chunks: vec![payload.into_bytes()],
+                    delay_before: std::time::Duration::ZERO,
+                    delay_between: std::time::Duration::ZERO,
+                }
+            } else {
+                sse_text("全部完成")
             }
         })
     }
     .await;
     let settings = fixture.settings(&mock.url, "deepseek", "test-model");
-    let error = run_turn(&settings, "runaway", "开始", false)
-        .await
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(error.contains("grew past the request budget"), "{error}");
-    // The turn was not recorded, so the next message starts cleanly.
-    let stored = fixture.path("state/sessions/runaway.jsonl");
-    assert!(!stored.exists() || std::fs::read_to_string(&stored).unwrap().is_empty());
-    let calls = requests.load(Ordering::SeqCst);
-    assert!(calls < 8, "the turn should stop early, took {calls} calls");
+    let reply = run_turn(&settings, "runaway", "开始", false).await.unwrap();
+    assert_eq!(reply, "全部完成");
+    assert!(
+        compactions.load(Ordering::SeqCst) >= 1,
+        "expected in-loop compaction"
+    );
+    assert_eq!(main_calls.load(Ordering::SeqCst), 7);
 }

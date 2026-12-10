@@ -18,6 +18,8 @@ nico — 一只记性很好的小助手
   update                更新到最新版本（--check、--yes）
   uninstall             卸载程序，保留你的数据（--purge）
   dream                 立即执行一次“做梦”整理（--force）
+  compact               查看上下文占用或手动压缩活动会话
+  task                  查看任务运行/恢复状态或主动取消任务
   skills                管理 Agent Skills（list、show、validate、install、enable、disable、remove、migrate）
   workspace             查看或初始化工作区（兼容旧命令）
   quarantine            查看结果不确定的消息
@@ -105,7 +107,7 @@ nico chat <session>           交互式的命名会话
 nico chat <session> <text>    发送一条消息，流式显示回复
 echo <text> | nico chat <s>   从标准输入读取一条消息
 
-可用 `/skill <名称> [消息]` 显式激活已启用的技能。
+可用 `/skill <名称> [消息]` 显式激活已启用的技能，或输入 `/compact` 手动压缩上下文。
 
 '''
 serve = '''
@@ -172,10 +174,27 @@ nico uninstall — 卸载程序
 
 '''
 dream = '''
-nico dream — 立即执行一次“做梦”
+nico dream — 立即执行一次持续“做梦”整理
 
-nico dream            整理上次运行之后新增的经历
+nico dream            持续整理活动与归档会话中全部未处理的经历
 nico dream --force    即使没有新内容也运行
+
+'''
+compact = '''
+nico compact — 查看上下文占用或手动压缩会话
+
+nico compact [session]            立即压缩当前活动（或指定）会话
+nico compact [session] --status   查看上下文窗口、占用与累计压缩次数
+nico compact --json               以 JSON 格式输出
+
+原始会话历史永远不会被删除；压缩只会追加 Compaction Record。
+
+'''
+task = '''
+nico task — 查看或取消长时程任务
+
+nico task [status] [session] [--json]   查看运行中、最近及可恢复的任务状态
+nico task cancel [session] [--json]     请求取消正在运行的任务
 
 '''
 quarantine = '''
@@ -224,7 +243,7 @@ cannot_write = "无法写入 {path}"
 update_unknown = "未知的更新选项：{arg}"
 update_conflict = "--mirror 与 --download-url 只能选用其一"
 config_set_batch = "只有发布源配置项可以一次保存多项"
-config_unset_usage = "用法：nico config unset <update.api_url|update.download_url|skills.extra_dirs>"
+config_unset_usage = "用法：nico config unset <key>   （支持可选覆盖项、发布源、skills.extra_dirs 或旧版 dream.* 键）"
 needs_value = "{flag} 需要一个值"
 bad_lang = "不支持的语言 `{value}`；支持的语言：{supported}"
 config_get_usage = "用法：nico config get <key>"
@@ -232,6 +251,9 @@ config_set_usage = "用法：nico config set <key> <value>   （可用键见 `ni
 config_unknown = "未知的 config 子命令 `{cmd}`；用法：nico config [path|edit|get <key>|set <key> <value>]"
 lines_number = "--lines 需要一个数字"
 dream_extra = "多余的参数 `{arg}`；用法：nico dream [--force]"
+compact_extra = "多余的参数 `{arg}`；用法：nico compact [session] [--status] [--json]"
+task_extra = "多余的参数 `{arg}`；用法：nico task [status|cancel] [session] [--json]"
+task_unknown = "未知的 task 操作 `{action}`；用法：nico task [status|cancel] [session] [--json]"
 workspace_unknown = "未知的 workspace 子命令 `{cmd}`；用法：nico workspace [init|status]"
 service_unknown = "未知的 service 操作 `{action}`；用法：nico service [install|uninstall|enable|disable|start|stop|restart|status|logs]"
 auth_unknown = "未知的 auth 目标 `{target}`；用法：nico auth [deepseek|openai|ilink|status]"
@@ -253,8 +275,9 @@ not_created = "（尚未创建）"
 seconds = "{n} 秒"
 permissions.trust = "OS 账户信任边界（bash/read/write/edit）"
 permissions.blocked = "已阻止（旧版 allow_write = false；请确认 v0.4.0 权限模型）"
-context_value = "{tokens} tokens · 每篇文档 {doc} 字节 · 技能索引 {skills} 字节"
-dreaming_value = "{state} · 每 {interval} 秒 · 空闲 {idle} 秒 · {model_calls} 次模型 / {tool_calls} 次工具调用"
+context_value = "窗口 {window} · 核心文档 {tokens} tokens · 每篇文档 {doc} 字节 · 技能索引 {skills} 字节"
+compaction_value = "{state} · 触发阈值 {threshold}% · 目标占比 {target}%"
+dreaming_value = "{state} · 每日 {schedule} ({timezone}) · 空闲 {idle} 秒 · 分页 {page} 字节"
 footer = "环境变量会覆盖以上值；凭据绝不会保存在这里。"
 saved_label = "已保存："
 saved = "{saved} 已在 {path} 中更新 {key}"
@@ -281,7 +304,9 @@ provider = "模型服务"
 effort = "推理强度"
 timeout = "超时时间"
 permissions = "执行权限"
-context = "上下文预算"
+context = "上下文"
+compaction = "上下文压缩"
+compaction_model = "压缩模型"
 dreaming = "做梦整理"
 dream_model = "做梦模型"
 skills_extra_dirs = "外部技能目录"
@@ -293,6 +318,14 @@ endpoint_parse = "端点 URL 无效"
 endpoint_url = "端点必须是完整的 http(s) URL"
 env_int = "{name} 必须是整数"
 field_int = "配置项 `{field}` 必须是整数"
+env_float = "{name} 必须是数字"
+field_float = "配置项 `{field}` 必须是数字"
+window_tokens = "context.window_tokens 必须是 `auto` 或整数（4096..2000000）"
+compaction_provider = "context.compaction.provider 必须是 deepseek 或 openai"
+compaction_ratios = "context.compaction.target_ratio 必须小于 context.compaction.threshold"
+dream_schedule = "无效的 dream.schedule `{value}`；格式应为 HH:MM（00:00..23:59）"
+dream_timezone = "无效的 dream.timezone `{value}`；应为 `local`、IANA 时区（如 Asia/Shanghai）或 UTC 偏移"
+float = "{name} 必须是数字"
 env_bool = "{name} 必须是 1/0/true/false 之一，实际为 `{value}`"
 field_bool = "配置项 `{field}` 必须是布尔值"
 range = "{name} 必须在 {min}..{max} 范围内，实际为 {value}"
@@ -369,12 +402,17 @@ rss = "内存占用 RSS"
 cgroup = "服务 cgroup"
 provider = "服务商"
 model = "模型"
+context = "上下文"
+compaction = "上下文压缩"
+session = "活动会话"
+task = "当前任务"
 credentials = "凭据"
 wechat = "微信"
 owner = "主人绑定"
 dreaming = "做梦"
 last_dream = "上次做梦"
-next_dream = "下次做梦"
+next_rotation = "下次日切"
+rotation = "日切状态"
 workspace = "工作区"
 config = "配置文件"
 
@@ -414,7 +452,18 @@ disabled = "已禁用"
 running = "正在做梦"
 idle = "空闲 · 已启用"
 after_run = "本次整理完成后"
-when_idle = "空闲时（尚未运行过）"
+
+[status.context]
+value = "{used} / {window} tokens（{pct}%，{source}）"
+
+[status.compaction]
+value = "{state} · 阈值 {threshold}% / 目标 {target}% · 累计 {count} 次"
+
+[status.rotation]
+pending = "待执行（{phase}，目标日期 {day}）"
+
+[status.task]
+value = "{phase} · {model_calls} 次模型 / {tool_calls} 次工具 / {compactions} 次压缩"
 
 [status.workspace]
 ready = "已就绪"
@@ -455,6 +504,8 @@ version = "版本"
 file = "配置文件"
 provider = "模型服务"
 permissions = "权限模型"
+context_window = "上下文窗口"
+legacy_config = "旧版配置项"
 state_dir = "状态目录"
 workspace = "工作区"
 cred_dir = "凭据目录"
@@ -474,7 +525,10 @@ wechat_cred = "微信凭据"
 owner_binding = "主人绑定"
 wechat = "微信"
 configuration = "配置状态"
+schedule = "每日计划"
+rotation = "每日日切"
 last_run = "上次运行"
+tasks = "任务状态"
 systemd = "systemd"
 unit = "服务单元"
 enabled_at_boot = "开机自启"
@@ -503,6 +557,9 @@ present = "已存在"
 bound = "已绑定"
 wechat_unconfigured = "未配置（仅终端模式）"
 dream_incomplete = "上次做梦运行未完成；下次运行将重新整理该段经历"
+legacy_config = "已安全忽略/迁移的 v0.5 旧版键：{keys}"
+rotation_pending = "逻辑日 {day} 的日切正处于待处理状态（{phase}）"
+task_blocked = "会话 `{session}` 任务已阻塞：{reason}"
 unit_active = "已激活（运行中），PID {pid}"
 unknown_reason = "未知原因"
 unit_failed = "已失败（{result}），退出码 {code}"
@@ -542,6 +599,9 @@ perms_open = "请使用 chmod 将目录权限设为 700、文件设为 600"
 skills_conflicts = "运行 `nico skills validate` 查看冲突，并用 `nico skills disable <名称> --source <来源>` 停用其中一个"
 skills_validate = "运行 `nico skills validate` 检查无效技能详情"
 skills_migrate = "运行 `nico skills migrate` 预览迁移方案，确认后执行 `nico skills migrate --apply`"
+context_window_fallback = "如果模型支持更大上下文窗口，可运行 `nico config set context.window_tokens <N>` 显式配置"
+legacy_config = "可选：运行 `nico config unset <key>` 清理已废弃的配置项（在 v0.6.0 中不会再生效）"
+task_blocked = "请先运行 `nico task status`（微信消息请结合 `nico quarantine list`）检查后再决定恢复或取消"
 
 [doctor.detail.legacy_docs]
 one = "{docs} 中仍提及已移除的 v0.3 文档工具（运行时提示词已将其替换为 bash/read/write/edit）"
@@ -974,19 +1034,17 @@ keep = "请输入 `uninstall` 以确认移除程序（你的数据会保留）"
 [agent.err]
 overlap = "运行状态目录与工作区不能重叠"
 invalid_message = "消息无效：{bytes} 字节，上限为 {limit} 字节"
-model_budget = "单轮模型调用次数已达上限（{limit}），本轮未记录"
-turn_budget = "本轮上下文超出请求预算（约 {cost} tokens，上限 {ceiling}），本次未记录 — 请发送新消息继续"
 empty_response = "模型返回了空的最终回复"
-tool_budget = "单轮工具调用次数已达上限（{limit}），本轮未记录"
 run_cancelled = "运行已取消：用户正在活跃对话"
 
 [agent.note]
 context_budget = "上下文预算：{note}"
-context_trimmed = "上下文：为控制单次请求大小，仅发送最近 {kept}/{total} 条消息。"
+compacted = "上下文已压缩：约 {before} -> 约 {after} tokens（已摘要 {count} 条消息，原始记录完整保留）。"
+compaction_deferred = "上下文压缩失败（{error}）；当前请求仍未超限，将继续执行。"
+overflow_compacting = "模型返回上下文溢出（{detail}）；正在自动压缩上下文并重试。"
 
 [dream.note]
 warning = "做梦：{warning}"
-backlog = "做梦：还有更多经历待整理；下次运行会从此处继续。"
 
 [dream.reason]
 no_new = "没有需要整理的新经历"
@@ -1016,20 +1074,29 @@ cancelled = "做梦已取消：{reason}"
 failed = "做梦失败：{reason}"
 
 [dream.sched]
-unreadable = "无法读取做梦状态（{error}）；稍后重试。"
-completed = "做梦完成：从 {sessions}整理了 {records}，{model_calls}，{tool_calls}。"
-skipped = "已跳过做梦：{reason}"
 yielded = "做梦已让位给用户对话：{reason}"
 failed = "做梦失败：{error}"
+rotated = "已完成 {day} 每日日切：归档 {archived} 个会话，做梦状态={dream}。"
+
+[compact]
+status = "会话 `{session}`：约 {used} / {window} tokens（触发阈值 {trigger}，累计压缩 {count} 次）"
+done = "已压缩会话 `{session}`：约 {before} -> 约 {after} tokens（已摘要 {count} 条消息）"
+
+[task.status]
+title = "Nico 任务状态"
+empty = "暂无运行中或近期任务记录。"
+
+[task.cancel]
+requested = "已请求取消会话 `{session}` 的当前任务。"
+none = "当前没有正在运行的任务。"
 
 [workspace]
 already_init = "工作区已初始化，未创建新文件。"
 created = "已创建：{items}"
 context_header = "{mode} 上下文：约 {tokens} / {budget} tokens 预算"
-dream_summary = "{state}（每 {interval} 秒，空闲 {idle} 秒）"
+dream_summary = "{state}（每日 {schedule} {timezone}，空闲 {idle} 秒）"
 last_row = "上次成功 {success}   上次状态 {status}"
-next_due_immediately = "立即可运行（尚无运行记录）"
-next_due_row = "下次计划     {when}"
+next_due_row = "下次日切     {when}"
 positions_row = "已记录位置   {count}（当前 {now}）"
 sessions_summary = "{records}，共 {bytes} 字节"
 

@@ -1,6 +1,6 @@
 [package]
 name = "nico-agents"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "A little agent with a long memory."
 repository = "https://github.com/kenwaytis/nico-agents"

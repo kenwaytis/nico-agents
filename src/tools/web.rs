@@ -440,8 +440,27 @@ fn fetch_output(url: &str, response: &Value, budget: usize, key: &str) -> Result
     {
         text.push_str(body);
     } else {
-        let bytes = budget.saturating_sub(text.len() + FETCH_TRUNCATED.len());
+        let spill_note = if budget >= 1024 {
+            let mut full = format!(
+                "URL: {url}\nTitle: {}\n\n",
+                title.replace(['\r', '\n'], " ")
+            );
+            full.push_str(body);
+            super::bash::spill_text_file("nico-web", "md", full.as_bytes()).map(|p| {
+                format!(
+                    "\n\n[Full fetched content saved to {} — inspect with `read`]",
+                    p.display()
+                )
+            })
+        } else {
+            None
+        };
+        let suffix_len = FETCH_TRUNCATED.len() + spill_note.as_deref().map_or(0, str::len);
+        let bytes = budget.saturating_sub(text.len() + suffix_len);
         text.push_str(utf8_prefix(body, bytes.min(line_cut)));
+        if let Some(note) = spill_note {
+            text.push_str(&note);
+        }
         text.push_str(FETCH_TRUNCATED);
     }
     Ok(text)

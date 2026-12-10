@@ -217,7 +217,7 @@ async fn web_roundtrip(provider: &str) {
         "web",
         "read about the article",
         false,
-        Limits::awake(),
+        RunOptions::awake(),
     )
     .await
     .unwrap();
@@ -289,7 +289,7 @@ async fn web_is_absent_and_cannot_dispatch_without_credentials_when_disabled_or_
             id,
             "test",
             false,
-            Limits::awake(),
+            RunOptions::awake(),
         )
         .await
         .unwrap();

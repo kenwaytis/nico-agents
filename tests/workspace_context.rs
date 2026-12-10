@@ -90,6 +90,7 @@ async fn context_budget_truncates_visibly_and_stays_bounded() {
         core_token_budget: 900,
         document_bytes: 12288,
         skills_index_bytes: 0,
+        ..ContextConfig::default()
     };
     run_turn(&settings, "one", "hi", false).await.unwrap();
     std::fs::write(
@@ -638,10 +639,10 @@ fn reading_default_documents_is_always_possible() {
 fn dreaming_model_configuration_has_sane_defaults() {
     let dream = DreamConfig::default();
     assert!(dream.enabled);
-    assert_eq!(dream.interval_secs, 86_400);
+    assert_eq!(dream.schedule, "04:00");
+    assert_eq!(dream.timezone, "local");
     assert!(dream.idle_secs >= 60);
-    assert!(dream.max_model_calls >= 4);
-    assert!(dream.max_tool_calls >= dream.max_model_calls);
+    assert!(dream.experience_page_bytes >= 4_096);
     let _ = Mode::Awake;
     let _ = read_only_documents_are_protected();
 }

@@ -163,11 +163,21 @@ async fn output_budgets_preserve_utf8_and_search_citations() {
     for budget in [DEFAULT_MAX_BYTES, 301] {
         let result = fetch(&web, budget).await.unwrap().text;
         let prefix = format!("URL: {URL}\nTitle: 例\n\n");
-        let remaining = result
+        let body_part = result
             .strip_prefix(&prefix)
             .unwrap()
             .strip_suffix(FETCH_TRUNCATED)
             .unwrap();
+        let remaining = if let Some((head, spill)) =
+            body_part.split_once("\n\n[Full fetched content saved to ")
+        {
+            let path = spill.split(" — ").next().unwrap();
+            let full = std::fs::read_to_string(path).unwrap();
+            assert!(full.contains(&"📰".repeat(100)));
+            head
+        } else {
+            body_part
+        };
         assert!(remaining.chars().all(|c| c == '📰'));
         assert!(result.len() <= budget && result.len() >= budget - 3);
     }

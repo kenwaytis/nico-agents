@@ -94,7 +94,7 @@ fn workspace_status_reports_paths_context_budget_and_dreaming() {
     assert!(stdout.contains("dreaming context"), "{stdout}");
     assert!(stdout.contains("MEMORY.md"), "{stdout}");
     assert!(stdout.contains("last success never"), "{stdout}");
-    assert!(stdout.contains("every 86400 s"), "{stdout}");
+    assert!(stdout.contains("daily 04:00 local"), "{stdout}");
 }
 
 #[test]
