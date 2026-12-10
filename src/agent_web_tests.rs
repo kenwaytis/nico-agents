@@ -26,6 +26,7 @@ fn settings(root: &Path, model_url: &str, web_url: &str, provider: &str) -> Sett
         openai_auth_base: model_url.into(),
         allow_write: true,
         context: ContextConfig::default(),
+        models: Default::default(),
         dream: DreamConfig::default(),
         skills: SkillsConfig::default(),
         web_enabled: true,

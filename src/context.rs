@@ -1,12 +1,19 @@
 //! Model context window awareness, token usage, estimation, and overflow detection.
 //!
-//! Nico never assumes all models share a single context window size. Known
-//! provider models use documented metadata; unknown models fall back explicitly
-//! to a conservative window with a clear diagnostic; and users may override
-//! `context.window_tokens` explicitly in `config.toml`.
+//! Nico never assumes all models share a single context window size. Provider
+//! model catalogs (`src/models.rs`) are the primary source of truth; local
+//! caches keep startup and offline operation fast; built-in metadata acts as
+//! offline fallback; unknown models fall back explicitly to a conservative
+//! window with a clear diagnostic; and users may override capabilities per
+//! model (`[models.<provider>."<model>"]`) or globally (`context.window_tokens`).
 
-use crate::{config::ContextConfig, model::ImageSupport, workspace};
-use serde_json::Value;
+use crate::{
+    config::ContextConfig,
+    model::ImageSupport,
+    models::{CapabilityState, ModelAvailability, merge_capabilities},
+    workspace,
+};
+use serde_json::{Value, json};
 
 /// Conservative fallback context window when a model cannot be recognized and
 /// the user did not configure `context.window_tokens`.
@@ -18,13 +25,17 @@ pub const PROTOCOL_OVERHEAD_TOKENS: usize = 256;
 /// Estimated token cost per active inline image attachment.
 pub const ESTIMATED_IMAGE_TOKENS: usize = 1_000;
 
-/// How the active model's context window size was determined.
+/// How a model's context window (or capability metadata) was determined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextWindowSource {
-    /// Explicitly set by the user (`context.window_tokens = <N>`).
+    /// Explicitly set by the user (per-model override or `context.window_tokens = <N>`).
     Configured,
-    /// Recognized from documented provider/model metadata.
-    ProviderMetadata,
+    /// Dynamically discovered from the provider's model catalog (live or fresh cache).
+    Provider,
+    /// Last-known valid provider metadata preserved in local cache (stale or offline).
+    Cached,
+    /// Offline fallback from Nico's built-in documented model table.
+    Builtin,
     /// Model could not be reliably identified; using conservative fallback.
     FallbackConservative,
 }
@@ -33,36 +44,106 @@ impl ContextWindowSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Configured => "configured",
-            Self::ProviderMetadata => "metadata",
+            Self::Provider => "provider",
+            Self::Cached => "cached",
+            Self::Builtin => "builtin",
             Self::FallbackConservative => "fallback",
         }
     }
 }
 
-/// Capabilities of a concrete provider/model pair.
+/// Unified capabilities of a concrete provider/model pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelCapabilities {
     pub provider: String,
     pub model: String,
-    /// Total context window size (input + output), in tokens.
+    pub display_name: Option<String>,
+    /// Nominal total context window size (input + output), in tokens.
     pub context_window_tokens: usize,
-    /// Documented maximum output tokens per completion.
-    pub max_output_tokens: usize,
+    /// Effective usable context window when explicitly provided by the provider or override.
+    pub effective_context_window_tokens: Option<usize>,
+    /// Provider-specified automatic compaction token ceiling, if any.
+    pub auto_compact_token_limit: Option<usize>,
+    /// Maximum output tokens per completion when known (`None` = not reported by provider).
+    pub max_output_tokens: Option<usize>,
     /// Practical output token headroom reserved when computing compaction triggers.
+    /// Never reserves the model's full `max_output_tokens` as a fixed per-turn deduction.
     pub output_reserve_tokens: usize,
+    /// Input modalities accepted by this model (`None` = unknown).
+    pub input_modalities: Option<Vec<String>>,
+    /// Output modalities produced by this model (`None` = unknown).
+    pub output_modalities: Option<Vec<String>>,
+    /// Tool calling support when explicitly declared by the provider.
+    pub tool_calling: CapabilityState,
+    /// Supported reasoning effort levels (`None` = not advertised).
+    pub reasoning_efforts: Option<Vec<String>>,
+    /// Default reasoning effort level (`None` = not advertised).
+    pub default_reasoning_effort: Option<String>,
+    pub availability: ModelAvailability,
+    /// Primary provenance of the resolved model metadata record.
+    pub metadata_source: ContextWindowSource,
+    /// Specific provenance of `context_window_tokens`.
     pub window_source: ContextWindowSource,
+    /// Timestamp (Unix ms) when provider metadata was fetched, if applicable.
+    pub fetched_at_ms: Option<u64>,
     pub image_support: ImageSupport,
     /// Present when capacity fell back conservatively so CLI/doctor can surface it.
     pub diagnostic: Option<String>,
 }
 
 impl ModelCapabilities {
+    /// Effective context window used for compaction ratio calculations.
+    pub fn effective_window_tokens(&self) -> usize {
+        self.effective_context_window_tokens
+            .unwrap_or(self.context_window_tokens)
+            .min(self.context_window_tokens)
+    }
+
     /// Maximum input tokens that should be sent before risking provider overflow.
+    ///
+    /// When the provider explicitly specifies `effective_context_window_tokens`
+    /// (which already accounts for provider headroom), respects the tighter of
+    /// `effective_context_window_tokens` and `context_window_tokens - output_reserve_tokens`,
+    /// minus fixed protocol framing overhead.
     pub fn usable_input_tokens(&self) -> usize {
-        self.context_window_tokens
-            .saturating_sub(self.output_reserve_tokens)
-            .saturating_sub(PROTOCOL_OVERHEAD_TOKENS)
-            .max(1_024)
+        let nominal_minus_reserve = self
+            .context_window_tokens
+            .saturating_sub(self.output_reserve_tokens);
+        let base = match self.effective_context_window_tokens {
+            Some(effective) => effective.min(nominal_minus_reserve),
+            None => nominal_minus_reserve,
+        };
+        base.saturating_sub(PROTOCOL_OVERHEAD_TOKENS).max(1_024)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "provider": self.provider,
+            "model": self.model,
+            "display_name": self.display_name,
+            "context_window_tokens": self.context_window_tokens,
+            "effective_context_window_tokens": self.effective_context_window_tokens,
+            "effective_window_tokens": self.effective_window_tokens(),
+            "auto_compact_token_limit": self.auto_compact_token_limit,
+            "max_output_tokens": self.max_output_tokens,
+            "output_reserve_tokens": self.output_reserve_tokens,
+            "usable_input_tokens": self.usable_input_tokens(),
+            "input_modalities": self.input_modalities,
+            "output_modalities": self.output_modalities,
+            "tool_calling": self.tool_calling.as_str(),
+            "reasoning_efforts": self.reasoning_efforts,
+            "default_reasoning_effort": self.default_reasoning_effort,
+            "availability": self.availability.as_str(),
+            "image_support": match self.image_support {
+                ImageSupport::Supported => "supported",
+                ImageSupport::Unsupported => "unsupported",
+                ImageSupport::Unknown => "unknown",
+            },
+            "metadata_source": self.metadata_source.as_str(),
+            "window_source": self.window_source.as_str(),
+            "fetched_at_ms": self.fetched_at_ms,
+            "diagnostic": self.diagnostic,
+        })
     }
 }
 
@@ -112,101 +193,18 @@ impl TokenUsage {
     }
 }
 
-/// Resolves model capabilities from explicit configuration, provider metadata,
-/// or a clearly diagnosed conservative fallback.
+/// Resolves model capabilities without a runtime catalog cache (explicit override,
+/// built-in documented table, or explicitly diagnosed conservative fallback).
+///
+/// Runtime callers with access to `Settings` should prefer
+/// `crate::models::resolve_capabilities_async` (for turns/compaction) or
+/// `crate::models::resolve_capabilities_offline` (for offline `status`/`doctor`).
 pub fn resolve_capabilities(
     provider: &str,
     model: &str,
     configured_window: Option<usize>,
 ) -> ModelCapabilities {
-    let image_support = crate::model::image_support(provider, model);
-    let known = known_provider_metadata(provider, model);
-
-    let (context_window_tokens, max_output_tokens, window_source, diagnostic) = match (
-        configured_window,
-        known,
-    ) {
-        (Some(explicit), Some((_, max_out))) => (
-            explicit,
-            max_out.min(explicit / 2).max(1_024),
-            ContextWindowSource::Configured,
-            None,
-        ),
-        (Some(explicit), None) => (
-            explicit,
-            (explicit / 4).clamp(1_024, 16_384),
-            ContextWindowSource::Configured,
-            None,
-        ),
-        (None, Some((window, max_out))) => {
-            (window, max_out, ContextWindowSource::ProviderMetadata, None)
-        }
-        (None, None) => (
-            CONSERVATIVE_FALLBACK_WINDOW,
-            CONSERVATIVE_FALLBACK_MAX_OUTPUT,
-            ContextWindowSource::FallbackConservative,
-            Some(format!(
-                "Unrecognized model `{provider}/{model}`; using conservative {CONSERVATIVE_FALLBACK_WINDOW}-token fallback context window. Set `context.window_tokens` explicitly if this model supports a larger window."
-            )),
-        ),
-    };
-
-    // Reserve practical output headroom without starving small configured windows.
-    let output_reserve_tokens = max_output_tokens
-        .min(context_window_tokens / 4)
-        .clamp(512, 16_384);
-
-    ModelCapabilities {
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        context_window_tokens,
-        max_output_tokens,
-        output_reserve_tokens,
-        window_source,
-        image_support,
-        diagnostic,
-    }
-}
-
-/// Documented `(context_window_tokens, max_output_tokens)` for supported providers.
-fn known_provider_metadata(provider: &str, model: &str) -> Option<(usize, usize)> {
-    let lower = model.trim().to_ascii_lowercase();
-    match provider {
-        "deepseek" => {
-            if lower == "deepseek-reasoner" || lower.starts_with("deepseek-r1") {
-                Some((128_000, 64_000))
-            } else if lower == "deepseek-chat"
-                || lower.starts_with("deepseek-v3")
-                || lower.starts_with("deepseek-coder")
-            {
-                Some((128_000, 8_192))
-            } else {
-                None
-            }
-        }
-        "openai" => {
-            if lower.starts_with("gpt-5") || lower.starts_with("codex-") {
-                // ChatGPT Codex subscription models (GPT-5 family & Codex variants).
-                Some((272_000, 128_000))
-            } else if lower.starts_with("gpt-4.1") {
-                Some((1_047_576, 32_768))
-            } else if lower.starts_with("gpt-4o") {
-                Some((128_000, 16_384))
-            } else if lower == "o3"
-                || lower.starts_with("o3-")
-                || lower.starts_with("o4-")
-                || lower == "o1"
-                || lower.starts_with("o1-")
-            {
-                Some((200_000, 100_000))
-            } else if lower.starts_with("gpt-3.5") {
-                Some((16_385, 4_096))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
+    merge_capabilities(provider, model, None, configured_window, None, None, None)
 }
 
 /// Computed compaction thresholds for one model + context configuration.
@@ -225,19 +223,23 @@ pub fn compute_thresholds(
     capabilities: &ModelCapabilities,
     config: &ContextConfig,
 ) -> CompactionThresholds {
-    let window = capabilities.context_window_tokens;
+    let effective_window = capabilities.effective_window_tokens();
     let reserve = capabilities.output_reserve_tokens;
     let usable = capabilities.usable_input_tokens();
 
-    let raw_trigger = ((window as f64) * config.compaction.threshold).round() as usize;
-    // Always respect output headroom so compaction runs BEFORE provider overflow.
-    let trigger = raw_trigger.min(usable).max(512);
+    let raw_trigger = ((effective_window as f64) * config.compaction.threshold).round() as usize;
+    // Always respect output headroom and any provider-declared auto-compact limit.
+    let mut trigger = raw_trigger.min(usable);
+    if let Some(provider_limit) = capabilities.auto_compact_token_limit {
+        trigger = trigger.min(provider_limit);
+    }
+    trigger = trigger.max(512);
 
-    let raw_target = ((window as f64) * config.compaction.target_ratio).round() as usize;
+    let raw_target = ((effective_window as f64) * config.compaction.target_ratio).round() as usize;
     let target = raw_target.min(trigger.saturating_mul(4) / 5).max(256);
 
     CompactionThresholds {
-        window_tokens: window,
+        window_tokens: effective_window,
         output_reserve_tokens: reserve,
         usable_input_tokens: usable,
         trigger_tokens: trigger,
@@ -458,12 +460,12 @@ mod tests {
     fn resolves_known_override_and_conservative_fallback() {
         let ds = resolve_capabilities("deepseek", "deepseek-chat", None);
         assert_eq!(ds.context_window_tokens, 128_000);
-        assert_eq!(ds.window_source, ContextWindowSource::ProviderMetadata);
+        assert_eq!(ds.window_source, ContextWindowSource::Builtin);
         assert!(ds.diagnostic.is_none());
 
         let oa = resolve_capabilities("openai", "gpt-5-codex", None);
         assert_eq!(oa.context_window_tokens, 272_000);
-        assert_eq!(oa.window_source, ContextWindowSource::ProviderMetadata);
+        assert_eq!(oa.window_source, ContextWindowSource::Builtin);
 
         let unknown = resolve_capabilities("deepseek", "mystery-custom-v9", None);
         assert_eq!(unknown.context_window_tokens, CONSERVATIVE_FALLBACK_WINDOW);

@@ -4,6 +4,72 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.6.1] — 2026-12-10 · Dynamic Model Discovery
+
+Establishes **the provider as the source of truth for model capabilities**, replacing
+static model-table guesswork with live provider model catalog discovery, local
+rebuildable caching, per-model overrides, and independent capability resolution across
+Awake, Dreaming, and Compaction — fixing the production `deepseek-flash` 32,768-token
+fallback bug and enabling automatic recognition of current and future DeepSeek and
+OpenAI ChatGPT/Codex subscription models. Zero new external dependencies and zero databases.
+
+### Added
+
+- **Dynamic Provider Model Discovery (`src/models.rs`, `src/openai.rs`)**:
+  - **DeepSeek API**: queries `GET {deepseek_base}/models` using existing Bearer credentials
+    to discover model ID, display name (`DeepSeek-V4.1-Flash`, `DeepSeek-V4-Pro`, etc.),
+    `context_window`, `max_output_tokens`, `input_modalities` (including image input for
+    `deepseek-flash` vs text-only `deepseek-v4-pro`), `output_modalities`, and
+    `effort.{supported_levels,default_level}`.
+  - **OpenAI ChatGPT / Codex Subscription**: queries `GET {openai_base}/codex/models?client_version=1.0.0`
+    reusing Nico's OAuth token refresh (single 401 retry), `chatgpt-account-id`, `ETag`/`304 Not Modified`,
+    and upstream Codex schema (`slug`, `display_name`, `context_window` / `max_context_window`,
+    `effective_context_window_percent`, `auto_compact_token_limit`, `input_modalities`,
+    `supported_reasoning_levels`, `default_reasoning_level`, `supports_parallel_tool_calls`,
+    `visibility`, `supported_in_api`, `priority`).
+  - Omitted provider fields remain explicitly unknown rather than fabricated; unknown upstream
+    fields are ignored cleanly for forward compatibility.
+- **Local File Cache & Automatic Refresh (`<state>/models/<provider>.json`)**:
+  - Atomic `0600` JSON documents outside the workspace with format versioning, per-provider
+    cross-process `flock`, endpoint + secret-free salted SHA-256 auth-scope isolation,
+    24-hour default TTL (`[models] cache_ttl_secs`, 300..604800), exponential failure backoff
+    (5 min..60 min), valid-cache preservation across network/401/429/5xx errors, and
+    automatic corruption recovery.
+  - Refreshes automatically on setup/auth, `nico config set` provider/model changes, unknown
+    configured models, explicit `nico models --refresh`, and via a lightweight non-blocking
+    background refresher in `nico serve`.
+- **Unified Field-Level Capability Resolution & Per-Model Overrides (`src/context.rs`, `src/config.rs`)**:
+  - Five explicit provenance states: `configured`, `provider`, `cached`, `builtin`, `fallback`.
+  - New `[models.<provider>."<model>"]` per-model overrides (`context_window`,
+    `effective_context_window`, `max_output_tokens`, `input_modalities`) taking precedence
+    over legacy `[context] window_tokens`, which now scopes strictly to the primary Awake model.
+  - Dynamic `input_modalities` flows directly into runtime vision handling (`src/model.rs`,
+    `src/openai.rs`, `src/agent.rs`).
+- **CLI, Dynamic Onboarding & Diagnostics (`src/cli.rs`, `src/setup.rs`, `src/status.rs`, `src/doctor.rs`)**:
+  - Added `nico models [--provider deepseek|openai] [--refresh] [--all] [--json]` across
+    all 4 languages (`en`, `zh-CN`, `zh-TW`, `ja`).
+  - Integrated live/cached model discovery, context window, vision, and reasoning-effort
+    selection into `nico setup` (both primary and Dreaming models), with manual model ID fallback.
+  - `nico status` displays precise context usage percentage (e.g. `3.3%，provider`) and
+    explicit capability source offline without blocking on network requests.
+  - Offline `nico doctor` checks model catalog cache freshness/corruption/scope mismatch,
+    model availability, reasoning effort compatibility, distinct Dreaming/Compaction model
+    windows, override conflicts, and advises users who manually pinned `context.window_tokens`
+    in v0.6.0 on how to restore `auto` (never deleting user config).
+
+### Fixed
+
+- Fixed `deepseek-flash` falling back to 32,768 tokens in production and prematurely
+  approaching/triggering Context Compaction.
+- Fixed Dreaming and Compaction independently resolving their own `(provider, model)`
+  capabilities instead of inheriting the primary model's legacy `context.window_tokens`.
+- Fixed Compaction threshold calculation to use effective context window (and provider
+  `auto_compact_token_limit` when provided) with bounded practical output headroom
+  (never deducting full `max_output_tokens` such as 393,216 tokens as a fixed per-turn reserve).
+- Fixed Compaction transcript chunking to split accurately by estimated token budget for
+  both ASCII and CJK text and dynamically account for rolling summary tokens when a
+  smaller compaction model summarizes a larger Awake session.
+
 ## [0.6.0] — 2026-12-10 · Continuous Agent Runtime
 
 Rebuilds Nico around two core principles — **Bound the context, not the agent**

@@ -153,8 +153,11 @@ pub fn image_support(provider: &str, model: &str) -> ImageSupport {
             }
         }
         "deepseek" => {
-            if lower == "deepseek-chat"
+            if lower == "deepseek-flash" {
+                ImageSupport::Supported
+            } else if lower == "deepseek-chat"
                 || lower == "deepseek-reasoner"
+                || lower == "deepseek-v4-pro"
                 || lower.starts_with("deepseek-v3")
                 || lower.starts_with("deepseek-r1")
             {
@@ -232,8 +235,14 @@ fn append_note(base: &str, note: &str) -> String {
     }
 }
 
-fn input(system: &str, messages: &[Value], model: &str, allow_images: bool) -> Vec<Value> {
-    let vision = allow_images && supports_image_input("deepseek", model);
+fn input(
+    system: &str,
+    messages: &[Value],
+    model: &str,
+    allow_images: bool,
+    vision_support: ImageSupport,
+) -> Vec<Value> {
+    let vision = allow_images && vision_support != ImageSupport::Unsupported;
     let mut out = vec![json!({"role":"system","content":system})];
     let mut index = 0usize;
     while index < messages.len() {
@@ -341,6 +350,7 @@ pub async fn complete(
         show_stream,
         model,
         timeout,
+        None,
     )
     .await
 }
@@ -358,12 +368,14 @@ pub(crate) async fn complete_with_tools(
     show_stream: bool,
     model: &str,
     timeout: u64,
+    resolved_image_support: Option<ImageSupport>,
 ) -> Result<Value> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout))
         .build()?;
+    let vision_support = resolved_image_support.unwrap_or_else(|| image_support("deepseek", model));
     let sending_images =
-        supports_image_input("deepseek", model) && has_any_live_images(prompt.messages);
+        vision_support != ImageSupport::Unsupported && has_any_live_images(prompt.messages);
     let mut allow_images = true;
     let mut degraded_images = false;
     let mut transient_retries = 0u32;
@@ -371,7 +383,7 @@ pub(crate) async fn complete_with_tools(
     loop {
         let mut body = json!({
             "model": model,
-            "messages": input(prompt.system, prompt.messages, model, allow_images),
+            "messages": input(prompt.system, prompt.messages, model, allow_images, vision_support),
             "stream": true
         });
         if has_tools {
@@ -396,7 +408,7 @@ pub(crate) async fn complete_with_tools(
                 if allow_images
                     && sending_images
                     && matches!(status.as_u16(), 400 | 422)
-                    && (image_support("deepseek", model) == ImageSupport::Unknown
+                    && (vision_support == ImageSupport::Unknown
                         || looks_like_image_rejection(&err_body))
                 {
                     eprintln!(
@@ -541,18 +553,36 @@ mod tests {
             "_images": [{"mime_type": "image/png", "data": "AAAA"}]
         })];
         // Text-only DeepSeek model degrades gracefully without image_url.
-        let degraded = input("sys", &msgs, "deepseek-chat", true);
+        let degraded = input(
+            "sys",
+            &msgs,
+            "deepseek-chat",
+            true,
+            image_support("deepseek", "deepseek-chat"),
+        );
         assert_eq!(degraded.len(), 2);
         assert!(degraded[1]["content"].as_str().unwrap().contains("omitted"));
         assert!(!degraded.iter().any(|m| m.to_string().contains("image_url")));
 
         // Unknown/future model attempts image_url, and degrades cleanly when allow_images=false.
-        let vision = input("sys", &msgs, "deepseek-future-v5", true);
+        let vision = input(
+            "sys",
+            &msgs,
+            "deepseek-future-v5",
+            true,
+            image_support("deepseek", "deepseek-future-v5"),
+        );
         assert_eq!(vision.len(), 3);
         assert_eq!(vision[2]["role"], "user");
         assert!(vision[2]["content"][1]["image_url"]["url"] == "data:image/png;base64,AAAA");
 
-        let fallback = input("sys", &msgs, "deepseek-future-v5", false);
+        let fallback = input(
+            "sys",
+            &msgs,
+            "deepseek-future-v5",
+            false,
+            image_support("deepseek", "deepseek-future-v5"),
+        );
         assert_eq!(fallback.len(), 2);
         assert!(
             fallback[1]["content"]

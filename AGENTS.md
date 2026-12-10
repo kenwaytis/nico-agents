@@ -131,6 +131,8 @@ Do not silently discard information required by a provider simply to make differ
 
 The model abstraction should emerge from the requirements of the actual providers rather than an imagined universal interface.
 
+**The provider is the source of truth for model capabilities**: dynamically discover model catalogs and capability metadata from each provider (`GET /models` for DeepSeek, `GET /codex/models?client_version=...` for OpenAI ChatGPT/Codex), cache them locally as inspectable, rebuildable JSON documents under `<state>/models/` without storing credentials, resolve capabilities independently for Awake, Dreaming, and Compaction, and treat built-in static tables purely as offline fallback.
+
 ## Document Layer
 
 The document layer should provide a small set of reliable primitives for working with persistent information.

@@ -523,6 +523,7 @@ mod tests {
             "uninstall",
             "dream",
             "compact",
+            "models",
             "task",
             "quarantine",
             "skills",

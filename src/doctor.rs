@@ -276,16 +276,29 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                     )
                     .advice_loc(t_both("doctor.advice.allow_write_false"));
             }
-            let caps = crate::context::resolve_capabilities(
+            let settings = crate::agent::Settings::from_config(config);
+            let now = crate::runtime::now_ms();
+            let caps = crate::models::resolve_capabilities_offline(
+                &settings,
                 &config.provider,
                 &config.model,
-                config.context.window_tokens,
+                true,
+                now,
             );
-            let win_detail = format!(
-                "{} tokens ({})",
-                caps.context_window_tokens,
-                caps.window_source.as_str()
-            );
+            let win_detail = if let Some(eff) = caps.effective_context_window_tokens {
+                format!(
+                    "{} tokens (effective {}, {})",
+                    caps.context_window_tokens,
+                    eff,
+                    caps.window_source.as_str()
+                )
+            } else {
+                format!(
+                    "{} tokens ({})",
+                    caps.context_window_tokens,
+                    caps.window_source.as_str()
+                )
+            };
             let win_level = if caps.window_source
                 == crate::context::ContextWindowSource::FallbackConservative
             {
@@ -301,6 +314,75 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
             );
             if caps.window_source == crate::context::ContextWindowSource::FallbackConservative {
                 check.advice_loc(t_both("doctor.advice.context_window_fallback"));
+            }
+            if let Some(explicit) = config.context.window_tokens {
+                let provider_insp =
+                    crate::models::inspect_provider_offline(&settings, &config.provider, now);
+                let provider_window = provider_insp
+                    .cache
+                    .as_ref()
+                    .filter(|_| {
+                        matches!(
+                            provider_insp.status,
+                            crate::models::CacheStatus::Fresh | crate::models::CacheStatus::Stale
+                        )
+                    })
+                    .and_then(|c| c.find_model(&config.model))
+                    .and_then(|m| m.context_window_tokens);
+                match provider_window {
+                    Some(pw) if pw == explicit => {
+                        report
+                            .push_loc(
+                                "config",
+                                key("doctor.check.window_override"),
+                                Level::Info,
+                                tr_both(
+                                    "doctor.detail.window_override_matches",
+                                    &[("window", &explicit)],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.window_override_auto"));
+                    }
+                    Some(pw) => {
+                        report
+                            .push_loc(
+                                "config",
+                                key("doctor.check.window_override"),
+                                Level::Warn,
+                                tr_both(
+                                    "doctor.detail.window_override_conflict",
+                                    &[("override", &explicit), ("provider", &pw)],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.window_override_auto"));
+                    }
+                    None if explicit < 8_192 => {
+                        report
+                            .push_loc(
+                                "config",
+                                key("doctor.check.window_override"),
+                                Level::Warn,
+                                tr_both(
+                                    "doctor.detail.window_override_suspicious",
+                                    &[("window", &explicit)],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.window_override_auto"));
+                    }
+                    None => {
+                        report
+                            .push_loc(
+                                "config",
+                                key("doctor.check.window_override"),
+                                Level::Info,
+                                tr_both(
+                                    "doctor.detail.window_override_manual",
+                                    &[("window", &explicit)],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.window_override_auto"));
+                    }
+                }
             }
             if !config.deprecated_keys.is_empty() {
                 let joined = config.deprecated_keys.join(", ");
@@ -519,6 +601,200 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                 &[("provider", &config.provider)],
             ));
         }
+
+        // --- model catalog cache & role capabilities (offline) ------------
+        {
+            let settings = crate::agent::Settings::from_config(config);
+            let now = crate::runtime::now_ms();
+            for provider in crate::models::configured_providers(&settings) {
+                let insp = crate::models::inspect_provider_offline(&settings, &provider, now);
+                match insp.status {
+                    crate::models::CacheStatus::Fresh => {
+                        let cache = insp.cache.as_ref().unwrap();
+                        let count = cache.models.len();
+                        let updated = crate::runtime::format_utc(cache.fetched_at_ms);
+                        report.push_loc(
+                            "model",
+                            key("doctor.check.model_catalog"),
+                            Level::Ok,
+                            tr_both(
+                                "doctor.detail.catalog_fresh",
+                                &[
+                                    ("provider", &provider),
+                                    ("count", &count),
+                                    ("updated", &updated),
+                                ],
+                            ),
+                        );
+                    }
+                    crate::models::CacheStatus::Stale => {
+                        let cache = insp.cache.as_ref().unwrap();
+                        let count = cache.models.len();
+                        let updated = crate::runtime::format_utc(cache.fetched_at_ms);
+                        report
+                            .push_loc(
+                                "model",
+                                key("doctor.check.model_catalog"),
+                                Level::Warn,
+                                tr_both(
+                                    "doctor.detail.catalog_stale",
+                                    &[
+                                        ("provider", &provider),
+                                        ("count", &count),
+                                        ("updated", &updated),
+                                    ],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.models_refresh"));
+                    }
+                    crate::models::CacheStatus::ScopeMismatch => {
+                        report
+                            .push_loc(
+                                "model",
+                                key("doctor.check.model_catalog"),
+                                Level::Warn,
+                                tr_both(
+                                    "doctor.detail.catalog_scope_mismatch",
+                                    &[("provider", &provider)],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.models_refresh"));
+                    }
+                    crate::models::CacheStatus::Corrupted(ref reason) => {
+                        report
+                            .push_loc(
+                                "model",
+                                key("doctor.check.model_catalog"),
+                                Level::Warn,
+                                tr_both(
+                                    "doctor.detail.catalog_corrupted",
+                                    &[("provider", &provider), ("reason", reason)],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.models_refresh"));
+                    }
+                    crate::models::CacheStatus::Missing => {
+                        report
+                            .push_loc(
+                                "model",
+                                key("doctor.check.model_catalog"),
+                                Level::Warn,
+                                tr_both(
+                                    "doctor.detail.catalog_missing",
+                                    &[("provider", &provider)],
+                                ),
+                            )
+                            .advice_loc(t_both("doctor.advice.models_refresh"));
+                    }
+                }
+            }
+
+            let awake_caps = crate::models::resolve_capabilities_offline(
+                &settings,
+                &config.provider,
+                &config.model,
+                true,
+                now,
+            );
+            if awake_caps.availability == crate::models::ModelAvailability::Unavailable {
+                report
+                    .push_loc(
+                        "model",
+                        key("doctor.check.model_availability"),
+                        Level::Warn,
+                        tr_both(
+                            "doctor.detail.model_unavailable",
+                            &[("provider", &config.provider), ("model", &config.model)],
+                        ),
+                    )
+                    .advice_loc(t_both("doctor.advice.models_list"));
+            }
+            if config.provider == "openai"
+                && let Some(efforts) = &awake_caps.reasoning_efforts
+                && !efforts.is_empty()
+                && !efforts
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(&config.effort))
+            {
+                let supported = efforts.join(", ");
+                report
+                    .push_loc(
+                        "model",
+                        key("doctor.check.reasoning_effort"),
+                        Level::Warn,
+                        tr_both(
+                            "doctor.detail.effort_unsupported",
+                            &[
+                                ("effort", &config.effort),
+                                ("model", &config.model),
+                                ("supported", &supported),
+                            ],
+                        ),
+                    )
+                    .advice_loc(t_both("doctor.advice.effort_set"));
+            }
+
+            // Check distinct Dreaming / Compaction models so misconfigured secondary models surface too.
+            let dream_choice = settings.dream_model();
+            if dream_choice.provider != settings.provider || dream_choice.model != settings.model {
+                let dream_caps = crate::models::resolve_capabilities_offline(
+                    &settings,
+                    &dream_choice.provider,
+                    &dream_choice.model,
+                    false,
+                    now,
+                );
+                if dream_caps.window_source
+                    == crate::context::ContextWindowSource::FallbackConservative
+                {
+                    report
+                        .push_loc(
+                            "model",
+                            key("doctor.check.dream_model_window"),
+                            Level::Warn,
+                            tr_both(
+                                "doctor.detail.role_model_fallback",
+                                &[
+                                    ("provider", &dream_choice.provider),
+                                    ("model", &dream_choice.model),
+                                    ("window", &dream_caps.context_window_tokens),
+                                ],
+                            ),
+                        )
+                        .advice_loc(t_both("doctor.advice.models_refresh"));
+                }
+            }
+            let comp_choice = settings.compaction_model(crate::agent::Mode::Awake);
+            if comp_choice.provider != settings.provider || comp_choice.model != settings.model {
+                let comp_caps = crate::models::resolve_capabilities_offline(
+                    &settings,
+                    &comp_choice.provider,
+                    &comp_choice.model,
+                    false,
+                    now,
+                );
+                if comp_caps.window_source
+                    == crate::context::ContextWindowSource::FallbackConservative
+                {
+                    report
+                        .push_loc(
+                            "model",
+                            key("doctor.check.compaction_model_window"),
+                            Level::Warn,
+                            tr_both(
+                                "doctor.detail.role_model_fallback",
+                                &[
+                                    ("provider", &comp_choice.provider),
+                                    ("model", &comp_choice.model),
+                                    ("window", &comp_caps.context_window_tokens),
+                                ],
+                            ),
+                        )
+                        .advice_loc(t_both("doctor.advice.models_refresh"));
+                }
+            }
+        }
+
         if network {
             let settings = crate::agent::Settings::from_config(config);
             let spinner = crate::ux::Spinner::start(ui, &t("doctor.spinner.asking_model"));

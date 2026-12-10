@@ -1,13 +1,12 @@
 use crate::{
     auth,
     compaction::{self, CompactionReason},
-    config::{Config, ContextConfig, DreamConfig, SkillsConfig},
+    config::{Config, ContextConfig, DreamConfig, ModelsConfig, SkillsConfig},
     context::{
         ContextWindowSource, TokenUsage, UsageAnchor, estimate_request_tokens, is_context_overflow,
-        resolve_capabilities,
     },
     i18n::{t, tr},
-    model, openai,
+    model, models, openai,
     runtime::{Activity, RunCancelled, is_cancelled, lock_workspace, now_ms},
     session::{self, CompactionRecord, IndexedMessage},
     skills,
@@ -59,6 +58,7 @@ pub struct Settings {
     pub openai_auth_base: String,
     pub allow_write: bool,
     pub context: ContextConfig,
+    pub models: ModelsConfig,
     pub dream: DreamConfig,
     pub skills: SkillsConfig,
     pub web_enabled: bool,
@@ -85,6 +85,7 @@ impl Settings {
             openai_auth_base: config.openai_auth_base.clone(),
             allow_write: config.allow_write,
             context: config.context.clone(),
+            models: config.models.clone(),
             dream: config.dream.clone(),
             skills: config.skills.clone(),
             web_enabled: config.web_enabled,
@@ -406,7 +407,16 @@ pub(crate) async fn call_model_direct(
     } else {
         None
     };
-    call_model(settings, choice, key.as_deref(), prompt, stream, cancel).await
+    call_model(
+        settings,
+        choice,
+        key.as_deref(),
+        prompt,
+        stream,
+        cancel,
+        None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -427,11 +437,14 @@ async fn run_loop_internal(
         Mode::Awake => settings.awake_model(),
         Mode::Dreaming => settings.dream_model(),
     };
-    let capabilities = resolve_capabilities(
+    let is_primary_model = choice.provider == settings.provider && choice.model == settings.model;
+    let capabilities = models::resolve_capabilities_async(
+        settings,
         &choice.provider,
         &choice.model,
-        settings.context.window_tokens,
-    );
+        is_primary_model,
+    )
+    .await;
     if capabilities.window_source == ContextWindowSource::FallbackConservative
         && let Some(diag) = &capabilities.diagnostic
     {
@@ -485,7 +498,7 @@ async fn run_loop_internal(
         &settings.sessions,
         tools::Policy {
             allow_write: settings.allow_write,
-            supports_vision: model::supports_image_input(&choice.provider, &choice.model),
+            supports_vision: capabilities.image_support != model::ImageSupport::Unsupported,
             model_label: format!("{}/{}", choice.provider, choice.model),
         },
     )?
@@ -754,6 +767,7 @@ async fn run_loop_internal(
             },
             stream,
             options.cancel.as_ref(),
+            Some(capabilities.image_support),
         )
         .await;
 
@@ -1334,6 +1348,7 @@ fn sanitize_message_for_history(message: &Value) -> Value {
 
 /// Calls the configured provider, aborting promptly on in-process activity or
 /// cross-process `nico task cancel` flag.
+#[allow(clippy::too_many_arguments)]
 async fn call_model_with_cancel_watch(
     settings: &Settings,
     session_id: &str,
@@ -1342,6 +1357,7 @@ async fn call_model_with_cancel_watch(
     prompt: model::Prompt<'_>,
     stream: bool,
     cancel: Option<&(Activity, u64)>,
+    resolved_image_support: Option<model::ImageSupport>,
 ) -> Result<Value> {
     let home = settings.home.clone();
     let sid = session_id.to_owned();
@@ -1355,7 +1371,7 @@ async fn call_model_with_cancel_watch(
         }
     };
     tokio::select! {
-        res = call_model(settings, choice, key, prompt, stream, cancel) => res,
+        res = call_model(settings, choice, key, prompt, stream, cancel, resolved_image_support) => res,
         _ = cancel_file_waiter => Err(RunCancelled.into()),
     }
 }
@@ -1368,6 +1384,7 @@ async fn call_model(
     prompt: model::Prompt<'_>,
     stream: bool,
     cancel: Option<&(Activity, u64)>,
+    resolved_image_support: Option<model::ImageSupport>,
 ) -> Result<Value> {
     let request = async {
         let mut response = if let Some(key) = key {
@@ -1378,6 +1395,7 @@ async fn call_model(
                 stream,
                 &choice.model,
                 settings.timeout,
+                resolved_image_support,
             )
             .await?
         } else {
@@ -1391,7 +1409,13 @@ async fn call_model(
                 dir,
                 settings.timeout,
             )?
-            .complete_with_tools(&choice.model, &choice.effort, prompt, stream)
+            .complete_with_tools(
+                &choice.model,
+                &choice.effort,
+                prompt,
+                stream,
+                resolved_image_support,
+            )
             .await?
         };
         response["_provider"] = json!(choice.provider);

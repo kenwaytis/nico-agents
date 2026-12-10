@@ -77,7 +77,7 @@ curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.6.0
+curl -fsSL .../install.sh | bash -s -- --version v0.6.1
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -118,7 +118,7 @@ is written to the configuration as soon as it has been verified.
     3. 繁體中文
     4. 日本語
 
-  Welcome to Nico  v0.6.0
+  Welcome to Nico  v0.6.1
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -240,6 +240,17 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
   continuously acquires, refines, consolidates, specializes, and recoverably
   archives (`skills/.archived/`) skills from real experience. See
   [SKILLS.md](SKILLS.md).
+- **Dynamic Provider Model Discovery (v0.6.1).** *The provider is the source of
+  truth for model capabilities.* Nico dynamically fetches model catalogs from
+  DeepSeek (`GET /models`) and OpenAI ChatGPT/Codex subscriptions
+  (`GET /codex/models?client_version=...`), caches them as atomic, secret-free JSON
+  files under `<state>/models/<provider>.json` (24-hour default TTL, failure
+  backoff, corruption recovery, endpoint/account scope isolation), and resolves
+  Awake, Dreaming, and Compaction capabilities independently. Use `nico models`
+  (`--refresh`, `--provider`, `--all`, `--json`) to inspect or refresh catalogs,
+  and `[models.<provider>."<model>"]` for per-model overrides. If you pinned
+  `context.window_tokens` manually in v0.6.0, run
+  `nico config set context.window_tokens auto` to restore dynamic discovery.
 - **Continuous Agent Runtime & Automatic Context Compaction (v0.6.0).** *Bound
   the context, not the agent.* Nico has no artificial model-call, tool-call,
   or fixed session-turn limits. Both Awake and Dreaming share model-aware
@@ -285,10 +296,20 @@ workspace = "/home/you/.local/share/nico-agents/workspace"   # documents
 # allow_write = true           # legacy v0.3 flag; `false` blocks startup in v0.4.0
 
 [context]
-window_tokens = "auto"         # or explicit integer token window
+window_tokens = "auto"         # dynamic provider discovery; integer overrides primary model only
 core_token_budget = 6000
 document_bytes = 12288
 skills_index_bytes = 4000
+
+[models]
+cache_ttl_secs = 86400         # model catalog refresh interval in seconds (300..604800)
+
+# Optional per-provider / per-model explicit capability overrides
+# (takes precedence over legacy `context.window_tokens` and provider metadata):
+# [models.deepseek."deepseek-flash"]
+# context_window = 1048576
+# max_output_tokens = 393216
+# input_modalities = ["text", "image"]
 
 [context.compaction]
 enabled = true
@@ -557,7 +578,7 @@ startup rather than silently enabling `bash`, requiring explicit confirmation
 If GitHub downloads time out (for example on a mainland China VPS), use a proxy
 that you trust. `ghfast.top` is an example, not a built-in default. The commands
 below also migrate v0.4.1/v0.4.2: their updater cannot reliably use a download
-mirror, so rerun the **v0.6.0 installer** once as the original deployment user
+mirror, so rerun the **v0.6.1 installer** once as the original deployment user
 (root for a root system service). Existing installations are upgraded in place
 using their normal `HOME`/XDG/`NICO_CONFIG`; omit `--no-setup` for guided setup on
 a new machine, or run `nico setup` later. If the proxy cannot serve the installer
@@ -570,9 +591,9 @@ script, transfer `install.sh` from a trusted connection and use the same flags.
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.0/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.1/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.6.0 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.1 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -623,7 +644,7 @@ source. Release signatures are not part of this version.
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.6.0`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.6.1`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes

@@ -55,6 +55,7 @@ fn settings(
         openai_auth_base: deepseek_base.to_owned(),
         allow_write: true,
         context: nico_agents::config::ContextConfig::default(),
+        models: nico_agents::config::ModelsConfig::default(),
         dream: nico_agents::config::DreamConfig::default(),
         skills: nico_agents::config::SkillsConfig::default(),
         web_enabled: false,

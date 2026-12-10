@@ -1,6 +1,6 @@
 use crate::i18n::{t, tr};
 use anyhow::{Context, Result, bail};
-use std::{env, path::PathBuf};
+use std::{collections::BTreeMap, env, path::PathBuf};
 
 pub const DEFAULT_DEEPSEEK_BASE: &str = "https://api.deepseek.com";
 pub const DEFAULT_OPENAI_BASE: &str = "https://chatgpt.com/backend-api";
@@ -67,6 +67,62 @@ impl Default for ContextConfig {
 pub struct SkillsConfig {
     /// Additional external read-only skill directories (never scanned by default).
     pub extra_dirs: Vec<PathBuf>,
+}
+
+/// Default dynamic model catalog cache TTL (24 hours).
+pub const DEFAULT_MODEL_CACHE_TTL_SECS: u64 = 86_400;
+
+/// Explicit per-(provider, model) capability overrides from `[models.<provider>."<model>"]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelOverride {
+    pub context_window: Option<usize>,
+    pub effective_context_window: Option<usize>,
+    pub max_output_tokens: Option<usize>,
+    pub input_modalities: Option<Vec<String>>,
+}
+
+impl ModelOverride {
+    pub fn is_empty(&self) -> bool {
+        self.context_window.is_none()
+            && self.effective_context_window.is_none()
+            && self.max_output_tokens.is_none()
+            && self.input_modalities.is_none()
+    }
+}
+
+/// Dynamic model discovery & per-model override configuration (`[models]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelsConfig {
+    /// Automatic catalog refresh interval in seconds (default 86400 = 24 hours).
+    pub cache_ttl_secs: u64,
+    /// Per-(provider, model) explicit capability overrides.
+    pub overrides: BTreeMap<(String, String), ModelOverride>,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        Self {
+            cache_ttl_secs: DEFAULT_MODEL_CACHE_TTL_SECS,
+            overrides: BTreeMap::new(),
+        }
+    }
+}
+
+impl ModelsConfig {
+    pub fn override_for(&self, provider: &str, model: &str) -> Option<&ModelOverride> {
+        self.overrides
+            .get(&(provider.to_owned(), model.to_owned()))
+            .or_else(|| {
+                let p = provider.trim().to_ascii_lowercase();
+                let m = model.trim().to_ascii_lowercase();
+                self.overrides
+                    .iter()
+                    .find(|((kp, km), _)| {
+                        kp.eq_ignore_ascii_case(&p) && km.eq_ignore_ascii_case(&m)
+                    })
+                    .map(|(_, v)| v)
+            })
+    }
 }
 
 /// Configuration of daily Session Rotation and Dreaming.
@@ -139,6 +195,7 @@ pub struct Config {
     pub openai_auth_base: String,
     pub allow_write: bool,
     pub context: ContextConfig,
+    pub models: ModelsConfig,
     pub dream: DreamConfig,
     pub skills: SkillsConfig,
     pub web_enabled: bool,
@@ -305,7 +362,7 @@ fn parse_window_tokens(context: &Reader<'_>) -> Result<Option<usize>> {
             "context.window_tokens",
             n,
             4_096,
-            2_000_000,
+            10_000_000,
         )?));
     }
     match context.table.and_then(|t| t.get("window_tokens")) {
@@ -322,7 +379,7 @@ fn parse_window_tokens(context: &Reader<'_>) -> Result<Option<usize>> {
                 "context.window_tokens",
                 n,
                 4_096,
-                2_000_000,
+                10_000_000,
             )?))
         }
         Some(_) => bail!("{}", t("config.err.window_tokens")),
@@ -512,6 +569,7 @@ impl Config {
             .section("web")
             .boolean("NICO_WEB_ENABLED", "enabled")?
             .unwrap_or(true);
+        let models = parse_models_config(&top, data)?;
         let skills = parse_skills_config(data)?;
         let dream = top.section("dream");
         // Detect removed v0.2–v0.5 execution-limit keys so existing configs
@@ -608,12 +666,121 @@ impl Config {
                 .boolean("NICO_ALLOW_WRITE", "allow_write")?
                 .unwrap_or(true),
             context,
+            models,
             dream,
             skills,
             web_enabled,
             deprecated_keys,
         })
     }
+}
+
+fn parse_models_config(top: &Reader<'_>, data: &toml::Value) -> Result<ModelsConfig> {
+    let models_sec = top.section("models");
+    let cache_ttl_secs = match models_sec.integer("NICO_MODELS_CACHE_TTL_SECS", "cache_ttl_secs")? {
+        Some(value) => bounded_u64(
+            "models.cache_ttl_secs",
+            u64::try_from(value).with_context(|| {
+                tr(
+                    "config.err.field_int",
+                    &[("field", &"models.cache_ttl_secs")],
+                )
+            })?,
+            300,
+            604_800,
+        )?,
+        None => DEFAULT_MODEL_CACHE_TTL_SECS,
+    };
+
+    let mut overrides = BTreeMap::new();
+    if let Some(section) = data.get("models") {
+        let table = section
+            .as_table()
+            .with_context(|| tr("config.err.field_table", &[("field", &"models")]))?;
+        for provider in ["deepseek", "openai"] {
+            let Some(provider_val) = table.get(provider) else {
+                continue;
+            };
+            let provider_table = provider_val.as_table().with_context(|| {
+                let field = format!("models.{provider}");
+                tr("config.err.field_table", &[("field", &field)])
+            })?;
+            for (model_id, model_val) in provider_table {
+                let model_table = model_val.as_table().with_context(|| {
+                    let field = format!("models.{provider}.{model_id}");
+                    tr("config.err.field_table", &[("field", &field)])
+                })?;
+                let parse_opt_usize =
+                    |key: &str, min: usize, max: usize| -> Result<Option<usize>> {
+                        let Some(val) = model_table.get(key) else {
+                            return Ok(None);
+                        };
+                        let field = format!("models.{provider}.{model_id}.{key}");
+                        let raw = val
+                            .as_integer()
+                            .with_context(|| tr("config.err.field_int", &[("field", &field)]))?;
+                        let n = usize::try_from(raw)
+                            .with_context(|| tr("config.err.field_int", &[("field", &field)]))?;
+                        Ok(Some(bounded_usize(&field, n, min, max)?))
+                    };
+                let context_window = parse_opt_usize("context_window", 4_096, 10_000_000)?;
+                let effective_context_window =
+                    parse_opt_usize("effective_context_window", 4_096, 10_000_000)?;
+                if let (Some(cw), Some(ew)) = (context_window, effective_context_window)
+                    && ew > cw
+                {
+                    let field = format!("models.{provider}.{model_id}.effective_context_window");
+                    bail!(
+                        "{}",
+                        tr(
+                            "config.err.range",
+                            &[
+                                ("name", &field),
+                                ("min", &4_096usize),
+                                ("max", &cw),
+                                ("value", &ew)
+                            ]
+                        )
+                    );
+                }
+                let max_output_tokens = parse_opt_usize("max_output_tokens", 256, 2_000_000)?;
+                let input_modalities = if let Some(val) = model_table.get("input_modalities") {
+                    let field = format!("models.{provider}.{model_id}.input_modalities");
+                    let arr = val
+                        .as_array()
+                        .with_context(|| tr("config.err.field_array", &[("field", &field)]))?;
+                    let mut list = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        let text = item
+                            .as_str()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .with_context(|| tr("config.err.field_array", &[("field", &field)]))?;
+                        if !list.contains(&text) {
+                            list.push(text);
+                        }
+                    }
+                    Some(list)
+                } else {
+                    None
+                };
+                let entry = ModelOverride {
+                    context_window,
+                    effective_context_window,
+                    max_output_tokens,
+                    input_modalities,
+                };
+                if !entry.is_empty() {
+                    overrides.insert((provider.to_owned(), model_id.clone()), entry);
+                }
+            }
+        }
+    }
+
+    Ok(ModelsConfig {
+        cache_ttl_secs,
+        overrides,
+    })
 }
 
 fn parse_skills_config(data: &toml::Value) -> Result<SkillsConfig> {

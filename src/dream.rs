@@ -737,6 +737,7 @@ mod tests {
             openai_auth_base: "http://127.0.0.1:1".into(),
             allow_write: true,
             context: ContextConfig::default(),
+            models: crate::config::ModelsConfig::default(),
             dream: DreamConfig::default(),
             skills: crate::config::SkillsConfig::default(),
             web_enabled: false,

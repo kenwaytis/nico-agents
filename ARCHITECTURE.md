@@ -50,7 +50,8 @@ Modules:
 | `src/paths.rs` | XDG paths, `~` expansion, atomic file replacement, removal boundaries |
 | `src/config.rs` | Configuration file plus environment overrides, validated ranges |
 | `src/agent.rs` | Continuous agent loop for both modes: incremental persistence, in-loop compaction, overflow recovery, stuck-loop guard, cancellation, crash resume |
-| `src/context.rs` | Model capability & context window registry, provider usage parsing, calibrated token estimation, threshold calculation, overflow detection |
+| `src/context.rs` | Unified model capability structure, provider usage parsing, calibrated token estimation, effective-window compaction threshold calculation, overflow detection |
+| `src/models.rs` | Dynamic provider model discovery (DeepSeek `/models`, OpenAI Codex `/codex/models`), atomic local file cache (`<state>/models/<provider>.json`), auth/endpoint scope isolation, TTL & failure backoff, built-in offline fallback, field-level capability resolution |
 | `src/compaction.rs` | Unified Context Compaction engine shared by Awake & Dreaming: atomic tool-pair splitting, tool-free summarization, chunked fallback, manual compaction |
 | `src/task.rs` | Incremental per-session task state (`<state>/tasks/<session>.json`), side-effect-aware crash recovery, file-based cross-process cancellation |
 | `src/lifecycle.rs` | Calendar-driven Daily Session Rotation state machine (`<state>/daily-state.json`), active session resolution, archiving, missed-day catch-up |
@@ -457,6 +458,10 @@ Runtime state, outside the workspace:
 
 ```text
 <state>/
+├── models/
+│   ├── deepseek.json          # cached DeepSeek /models catalog (0600, no secrets, rebuildable)
+│   ├── openai.json            # cached OpenAI Codex /codex/models catalog (0600, no secrets)
+│   └── <provider>.lock        # cross-process refresh lock
 ├── dreams/<run-id>.jsonl      # Dreaming transcripts
 ├── dreams/<run-id>.json       # Dreaming run metadata
 ├── tasks/<session>.json       # incremental task execution & recovery state (0600)
@@ -716,3 +721,55 @@ dependencies.
 tokenizer or timezone crate dependency, introducing SQLite/vector DBs for
 session indexing, reusing the full Dreaming agent loop for short-term Compaction,
 or introducing a workflow engine / IPC daemon for task recovery and cancellation.
+
+### D22 — Dynamic Provider Model Discovery & Local File Cache (v0.6.1)
+
+**Requirement:** new models released by DeepSeek (e.g. `deepseek-flash` / `deepseek-v4-pro`
+with 1,048,576-token windows) and OpenAI ChatGPT/Codex subscriptions (e.g. `gpt-6.2-sol`
+500K vs `gpt-6.2-astra` 272K) must be recognized automatically with accurate context windows,
+modalities, and reasoning options without requiring a Nico release or mis-falling back to
+32,768 tokens.
+
+**Decision:** establish **The provider is the source of truth for model capabilities** in
+`src/models.rs` collaborating with `src/context.rs`:
+
+1. **Live provider catalog adapters**:
+   - DeepSeek: `GET {deepseek_base}/models` reusing the existing Bearer key and HTTP client,
+     parsing `id`, `name`, `context_window`, `max_output_tokens`, `input_modalities`,
+     `output_modalities`, and `effort.{supported_levels,default_level}`.
+   - OpenAI ChatGPT/Codex: `GET {openai_base}/codex/models?client_version=1.0.0` reusing
+     `openai::Client`'s OAuth token refresh (single 401 retry), `chatgpt-account-id`,
+     `originator: pi`, and `ETag`/`If-None-Match` (`304 Not Modified`), parsing `slug`,
+     `display_name`, `context_window` / `max_context_window`, `effective_context_window_percent`,
+     `auto_compact_token_limit`, `input_modalities`, `supported_reasoning_levels`,
+     `default_reasoning_level`, `supports_parallel_tool_calls`, `visibility`, `supported_in_api`,
+     and `priority`.
+   - Omitted fields remain explicitly unknown (`None` / `CapabilityState::Unknown`); unknown
+     upstream fields are ignored cleanly.
+2. **Local rebuildable JSON cache (`<state>/models/<provider>.json`)**:
+   - Atomic `0600` writes guarded by per-provider `<provider>.lock` (`flock`), versioned
+     (`version: 1`), scoped by normalized `endpoint` plus a one-way salted SHA-256 fingerprint
+     of the active credential/account (never storing API keys, OAuth tokens, or raw account IDs).
+   - Default 24-hour refresh TTL (`[models] cache_ttl_secs`, 300..604800), exponential failure
+     backoff (5 min..60 min), never overwriting a valid cache on network/HTTP errors, and
+     automatic corruption recovery.
+   - Refreshes automatically on setup/auth, `nico config set` model/provider changes, first
+     encounter of an unknown model, `nico models --refresh`, and via a lightweight non-blocking
+     background scheduler in `nico serve`. Offline `nico status` and `nico doctor` never hit
+     the network.
+3. **Field-level 5-tier capability resolution & per-role isolation**:
+   - Priority: (1) per-model user override `[models.<provider>."<model>"]` > legacy
+     `context.window_tokens` (scoped strictly to the primary Awake model, never leaking onto
+     distinct Dreaming/Compaction models) > (2) fresh provider metadata (`provider`) >
+     (3) stale/offline cached provider metadata (`cached`) > (4) verified built-in fallback
+     table (`builtin`) > (5) conservative 32,768-token fallback (`fallback`).
+   - Awake, Dreaming, and Compaction resolve their own `(provider, model)` independently.
+     Practical per-request `output_reserve_tokens` is bounded (512..16,384) and never deducts
+     the model's full `max_output_tokens` (e.g. 393,216). Compaction chunking splits strictly
+     by token estimate (ASCII + CJK safe) and dynamically accounts for rolling summary size
+     when a smaller compaction model summarizes a larger Awake session.
+
+**Rejected:** expanding static model tables as the primary source of truth, guessing model
+capacities from model-name substrings (`flash`/`pro`/`v4`), querying `/models` before every
+LLM request, blocking `nico status` or offline `nico doctor` on network I/O, or silently
+deleting user `context.window_tokens` overrides on upgrade.

@@ -19,6 +19,7 @@ Commands:
   uninstall             Remove the program, keeping your data (--purge)
   dream                 Run one Dreaming pass now (--force)
   compact               Inspect context usage or compact the active session
+  models                Inspect or refresh discovered provider models (--refresh, --json)
   task                  Inspect running/recovery task status or cancel a task
   skills                Manage Agent Skills (list, show, validate, install, enable, disable, remove, migrate)
   workspace             Show or initialize the workspace (compatibility)
@@ -30,7 +31,7 @@ Global options:
       --lang <code>     Interface language: en, zh-CN, zh-TW, ja
       --no-color        Never colour the output
       --ascii           Plain ASCII output (no Unicode art)
-      --json            Machine-readable output (status, doctor)
+      --json            Machine-readable output (status, doctor, models, compact, task, skills)
 
 Docs and issues: https://github.com/kenwaytis/nico-agents
 
@@ -87,7 +88,7 @@ nico config unset <key>         remove a saved release source
 Edits rewrite only the affected key; comments and unknown keys stay.
 Keys: language, provider, model, reasoning_effort, timeout_secs, home, workspace,
 sessions, allow_write, deepseek_base, openai_base, openai_auth_base,
-context.*, dream.*, skills.extra_dirs, update.api_url, update.download_url (see `nico config` for the full list).
+context.*, models.*, dream.*, skills.extra_dirs, update.api_url, update.download_url (see `nico config` for the full list).
 
 '''
 auth = '''
@@ -193,6 +194,18 @@ nico compact --json               machine-readable output
 Raw session history is never deleted; compaction appends a Compaction Record.
 
 '''
+models = '''
+nico models — inspect or refresh dynamic provider model catalogs
+
+nico models                        show cached/discovered models and active capabilities
+nico models --refresh              fetch the latest model catalog from the provider(s)
+nico models --provider deepseek    filter to one provider (deepseek or openai)
+nico models --all                  include hidden provider models
+nico models --json                 machine-readable output
+
+Model metadata is cached locally under <state>/models/<provider>.json (never stores credentials).
+
+'''
 task = '''
 nico task — inspect or cancel long-running tasks
 
@@ -255,6 +268,8 @@ config_unknown = "unknown config command `{cmd}`; usage: nico config [path|edit|
 lines_number = "--lines needs a number"
 dream_extra = "unexpected argument `{arg}`; usage: nico dream [--force]"
 compact_extra = "unexpected argument `{arg}`; usage: nico compact [session] [--status] [--json]"
+models_provider = "unsupported provider `{provider}`; expected deepseek or openai"
+models_extra = "unexpected argument `{arg}`; usage: nico models [--provider deepseek|openai] [--refresh] [--all] [--json]"
 task_extra = "unexpected argument `{arg}`; usage: nico task [status|cancel] [session] [--json]"
 task_unknown = "unknown task action `{action}`; usage: nico task [status|cancel] [session] [--json]"
 workspace_unknown = "unknown workspace command `{cmd}`; usage: nico workspace [init|status]"
@@ -323,7 +338,9 @@ env_int = "{name} must be an integer"
 field_int = "configuration value `{field}` must be an integer"
 env_float = "{name} must be a number"
 field_float = "configuration value `{field}` must be a number"
-window_tokens = "context.window_tokens must be `auto` or an integer (4096..2000000)"
+field_table = "configuration value `{field}` must be a TOML table"
+field_array = "configuration value `{field}` must be an array of strings"
+window_tokens = "context.window_tokens must be `auto` or an integer (4096..10000000)"
 compaction_provider = "context.compaction.provider must be deepseek or openai"
 compaction_ratios = "context.compaction.target_ratio must be smaller than context.compaction.threshold"
 dream_schedule = "invalid dream.schedule `{value}`; expected HH:MM (00:00..23:59)"
@@ -508,6 +525,7 @@ file = "File"
 provider = "Provider"
 permissions = "Permissions"
 context_window = "Context window"
+window_override = "Window override"
 legacy_config = "Legacy config"
 state_dir = "State directory"
 workspace = "Workspace"
@@ -523,6 +541,11 @@ skills_invalid = "Invalid skills"
 skills_legacy = "Legacy skills"
 skills_sources = "Sources"
 credential = "Credential"
+model_catalog = "Model catalog"
+model_availability = "Model availability"
+reasoning_effort = "Reasoning effort"
+dream_model_window = "Dream model window"
+compaction_model_window = "Compaction model window"
 live_request = "Live request"
 wechat_cred = "WeChat credential"
 owner_binding = "Owner binding"
@@ -580,6 +603,18 @@ dir_missing = "{path} does not exist"
 dir_not_dir = "{path} is not a directory"
 dir_writable = "{path} (writable)"
 perms_open = "{mode} on {path} (group/other can read)"
+window_override_matches = "context.window_tokens is manually pinned to {window} (matches provider catalog)"
+window_override_conflict = "context.window_tokens override ({override}) differs from provider catalog ({provider})"
+window_override_suspicious = "context.window_tokens is manually pinned to a very small value ({window} tokens)"
+window_override_manual = "context.window_tokens is manually pinned to {window} for the primary model"
+catalog_fresh = "{provider}: {count} models (updated {updated})"
+catalog_stale = "{provider}: stale cache with {count} models (updated {updated})"
+catalog_scope_mismatch = "{provider}: cached catalog belongs to a different endpoint or account"
+catalog_corrupted = "{provider}: cache file is corrupted ({reason})"
+catalog_missing = "{provider}: no local model catalog cache yet"
+model_unavailable = "{provider}/{model} is marked unavailable in the provider catalog"
+effort_unsupported = "reasoning_effort `{effort}` is not advertised for {model} (supported: {supported})"
+role_model_fallback = "{provider}/{model} is using conservative fallback ({window} tokens)"
 
 [doctor.advice]
 root = "Use a dedicated non-root account if you want OS-level privilege isolation"
@@ -602,8 +637,12 @@ perms_open = "chmod it to 700 (directories) or 600 (files)"
 skills_conflicts = "Run `nico skills validate` and disable one copy with `nico skills disable <name> --source <source>`"
 skills_validate = "Run `nico skills validate` to inspect invalid skills"
 skills_migrate = "Run `nico skills migrate` to preview, then `nico skills migrate --apply` to upgrade safely"
-context_window_fallback = "Set `nico config set context.window_tokens <N>` if your model supports a larger context window"
-legacy_config = "Optional: remove obsolete keys with `nico config unset <key>` (they have no effect in v0.6.0)"
+context_window_fallback = "Run `nico models --refresh` to discover provider capabilities, or configure a per-model override under `[models.<provider>.\"<model>\"]`"
+window_override_auto = "Run `nico config set context.window_tokens auto` (or `nico config unset context.window_tokens`) to use dynamic model discovery"
+models_refresh = "Run `nico models --refresh` to update the local model catalog cache"
+models_list = "Run `nico models` to inspect currently available models"
+effort_set = "Update it with `nico config set reasoning_effort <level>`"
+legacy_config = "Optional: remove obsolete keys with `nico config unset <key>` (they have no effect in v0.6+)"
 task_blocked = "Inspect with `nico task status` (and `nico quarantine list` for WeChat) before resuming or cancelling"
 
 [doctor.detail.legacy_docs]
@@ -699,10 +738,17 @@ fail_reenter = "Enter the credentials again"
 fail_keep = "Keep the configuration unverified"
 fail_stop = "Stop here (configuration is kept)"
 stopped = "setup stopped before verification; run `nico setup` again when the credentials work"
+fetching_catalog = "fetching available models from provider"
+catalog_cached_fallback = "Could not refresh live model catalog ({error}); showing cached models."
+catalog_manual_fallback = "Could not fetch provider model catalog ({error}); enter a model ID manually."
+select_question = "Choose a model"
+manual_choice = "Enter model ID manually"
+effort_question = "Choose reasoning effort for {model}"
+effort_default_hint = "provider default"
 
 [setup.provider]
 deepseek = "DeepSeek — API key"
-deepseek_hint = "deepseek-chat and friends"
+deepseek_hint = "dynamic DeepSeek API catalog"
 openai = "OpenAI — ChatGPT subscription"
 openai_hint = "OAuth device login"
 
@@ -753,7 +799,6 @@ desc_2 = "Dreaming uses your configured model and may consume model quota."
 confirm = "May Nico dream?"
 inherit_confirm = "Use the same model as conversation?"
 provider_question = "Which provider should dream?"
-model_prompt = "Dreaming model name"
 enabled_msg = "Dreaming enabled"
 disabled_msg = "Dreaming disabled"
 
@@ -1426,3 +1471,18 @@ usage = "Usage: /skill <name> [message]"
 not_found = "Skill `{name}` was not found. Run `nico skills list` to see available skills."
 disabled = "Skill `{name}` is currently disabled. Enable it with `nico skills enable {name}`."
 invalid = "Skill `{name}` is invalid and cannot be activated. Inspect it with `nico skills validate {name}`."
+
+[models]
+title = "Nico models"
+provider_meta = "{source} · {status} · updated {updated}"
+refresh_failed = "Refresh failed ({error}); showing last known local data if available."
+empty = "No models cached for this provider. Run `nico models --refresh` after configuring credentials."
+unknown_ctx = "context unknown"
+
+[models.active]
+awake = "Awake"
+dreaming = "Dreaming"
+compaction = "Compaction"
+
+[models.spinner]
+refreshing = "refreshing {provider} model catalog"

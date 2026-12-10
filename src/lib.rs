@@ -21,6 +21,7 @@ pub mod ilink;
 pub mod install;
 pub mod lifecycle;
 pub mod model;
+pub mod models;
 pub mod openai;
 pub mod paths;
 pub mod prompt;

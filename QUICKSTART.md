@@ -19,7 +19,7 @@ Install in a chosen language, without the setup step, or a specific release:
 ```sh
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.6.0
+curl -fsSL .../install.sh | bash -s -- --version v0.6.1
 ```
 
 Switch or inspect the interface language at any time (priority: `--lang` > `NICO_LANG` > `config.toml` > `en`):
@@ -43,9 +43,9 @@ original HOME/XDG/`NICO_CONFIG` (root for a root-managed service).
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.0/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.1/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.6.0 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.1 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -63,6 +63,7 @@ see [Release sources on restricted networks](README.md#release-sources-on-restri
 
 ```sh
 nico status          # is it running, context usage, compaction, next rotation
+nico models          # inspect or refresh dynamically discovered provider models
 nico compact         # manually compact active session context (or --status)
 nico task status     # inspect running/blocked tasks (`nico task cancel` to stop)
 nico logs --follow   # the service log
@@ -105,7 +106,7 @@ See the [Web Tools guide](README.md#web-tools) for details.
 | `~/.config/nico-agents/config.toml` | configuration (never secrets) |
 | `~/.local/share/nico-agents/workspace/` | identity, memory, knowledge, skills, conversation records |
 | `~/.local/share/nico-agents/credentials/` | keys, tokens and channel state (0700) |
-| `~/.local/state/nico/` | Dreaming checkpoint, run records, locks |
+| `~/.local/state/nico/` | Dreaming checkpoint, model catalog cache, run records, locks |
 
 Everything except the credentials is a document you can read and edit with any
 text editor, without Nico running.

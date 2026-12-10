@@ -13,7 +13,7 @@ use crate::{
     config::Config,
     configure, doctor, dream, i18n,
     ilink::{self, Endpoint},
-    install, paths, service, setup, skills, state, status, uninstall, update,
+    install, models, paths, service, setup, skills, state, status, uninstall, update,
     ux::{Accent, Depth, Ui},
 };
 use anyhow::{Context, Result, bail};
@@ -71,6 +71,12 @@ pub enum Command {
     Compact {
         session: Option<String>,
         status: bool,
+        json: bool,
+    },
+    Models {
+        provider: Option<String>,
+        refresh: bool,
+        all: bool,
         json: bool,
     },
     Task {
@@ -311,6 +317,29 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
             Ok(Command::Compact {
                 session,
                 status,
+                json,
+            })
+        }
+        "models" | "model" => {
+            if help {
+                return Ok(Command::Help(Some("models".into())));
+            }
+            let refresh = take_flag(&mut args, &["--refresh", "-r"]);
+            let all = take_flag(&mut args, &["--all", "-a"]);
+            let json = take_flag(&mut args, &["--json"]);
+            let provider = take_value(&mut args, &["--provider", "-p"])?;
+            if let Some(p) = &provider
+                && !matches!(p.as_str(), "deepseek" | "openai")
+            {
+                bail!("{}", tr("cli.err.models_provider", &[("provider", p)]));
+            }
+            if let Some(extra) = args.first() {
+                bail!("{}", tr("cli.err.models_extra", &[("arg", extra)]));
+            }
+            Ok(Command::Models {
+                provider,
+                refresh,
+                all,
                 json,
             })
         }
@@ -565,6 +594,7 @@ pub async fn main() -> Result<i32> {
             Command::Status { .. }
                 | Command::Doctor { .. }
                 | Command::Compact { .. }
+                | Command::Models { .. }
                 | Command::Task { .. }
                 | Command::Skills(
                     SkillsCommand::List { .. }
@@ -669,8 +699,36 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             } else {
                 bail!("{}", t("cli.err.config_set_batch"));
             };
-            for (key, _) in values {
-                report_config_change(&ui, &key, &path, i18n::key("config.saved"));
+            for (key, _) in &values {
+                report_config_change(&ui, key, &path, i18n::key("config.saved"));
+            }
+            // Best-effort refresh when switching provider, model, or endpoint so
+            // dynamic capabilities are ready immediately without failing offline edits.
+            let triggers_refresh = values.iter().any(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "provider"
+                        | "model"
+                        | "deepseek_base"
+                        | "openai_base"
+                        | "dream.provider"
+                        | "dream.model"
+                        | "context.compaction.provider"
+                        | "context.compaction.model"
+                )
+            });
+            if triggers_refresh && let Ok(current) = settings() {
+                let awake = current.awake_model();
+                models::refresh_best_effort(&current, &awake.provider, Some(&awake.model)).await;
+                let dream = current.dream_model();
+                if dream.provider != awake.provider || dream.model != awake.model {
+                    models::refresh_best_effort(&current, &dream.provider, Some(&dream.model))
+                        .await;
+                }
+                let comp = current.compaction_model(agent::Mode::Awake);
+                if comp.provider != awake.provider || comp.model != awake.model {
+                    models::refresh_best_effort(&current, &comp.provider, Some(&comp.model)).await;
+                }
             }
             if !release_only && running_service() {
                 crate::ux::line(format!("  {}", ui.warn(&t("config.service_old"))));
@@ -684,6 +742,7 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
                     key.as_str(),
                     "skills.extra_dirs"
                         | "context.window_tokens"
+                        | "models.cache_ttl_secs"
                         | "context.compaction.provider"
                         | "context.compaction.model"
                         | "context.compaction.reasoning_effort"
@@ -733,6 +792,12 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             status,
             json,
         } => compact_command(&ui, session.as_deref(), status, json).await,
+        Command::Models {
+            provider,
+            refresh,
+            all,
+            json,
+        } => models_command(&ui, provider.as_deref(), refresh, all, json).await,
         Command::Task {
             action,
             session,
@@ -907,10 +972,16 @@ async fn auth_command(ui: &Ui, target: &str) -> Result<i32> {
     match target {
         "deepseek" => {
             auth::set_deepseek()?;
+            if let Ok(current) = settings() {
+                models::refresh_best_effort(&current, "deepseek", None).await;
+            }
             Ok(OK)
         }
         "openai" => {
             crate::openai::login().await?;
+            if let Ok(current) = settings() {
+                models::refresh_best_effort(&current, "openai", None).await;
+            }
             Ok(OK)
         }
         "ilink" | "wechat" => {
@@ -1355,10 +1426,12 @@ async fn compact_command(
             .unwrap_or_else(|| "terminal".to_owned()),
     };
 
-    let caps = crate::context::resolve_capabilities(
+    let caps = crate::models::resolve_capabilities_offline(
+        &settings,
         &settings.provider,
         &settings.model,
-        settings.context.window_tokens,
+        true,
+        crate::runtime::now_ms(),
     );
     let thresholds = crate::context::compute_thresholds(&caps, &settings.context);
 
@@ -1427,6 +1500,335 @@ async fn compact_command(
         )));
     }
     Ok(OK)
+}
+
+async fn models_command(
+    ui: &Ui,
+    provider_filter: Option<&str>,
+    force_refresh: bool,
+    show_all: bool,
+    json_out: bool,
+) -> Result<i32> {
+    let settings = settings()?;
+    let target_providers: Vec<String> = match provider_filter {
+        Some(p) => vec![p.to_owned()],
+        None => {
+            let mut list = models::configured_providers(&settings);
+            for candidate in ["deepseek", "openai"] {
+                if !list.iter().any(|p| p == candidate)
+                    && (models::provider_has_credentials(&settings, candidate)
+                        || models::cache_path(&settings.home, candidate).is_file())
+                {
+                    list.push(candidate.to_owned());
+                }
+            }
+            list
+        }
+    };
+
+    let mut views = Vec::with_capacity(target_providers.len());
+    let mut had_force_error = false;
+    for provider in &target_providers {
+        if force_refresh {
+            let spinner = if json_out {
+                None
+            } else {
+                Some(crate::ux::Spinner::start(
+                    ui,
+                    &tr("models.spinner.refreshing", &[("provider", provider)]),
+                ))
+            };
+            let result = models::refresh_provider(&settings, provider, true).await;
+            if let Some(s) = spinner {
+                s.stop();
+            }
+            match result {
+                Ok(view) => views.push(view),
+                Err(err) => {
+                    had_force_error = true;
+                    let insp = models::inspect_provider_offline(
+                        &settings,
+                        provider,
+                        crate::runtime::now_ms(),
+                    );
+                    let err_line = setup::one_line(&err);
+                    let (fetched_at_ms, list, source) = match insp.cache {
+                        Some(c)
+                            if c.has_valid_models()
+                                && insp.status != models::CacheStatus::ScopeMismatch =>
+                        {
+                            (Some(c.fetched_at_ms), c.models, "cached")
+                        }
+                        _ => (None, Vec::new(), "none"),
+                    };
+                    views.push(models::ProviderCatalogView {
+                        provider: provider.clone(),
+                        endpoint: insp.endpoint,
+                        cache_status: insp.status,
+                        fetched_at_ms,
+                        refreshed: false,
+                        refresh_error: Some(err_line),
+                        models: list,
+                        source,
+                    });
+                }
+            }
+        } else {
+            let now = crate::runtime::now_ms();
+            let insp = models::inspect_provider_offline(&settings, provider, now);
+            let should_fetch = insp.status != models::CacheStatus::Fresh
+                && models::provider_has_credentials(&settings, provider);
+            if should_fetch {
+                let view = models::refresh_provider(&settings, provider, false)
+                    .await
+                    .unwrap_or_else(|err| {
+                        let err_line = setup::one_line(&err);
+                        models::ProviderCatalogView {
+                            provider: provider.clone(),
+                            endpoint: insp.endpoint.clone(),
+                            cache_status: insp.status.clone(),
+                            fetched_at_ms: insp.cache.as_ref().map(|c| c.fetched_at_ms),
+                            refreshed: false,
+                            refresh_error: Some(err_line),
+                            models: insp
+                                .cache
+                                .as_ref()
+                                .map(|c| c.models.clone())
+                                .unwrap_or_default(),
+                            source: if insp
+                                .cache
+                                .as_ref()
+                                .is_some_and(models::ProviderCatalogCache::has_valid_models)
+                            {
+                                "cached"
+                            } else {
+                                "none"
+                            },
+                        }
+                    });
+                views.push(view);
+            } else {
+                let (fetched_at_ms, list, source) = match insp.cache {
+                    Some(c)
+                        if c.has_valid_models()
+                            && insp.status != models::CacheStatus::ScopeMismatch =>
+                    {
+                        let src = if insp.status == models::CacheStatus::Fresh {
+                            "provider"
+                        } else {
+                            "cached"
+                        };
+                        (Some(c.fetched_at_ms), c.models, src)
+                    }
+                    _ => (None, Vec::new(), "none"),
+                };
+                views.push(models::ProviderCatalogView {
+                    provider: provider.clone(),
+                    endpoint: insp.endpoint,
+                    cache_status: insp.status,
+                    fetched_at_ms,
+                    refreshed: false,
+                    refresh_error: None,
+                    models: list,
+                    source,
+                });
+            }
+        }
+    }
+
+    let now = crate::runtime::now_ms();
+    let awake_choice = settings.awake_model();
+    let dream_choice = settings.dream_model();
+    let comp_choice = settings.compaction_model(agent::Mode::Awake);
+    let awake_caps = models::resolve_capabilities_offline(
+        &settings,
+        &awake_choice.provider,
+        &awake_choice.model,
+        true,
+        now,
+    );
+    let dream_caps = models::resolve_capabilities_offline(
+        &settings,
+        &dream_choice.provider,
+        &dream_choice.model,
+        dream_choice.provider == awake_choice.provider && dream_choice.model == awake_choice.model,
+        now,
+    );
+    let comp_caps = models::resolve_capabilities_offline(
+        &settings,
+        &comp_choice.provider,
+        &comp_choice.model,
+        comp_choice.provider == awake_choice.provider && comp_choice.model == awake_choice.model,
+        now,
+    );
+
+    if json_out {
+        let providers_json: Vec<serde_json::Value> = views
+            .iter()
+            .map(|view| {
+                let filtered: Vec<serde_json::Value> = view
+                    .models
+                    .iter()
+                    .filter(|m| {
+                        show_all
+                            || m.availability != models::ModelAvailability::Hidden
+                            || (view.provider == awake_choice.provider
+                                && m.id.eq_ignore_ascii_case(&awake_choice.model))
+                    })
+                    .map(models::CatalogModelEntry::to_json)
+                    .collect();
+                serde_json::json!({
+                    "provider": view.provider,
+                    "endpoint": view.endpoint,
+                    "cache_status": view.cache_status.as_str(),
+                    "source": view.source,
+                    "fetched_at_ms": view.fetched_at_ms,
+                    "refreshed": view.refreshed,
+                    "refresh_error": view.refresh_error,
+                    "models": filtered,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "active": {
+                "awake": awake_caps.to_json(),
+                "dreaming": dream_caps.to_json(),
+                "compaction": comp_caps.to_json(),
+            },
+            "providers": providers_json,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(if had_force_error { FAILURE } else { OK });
+    }
+
+    crate::ux::line("");
+    crate::ux::line(format!("  {}", ui.title(&t("models.title"))));
+    crate::ux::line("");
+    crate::ux::line(format!(
+        "  {}  {}/{}  {} tokens ({})",
+        ui.dim(&t("models.active.awake")),
+        awake_caps.provider,
+        awake_caps.model,
+        awake_caps.context_window_tokens,
+        awake_caps.window_source.as_str()
+    ));
+    if dream_caps.provider != awake_caps.provider || dream_caps.model != awake_caps.model {
+        crate::ux::line(format!(
+            "  {}  {}/{}  {} tokens ({})",
+            ui.dim(&t("models.active.dreaming")),
+            dream_caps.provider,
+            dream_caps.model,
+            dream_caps.context_window_tokens,
+            dream_caps.window_source.as_str()
+        ));
+    }
+    if comp_caps.provider != awake_caps.provider || comp_caps.model != awake_caps.model {
+        crate::ux::line(format!(
+            "  {}  {}/{}  {} tokens ({})",
+            ui.dim(&t("models.active.compaction")),
+            comp_caps.provider,
+            comp_caps.model,
+            comp_caps.context_window_tokens,
+            comp_caps.window_source.as_str()
+        ));
+    }
+
+    for view in &views {
+        crate::ux::line("");
+        let fetched = view
+            .fetched_at_ms
+            .map(crate::runtime::format_utc)
+            .unwrap_or_else(|| t("common.never"));
+        crate::ux::line(format!(
+            "  {}  {}",
+            ui.bold(&status::provider_name_localized(&view.provider)),
+            ui.dim(&tr(
+                "models.provider_meta",
+                &[
+                    ("source", &view.source),
+                    ("status", &view.cache_status.as_str()),
+                    ("updated", &fetched),
+                ]
+            ))
+        ));
+        if let Some(err) = &view.refresh_error {
+            crate::ux::line(format!(
+                "  {}",
+                ui.warn(&tr("models.refresh_failed", &[("error", err)]))
+            ));
+        }
+        let visible: Vec<&models::CatalogModelEntry> = view
+            .models
+            .iter()
+            .filter(|m| {
+                show_all
+                    || m.availability != models::ModelAvailability::Hidden
+                    || (view.provider == awake_choice.provider
+                        && m.id.eq_ignore_ascii_case(&awake_choice.model))
+            })
+            .collect();
+        if visible.is_empty() {
+            crate::ux::line(format!("    {}", ui.dim(&t("models.empty"))));
+            continue;
+        }
+        let id_col = visible
+            .iter()
+            .map(|m| crate::ux::display_width(&m.id))
+            .max()
+            .unwrap_or(16)
+            .clamp(16, 32);
+        for m in visible {
+            let is_active = view.provider == awake_choice.provider
+                && m.id.eq_ignore_ascii_case(&awake_choice.model);
+            let marker = if is_active {
+                ui.accent(Accent::Green, "*")
+            } else {
+                " ".to_owned()
+            };
+            let mut details = Vec::new();
+            if let Some(name) = &m.display_name
+                && !name.eq_ignore_ascii_case(&m.id)
+            {
+                details.push(name.clone());
+            }
+            match (m.context_window_tokens, m.effective_context_window_tokens) {
+                (Some(cw), Some(ew)) if ew != cw => {
+                    details.push(format!("{cw} tokens (eff {ew})"));
+                }
+                (Some(cw), _) => details.push(format!("{cw} tokens")),
+                (None, _) => details.push(t("models.unknown_ctx")),
+            }
+            if let Some(out) = m.max_output_tokens {
+                details.push(format!("out {out}"));
+            }
+            if let Some(mods) = &m.input_modalities
+                && !mods.is_empty()
+            {
+                details.push(mods.join("+"));
+            }
+            if let Some(efforts) = &m.reasoning_efforts
+                && !efforts.is_empty()
+            {
+                let effort_str = match &m.default_reasoning_effort {
+                    Some(def) => format!("effort: {} (default {def})", efforts.join("/")),
+                    None => format!("effort: {}", efforts.join("/")),
+                };
+                details.push(effort_str);
+            }
+            if m.availability == models::ModelAvailability::Hidden {
+                details.push("hidden".to_owned());
+            } else if m.availability == models::ModelAvailability::Unavailable {
+                details.push("unavailable".to_owned());
+            }
+            crate::ux::line(format!(
+                "  {marker} {}  {}",
+                crate::ux::pad_right(&m.id, id_col),
+                ui.dim(&details.join(" · "))
+            ));
+        }
+    }
+    crate::ux::line("");
+    Ok(if had_force_error { FAILURE } else { OK })
 }
 
 fn task_command(ui: &Ui, action: &str, session_opt: Option<&str>, json_out: bool) -> Result<i32> {
@@ -2106,6 +2508,7 @@ pub fn help_text(topic: Option<&str>) -> String {
         "uninstall",
         "dream",
         "compact",
+        "models",
         "task",
         "quarantine",
         "skills",
@@ -2252,6 +2655,15 @@ mod tests {
             Command::Compact { session: Some(s), status: true, json: false } if s == "demo"
         ));
         assert!(matches!(
+            parse_args(&["models", "--refresh", "--provider", "deepseek", "--json"]).unwrap(),
+            Command::Models {
+                provider: Some(p),
+                refresh: true,
+                all: false,
+                json: true
+            } if p == "deepseek"
+        ));
+        assert!(matches!(
             parse_args(&["task", "cancel", "demo"]).unwrap(),
             Command::Task { action, session: Some(s), json: false } if action == "cancel" && s == "demo"
         ));
@@ -2296,6 +2708,7 @@ mod tests {
             Some("uninstall"),
             Some("dream"),
             Some("compact"),
+            Some("models"),
             Some("task"),
             Some("quarantine"),
             Some("skills"),

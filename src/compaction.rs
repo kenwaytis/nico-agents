@@ -13,9 +13,9 @@ use crate::{
     context::{
         CompactionThresholds, ModelCapabilities, PROTOCOL_OVERHEAD_TOKENS, UsageAnchor,
         compute_thresholds, estimate_message_tokens, estimate_request_tokens,
-        estimate_tools_tokens, is_context_overflow, resolve_capabilities,
+        estimate_tools_tokens, is_context_overflow,
     },
-    model,
+    model, models,
     runtime::{Activity, RunCancelled, is_cancelled, now_ms},
     session::{CompactionRecord, IndexedMessage, Session},
     skills, workspace,
@@ -260,10 +260,34 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
     )
 }
 
+/// Splits a single oversized block strictly by `workspace::estimate_tokens` budget
+/// (4 quarter-tokens per non-ASCII char, 1 quarter-token per ASCII char) so CJK
+/// and ASCII text both fit cleanly inside `budget` tokens.
+fn split_block_to_token_budget(block: &str, budget: usize) -> Vec<String> {
+    let limit_quarters = budget.max(256).saturating_mul(4);
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut used = 0usize;
+
+    for (idx, ch) in block.char_indices() {
+        let cost = if ch.is_ascii() { 1 } else { 4 };
+        if used + cost > limit_quarters && idx > start {
+            parts.push(block[start..idx].to_owned());
+            start = idx;
+            used = 0;
+        }
+        used += cost;
+    }
+    if start < block.len() {
+        parts.push(block[start..].to_owned());
+    }
+    parts
+}
+
 /// Splits formatted transcript blocks into chunks that safely fit inside the
 /// compaction model's own input token budget.
 fn chunk_blocks(blocks: &[String], chunk_token_budget: usize) -> Vec<String> {
-    let budget = chunk_token_budget.max(1_024);
+    let budget = chunk_token_budget.max(512);
     let mut chunks = Vec::new();
     let mut current = String::new();
     let mut current_tokens = 0usize;
@@ -275,25 +299,7 @@ fn chunk_blocks(blocks: &[String], chunk_token_budget: usize) -> Vec<String> {
             current_tokens = 0;
         }
         if block_tokens > budget {
-            // Split an extraordinarily large single message across sub-chunks by characters.
-            let char_budget = (budget * 2).max(2048);
-            let mut slice_start = 0usize;
-            while slice_start < block.len() {
-                let mut end = (slice_start + char_budget).min(block.len());
-                while end > slice_start && !block.is_char_boundary(end) {
-                    end -= 1;
-                }
-                if end == slice_start {
-                    // Advance at least one char.
-                    end = block[slice_start..]
-                        .chars()
-                        .next()
-                        .map(|c| slice_start + c.len_utf8())
-                        .unwrap_or(block.len());
-                }
-                chunks.push(block[slice_start..end].to_owned());
-                slice_start = end;
-            }
+            chunks.extend(split_block_to_token_budget(block, budget));
         } else {
             current.push_str(block);
             current_tokens = current_tokens.saturating_add(block_tokens);
@@ -307,6 +313,10 @@ fn chunk_blocks(blocks: &[String], chunk_token_budget: usize) -> Vec<String> {
 
 /// Calls the dedicated compaction model with NO tools, supporting retries and
 /// recursive chunking on context overflow.
+///
+/// Accounts for the compaction model's OWN `usable_input_tokens()`, system prompt,
+/// framing overhead, and rolling summary tokens — so a smaller compaction model
+/// (e.g. 32K or 128K) safely segments transcripts from a larger Awake model (e.g. 1M).
 #[allow(clippy::too_many_arguments)]
 async fn summarize_with_model(
     settings: &Settings,
@@ -319,15 +329,22 @@ async fn summarize_with_model(
     cancel: Option<&(Activity, u64)>,
 ) -> Result<String> {
     let system_tokens =
-        workspace::estimate_tokens(COMPACTION_SYSTEM_PROMPT) + PROTOCOL_OVERHEAD_TOKENS;
+        workspace::estimate_tokens(COMPACTION_SYSTEM_PROMPT) + PROTOCOL_OVERHEAD_TOKENS + 256;
+    let prior_tokens = prior_summary.map(workspace::estimate_tokens).unwrap_or(0);
+    // Reserve space for prior/rolling summary (at least 1,500 tokens, or the actual prior
+    // summary + margin, capped so small compaction windows retain usable chunk space).
+    let summary_reserve = prior_tokens
+        .saturating_add(512)
+        .max(1_500)
+        .min(compaction_caps.usable_input_tokens() / 3);
     let mut chunk_budget = compaction_caps
         .usable_input_tokens()
         .saturating_sub(system_tokens)
-        .saturating_sub(2_000)
-        .max(1_500);
+        .saturating_sub(summary_reserve)
+        .max(512);
 
     // Iterative / chunked compaction loop: if a chunk overflows, halve `chunk_budget` and retry.
-    for split_attempt in 0..3 {
+    for split_attempt in 0..4 {
         let chunks = chunk_blocks(blocks, chunk_budget);
         let mut rolling_summary = prior_summary.map(str::to_owned);
         let mut overflowed = false;
@@ -347,10 +364,17 @@ async fn summarize_with_model(
                 ));
             }
             if let Some(prev) = &rolling_summary {
+                // Keep rolling summary bounded inside the compaction model's window.
+                let max_prev_tokens = (compaction_caps.usable_input_tokens() / 3).max(512);
+                let prev_trimmed = if workspace::estimate_tokens(prev) > max_prev_tokens {
+                    truncate_middle(prev, max_prev_tokens.saturating_mul(2))
+                } else {
+                    prev.clone()
+                };
                 user_prompt.push_str(
                     "\n## Prior Compaction Summary (update and preserve important details)\n",
                 );
-                user_prompt.push_str(prev);
+                user_prompt.push_str(&prev_trimmed);
                 user_prompt.push('\n');
             }
             user_prompt.push_str("\n## Transcript Segment to Compact\n");
@@ -425,8 +449,8 @@ async fn summarize_with_model(
         }
 
         if overflowed {
-            if split_attempt < 2 {
-                chunk_budget = (chunk_budget / 2).max(1_024);
+            if split_attempt < 3 {
+                chunk_budget = (chunk_budget / 2).max(512);
                 continue;
             }
             bail!("compaction model overflowed even after chunked splitting");
@@ -490,17 +514,15 @@ pub async fn compact_active(
     }
 
     let compaction_choice = settings.compaction_model(mode);
-    let compaction_caps = resolve_capabilities(
+    let compaction_is_primary = compaction_choice.provider == settings.provider
+        && compaction_choice.model == settings.model;
+    let compaction_caps = models::resolve_capabilities_async(
+        settings,
         &compaction_choice.provider,
         &compaction_choice.model,
-        if compaction_choice.provider == active_caps.provider
-            && compaction_choice.model == active_caps.model
-        {
-            settings.context.window_tokens
-        } else {
-            None
-        },
-    );
+        compaction_is_primary,
+    )
+    .await;
 
     let blocks = render_for_compaction(to_compact, 12_000);
     let summary = summarize_with_model(
@@ -581,11 +603,8 @@ pub async fn compact_session_manual(
         bail!("session `{session_id}` has no active messages to compact");
     }
     let choice = settings.awake_model();
-    let caps = resolve_capabilities(
-        &choice.provider,
-        &choice.model,
-        settings.context.window_tokens,
-    );
+    let caps =
+        models::resolve_capabilities_async(settings, &choice.provider, &choice.model, true).await;
     let ctx = workspace::build_system_prompt_with_skills(
         &settings.workspace,
         Some(&settings.home),

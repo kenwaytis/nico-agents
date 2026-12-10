@@ -77,7 +77,7 @@ pub const SETTINGS: &[Setting] = &[
         section: None,
         key: "reasoning_effort",
         kind: Kind::Text,
-        help: "OpenAI reasoning effort: low, medium or high",
+        help: "reasoning effort level (provider/model dependent)",
     },
     Setting {
         name: "timeout_secs",
@@ -155,6 +155,13 @@ pub const SETTINGS: &[Setting] = &[
         key: "window_tokens",
         kind: Kind::WindowTokens,
         help: "model context window in tokens, or \"auto\"",
+    },
+    Setting {
+        name: "models.cache_ttl_secs",
+        section: Some("models"),
+        key: "cache_ttl_secs",
+        kind: Kind::Integer,
+        help: "model catalog cache refresh interval in seconds (300..604800, default 86400)",
     },
     Setting {
         name: "context.core_token_budget",
@@ -779,14 +786,21 @@ pub fn show(ui: &Ui) -> Result<()> {
         },
     ));
     ui_line("");
-    let caps = crate::context::resolve_capabilities(
+    let settings = crate::agent::Settings::from_config(&config);
+    let caps = crate::models::resolve_capabilities_offline(
+        &settings,
         &config.provider,
         &config.model,
-        config.context.window_tokens,
+        true,
+        crate::runtime::now_ms(),
     );
     let window_label = match config.context.window_tokens {
-        Some(n) => format!("{n}"),
-        None => format!("auto ({})", caps.context_window_tokens),
+        Some(n) => format!("{n} ({})", caps.window_source.as_str()),
+        None => format!(
+            "auto ({}, {})",
+            caps.context_window_tokens,
+            caps.window_source.as_str()
+        ),
     };
     ui_line(row(
         &t("config.row.context"),

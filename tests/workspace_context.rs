@@ -534,6 +534,7 @@ async fn provider_switch_keeps_the_workspace() {
             Response {
                 status: 200,
                 content_type: "text/event-stream".into(),
+                headers: Vec::new(),
                 chunks: chunks.into_iter().map(String::into_bytes).collect(),
                 delay_before: std::time::Duration::ZERO,
                 delay_between: std::time::Duration::ZERO,

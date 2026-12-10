@@ -286,6 +286,7 @@ async fn a_turn_that_grows_past_window_compacts_in_loop_and_completes() {
                 support::Response {
                     status: 200,
                     content_type: "text/event-stream".into(),
+                    headers: Vec::new(),
                     chunks: vec![payload.into_bytes()],
                     delay_before: std::time::Duration::ZERO,
                     delay_between: std::time::Duration::ZERO,

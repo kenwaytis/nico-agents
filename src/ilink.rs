@@ -630,6 +630,10 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
         activity.clone(),
         stop_rx,
     ));
+    let model_refresh = tokio::spawn(crate::models::scheduler(
+        settings.clone(),
+        stop_tx.subscribe(),
+    ));
     // Journald gets plain lines: no art, no ANSI, no interactive spinner.
     eprintln!("{}", t("ilink.serve.started"));
     // Any inbound message cancels a running Dreaming run and takes priority.
@@ -659,6 +663,7 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
     )
     .await;
     dreaming.abort();
+    model_refresh.abort();
     crate::tools::kill_all_children();
     crate::tools::cleanup_temp_files();
     recorder.finish();

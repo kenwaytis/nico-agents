@@ -13,7 +13,7 @@
 use crate::{
     auth::{self, ModelCredential},
     config::Config,
-    context::{self, ContextWindowSource},
+    context::ContextWindowSource,
     dream,
     i18n::{Lang, t, tr},
     lifecycle,
@@ -198,7 +198,12 @@ pub struct Snapshot {
     pub rotation_pending_day: Option<String>,
     pub rotation_phase: String,
     pub context_window_tokens: usize,
+    pub effective_context_window_tokens: Option<usize>,
+    pub max_output_tokens: Option<usize>,
     pub context_window_source: ContextWindowSource,
+    pub metadata_source: ContextWindowSource,
+    pub metadata_fetched_at_ms: Option<u64>,
+    pub image_support: crate::model::ImageSupport,
     pub compaction_enabled: bool,
     pub compaction_threshold: f64,
     pub compaction_target_ratio: f64,
@@ -313,10 +318,13 @@ pub fn collect() -> Result<Snapshot> {
         .map(|tz| tz.format_local_short(next_rotation_ms))
         .unwrap_or_else(|_| crate::runtime::format_utc(next_rotation_ms));
 
-    let caps = context::resolve_capabilities(
+    let settings = crate::agent::Settings::from_config(&config);
+    let caps = crate::models::resolve_capabilities_offline(
+        &settings,
         &config.provider,
         &config.model,
-        config.context.window_tokens,
+        true,
+        now,
     );
     let active_session = daily
         .primary_active_session()
@@ -410,7 +418,12 @@ pub fn collect() -> Result<Snapshot> {
         rotation_pending_day: daily.pending_day,
         rotation_phase: daily.rotation_phase.as_str().to_owned(),
         context_window_tokens: caps.context_window_tokens,
+        effective_context_window_tokens: caps.effective_context_window_tokens,
+        max_output_tokens: caps.max_output_tokens,
         context_window_source: caps.window_source,
+        metadata_source: caps.metadata_source,
+        metadata_fetched_at_ms: caps.fetched_at_ms,
+        image_support: caps.image_support,
         compaction_enabled: config.context.compaction.enabled,
         compaction_threshold: config.context.compaction.threshold,
         compaction_target_ratio: config.context.compaction.target_ratio,
@@ -596,12 +609,10 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         snapshot.model.clone()
     };
     lines.push(label(ui, &t("status.row.model"), model_text, Accent::Bold));
-    let ctx_pct = if snapshot.context_window_tokens > 0 {
-        (snapshot.active_context_tokens as f64 / snapshot.context_window_tokens as f64 * 100.0)
-            .round() as u32
-    } else {
-        0
-    };
+    let ctx_window = snapshot
+        .effective_context_window_tokens
+        .unwrap_or(snapshot.context_window_tokens);
+    let ctx_pct = format_context_pct(snapshot.active_context_tokens, ctx_window);
     lines.push(label(
         ui,
         &t("status.row.context"),
@@ -609,15 +620,14 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
             "status.context.value",
             &[
                 ("used", &snapshot.active_context_tokens),
-                ("window", &snapshot.context_window_tokens),
+                ("window", &ctx_window),
                 ("pct", &ctx_pct),
                 ("source", &snapshot.context_window_source.as_str()),
             ],
         ),
-        if snapshot.context_window_source == ContextWindowSource::FallbackConservative {
-            Accent::Yellow
-        } else {
-            Accent::Dim
+        match snapshot.context_window_source {
+            ContextWindowSource::FallbackConservative => Accent::Yellow,
+            _ => Accent::Dim,
         },
     ));
     let comp_state = if snapshot.compaction_enabled {
@@ -860,7 +870,16 @@ pub fn render_json(snapshot: &Snapshot) -> Value {
         },
         "context": {
             "window_tokens": snapshot.context_window_tokens,
+            "effective_window_tokens": snapshot.effective_context_window_tokens,
+            "max_output_tokens": snapshot.max_output_tokens,
             "window_source": snapshot.context_window_source.as_str(),
+            "metadata_source": snapshot.metadata_source.as_str(),
+            "metadata_fetched_at_ms": snapshot.metadata_fetched_at_ms,
+            "image_support": match snapshot.image_support {
+                crate::model::ImageSupport::Supported => "supported",
+                crate::model::ImageSupport::Unsupported => "unsupported",
+                crate::model::ImageSupport::Unknown => "unknown",
+            },
             "active_tokens": snapshot.active_context_tokens,
             "compaction": {
                 "enabled": snapshot.compaction_enabled,
@@ -899,6 +918,19 @@ pub fn exit_code(snapshot: &Snapshot) -> i32 {
         ServiceView::Running | ServiceView::Foreground => 0,
         ServiceView::NotInstalled => 2,
         _ => 1,
+    }
+}
+
+/// Formats context usage percentage cleanly: `0`, `3.3` (1 decimal when < 10%), or integer `>= 10`.
+pub(crate) fn format_context_pct(used: usize, window: usize) -> String {
+    if window == 0 || used == 0 {
+        return "0".to_owned();
+    }
+    let pct = (used as f64 / window as f64) * 100.0;
+    if pct < 10.0 {
+        format!("{pct:.1}")
+    } else {
+        format!("{}", pct.round() as u32)
     }
 }
 

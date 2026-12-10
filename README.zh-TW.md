@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang zh-TW --no-setup
 
 # 安裝指定版本
-curl -fsSL .../install.sh | bash -s -- --version v0.6.0
+curl -fsSL .../install.sh | bash -s -- --version v0.6.1
 
 # 安裝至自訂目錄
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -82,7 +82,7 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
 
 ## 受限網路下的安裝與更新
 
-若下載 GitHub Release 逾時，可使用信任的代理。`ghfast.top` 僅為範例，不是預設來源。以下命令也適用於 v0.4.1/v0.4.2：舊版更新程式無法可靠使用下載鏡像，請以原部署帳號（root 系統服務用 root）執行一次 **v0.6.0 安裝程式**，沿用現有 HOME、XDG 或 `NICO_CONFIG`。首次安裝可省略 `--no-setup` 執行精靈，或稍後執行 `nico setup`。若代理無法提供指令稿，請從可信管道傳入 `install.sh`，並使用相同參數。
+若下載 GitHub Release 逾時，可使用信任的代理。`ghfast.top` 僅為範例，不是預設來源。以下命令也適用於 v0.4.1/v0.4.2：舊版更新程式無法可靠使用下載鏡像，請以原部署帳號（root 系統服務用 root）執行一次 **v0.6.1 安裝程式**，沿用現有 HOME、XDG 或 `NICO_CONFIG`。首次安裝可省略 `--no-setup` 執行精靈，或稍後執行 `nico setup`。若代理無法提供指令稿，請從可信管道傳入 `install.sh`，並使用相同參數。
 
 ```sh
 (
@@ -91,9 +91,9 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.0/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.1/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.6.0 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.1 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -177,10 +177,18 @@ workspace = "/home/you/.local/share/nico-agents/workspace"   # 工作區文件�
 # sessions = "<workspace>/sessions"                          # 預設位置
 
 [context]
-window_tokens = "auto"         # 自動識別模型視窗，或手動指定整數
+window_tokens = "auto"         # 動態發現模型視窗；明確整數僅覆蓋主模型（Awake）
 core_token_budget = 6000
 document_bytes = 12288
 skills_index_bytes = 4000
+
+[models]
+cache_ttl_secs = 86400         # 模型目錄本機快取更新週期（秒，預設 24 小時）
+
+# 可選：依供應商與模型 ID 覆蓋能力（優先順序高於 context.window_tokens 與動態目錄）
+# [models.deepseek."deepseek-flash"]
+# context_window = 1048576
+# max_output_tokens = 393216
 
 [context.compaction]
 enabled = true
@@ -210,6 +218,7 @@ experience_page_bytes = 65536  # 分頁讀取大小（不再限制單次總量�
 
 ## 設計特性與安全性
 
+- **動態模型發現與本機目錄快取（v0.6.1）**：堅持 **The provider is the source of truth for model capabilities**，動態接入 DeepSeek `GET /models` 與 OpenAI ChatGPT/Codex 訂閱管道 `GET /codex/models`，將能力中繼資料原子快取至 `<state>/models/<provider>.json`（絕不儲存憑證，支援 24 小時自動更新、失敗退避、損毀自動重建與作用域隔離）。Awake、Dreaming 與 Compaction 各自獨立解析有效上下文視窗與能力；新增 `nico models [--refresh] [--provider ...] [--json]`，並在安裝精靈中即時顯示供應商模型目錄。若曾在 v0.6.0 手動固定 `context.window_tokens`，可執行 `nico config set context.window_tokens auto` 恢復自動識別。
 - **持續執行架構與自動上下文壓縮（v0.6.0）**：遵循 **Bound the context, not the agent**，徹底移除模型／工具呼叫次數與固定上下文截斷上限；Awake 與 Dreaming 共用模型視窗感知的自動 Context Compaction（附加寫入 Compaction Record、完整保留原始歷史、支援獨立壓縮模型與 `nico compact` / `/compact`）、增量崩潰恢復（對具外部副作用操作絕不盲目重放）、跨行程取消（`nico task cancel`）以及依日曆時間運作的每日 Session Rotation（預設每日 `04:00`）。
 - **Everything is Doc**：記憶、身份、技能與對話紀錄皆為開放的 Markdown 與 JSONL 檔案，無需執行程式即可檢視與備份。
 - **標準 Agent Skills 與程序性學習（v0.5.0）**：`skills/` 是 Nico 遵循開放 [Agent Skills 標準](https://agentskills.io/specification) 的程序性記憶，支援三層漸進式揭露、`/skill <名稱>` 明確啟用、唯讀外部技能（`imported-skills/` 與 `[skills].extra_dirs`），並與 Dreaming 深度整合，從真實經歷中持續習得、精進、整合、分化與可恢復封存（`skills/.archived/`）。詳見 [SKILLS.md](SKILLS.md)。

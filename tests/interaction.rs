@@ -87,6 +87,7 @@ async fn receiver_mock(batch: Value) -> (MockServer, Arc<AtomicUsize>, Arc<Atomi
                         Response {
                             status: 200,
                             content_type: "text/event-stream".into(),
+                            headers: Vec::new(),
                             chunks: chunks.into_iter().map(String::into_bytes).collect(),
                             delay_before: Duration::from_secs(5),
                             delay_between: Duration::ZERO,

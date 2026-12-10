@@ -19,6 +19,7 @@ nico — 一隻記性很好的小助手
   uninstall             解除安裝程式，保留你的資料（--purge）
   dream                 立即執行一次「做夢」整理（--force）
   compact               檢視上下文佔用或手動壓縮活動工作階段
+  models                檢視或重新整理動態發現的供應商模型目錄（--refresh、--json）
   task                  檢視任務執行/恢復狀態或主動取消任務
   skills                管理 Agent Skills（list、show、validate、install、enable、disable、remove、migrate）
   workspace             檢視或初始化工作區（相容舊指令）
@@ -30,7 +31,7 @@ nico — 一隻記性很好的小助手
       --lang <code>     介面語言：en、zh-CN、zh-TW、ja
       --no-color        不使用顏色
       --ascii           純 ASCII 輸出（不使用 Unicode 圖樣）
-      --json            機器可讀輸出（status、doctor）
+      --json            機器可讀輸出（status、doctor、models、compact、task、skills）
 
 文件與回報問題：https://github.com/kenwaytis/nico-agents
 
@@ -85,7 +86,7 @@ nico config unset <key>         移除已儲存的發布來源
 修改只會改寫對應的鍵；註解與未知的鍵都會保留。
 可用的鍵：language、provider、model、reasoning_effort、timeout_secs、home、
 workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
-context.*、dream.*、skills.extra_dirs、update.api_url、update.download_url（完整清單請見 `nico config`）。
+context.*、models.*、dream.*、skills.extra_dirs、update.api_url、update.download_url（完整清單請見 `nico config`）。
 
 '''
 auth = '''
@@ -190,6 +191,18 @@ nico compact --json               以 JSON 格式輸出
 原始工作階段歷史永遠不會被刪除；壓縮只會附加 Compaction Record。
 
 '''
+models = '''
+nico models — 檢視或重新整理供應商動態模型目錄
+
+nico models                        顯示已快取/發現的模型與目前模型能力
+nico models --refresh              向供應商請求最新模型目錄並更新快取
+nico models --provider deepseek    僅檢視指定供應商（deepseek 或 openai）
+nico models --all                  包含供應商標記為隱藏的模型
+nico models --json                 以 JSON 格式輸出
+
+模型中繼資料快取於 <state>/models/<provider>.json（絕不儲存憑證）。
+
+'''
 task = '''
 nico task — 檢視或取消長時程任務
 
@@ -252,6 +265,8 @@ config_unknown = "未知的 config 子指令 `{cmd}`；用法：nico config [pat
 lines_number = "--lines 需要一個數字"
 dream_extra = "多餘的參數 `{arg}`；用法：nico dream [--force]"
 compact_extra = "多餘的參數 `{arg}`；用法：nico compact [session] [--status] [--json]"
+models_provider = "不支援的供應商 `{provider}`；應為 deepseek 或 openai"
+models_extra = "多餘的參數 `{arg}`；用法：nico models [--provider deepseek|openai] [--refresh] [--all] [--json]"
 task_extra = "多餘的參數 `{arg}`；用法：nico task [status|cancel] [session] [--json]"
 task_unknown = "未知的 task 操作 `{action}`；用法：nico task [status|cancel] [session] [--json]"
 workspace_unknown = "未知的 workspace 子指令 `{cmd}`；用法：nico workspace [init|status]"
@@ -320,7 +335,9 @@ env_int = "{name} 必須是整數"
 field_int = "設定項目 `{field}` 必須是整數"
 env_float = "{name} 必須是數字"
 field_float = "設定項目 `{field}` 必須是數字"
-window_tokens = "context.window_tokens 必須是 `auto` 或整數（4096..2000000）"
+field_table = "設定項目 `{field}` 必須是 TOML 表"
+field_array = "設定項目 `{field}` 必須是字串陣列"
+window_tokens = "context.window_tokens 必須是 `auto` 或整數（4096..10000000）"
 compaction_provider = "context.compaction.provider 必須是 deepseek 或 openai"
 compaction_ratios = "context.compaction.target_ratio 必須小於 context.compaction.threshold"
 dream_schedule = "無效的 dream.schedule `{value}`；格式應為 HH:MM（00:00..23:59）"
@@ -505,6 +522,7 @@ file = "設定檔"
 provider = "模型供應商"
 permissions = "權限模型"
 context_window = "上下文視窗"
+window_override = "視窗覆蓋"
 legacy_config = "舊版設定項"
 state_dir = "狀態目錄"
 workspace = "工作區"
@@ -520,6 +538,11 @@ skills_invalid = "無效技能"
 skills_legacy = "舊版技能"
 skills_sources = "技能來源"
 credential = "模型憑證"
+model_catalog = "模型目錄快取"
+model_availability = "模型可用狀態"
+reasoning_effort = "思考強度"
+dream_model_window = "做夢模型視窗"
+compaction_model_window = "壓縮模型視窗"
 live_request = "即時連線測試"
 wechat_cred = "微信憑證"
 owner_binding = "主人綁定"
@@ -577,6 +600,18 @@ dir_missing = "{path} 不存在"
 dir_not_dir = "{path} 不是目錄"
 dir_writable = "{path}（可寫入）"
 perms_open = "{path} 權限為 {mode}（同群組或其他使用者可讀取）"
+window_override_matches = "context.window_tokens 手動固定為 {window}（與供應商目錄一致）"
+window_override_conflict = "context.window_tokens 覆蓋值（{override}）與供應商目錄（{provider}）不一致"
+window_override_suspicious = "context.window_tokens 手動固定為極小的值（{window} tokens）"
+window_override_manual = "主模型的 context.window_tokens 已手動固定為 {window}"
+catalog_fresh = "{provider}：{count} 個模型（更新於 {updated}）"
+catalog_stale = "{provider}：快取已過期，包含 {count} 個模型（更新於 {updated}）"
+catalog_scope_mismatch = "{provider}：本機快取屬於不同的端點或帳號作用域"
+catalog_corrupted = "{provider}：快取檔案已損毀（{reason}）"
+catalog_missing = "{provider}：尚未建立本機模型目錄快取"
+model_unavailable = "{provider}/{model} 在供應商目錄中被標記為不可用"
+effort_unsupported = "reasoning_effort `{effort}` 不在 {model} 宣告的支援清單中（支援：{supported}）"
+role_model_fallback = "{provider}/{model} 正在使用保守回退視窗（{window} tokens）"
 
 [doctor.advice]
 root = "若需作業系統層級的權限隔離，請使用專用的非 root 帳戶"
@@ -599,8 +634,12 @@ perms_open = "請使用 chmod 將目錄權限設為 700、檔案設為 600"
 skills_conflicts = "執行 `nico skills validate` 檢視衝突，並以 `nico skills disable <名稱> --source <來源>` 停用其中一個"
 skills_validate = "執行 `nico skills validate` 檢查無效技能詳情"
 skills_migrate = "執行 `nico skills migrate` 預覽遷移方案，確認後執行 `nico skills migrate --apply`"
-context_window_fallback = "如果模型支援更大上下文視窗，可執行 `nico config set context.window_tokens <N>` 明確設定"
-legacy_config = "可選：執行 `nico config unset <key>` 清理已廢棄的設定項（在 v0.6.0 中不會再生效）"
+context_window_fallback = "執行 `nico models --refresh` 動態發現供應商能力，或在 `[models.<provider>.\"<model>\"]` 中設定單模型覆蓋值"
+window_override_auto = "執行 `nico config set context.window_tokens auto`（或 `nico config unset context.window_tokens`）恢復動態模型發現"
+models_refresh = "執行 `nico models --refresh` 重新整理本機模型目錄快取"
+models_list = "執行 `nico models` 檢視目前可用模型"
+effort_set = "請執行 `nico config set reasoning_effort <level>` 更新思考強度"
+legacy_config = "可選：執行 `nico config unset <key>` 清理已廢棄的設定項（在 v0.6+ 中不會再生效）"
 task_blocked = "請先執行 `nico task status`（微信訊息請搭配 `nico quarantine list`）檢查後再決定恢復或取消"
 
 [doctor.detail.legacy_docs]
@@ -696,10 +735,17 @@ fail_reenter = "重新輸入憑證"
 fail_keep = "保留設定，暫不驗證"
 fail_stop = "先停在這裡（已寫入設定會保留）"
 stopped = "設定在驗證前停止；憑證就緒後再次執行 `nico setup` 即可"
+fetching_catalog = "正在從供應商取得可用模型目錄"
+catalog_cached_fallback = "無法重新整理即時模型目錄（{error}），將顯示本機快取模型。"
+catalog_manual_fallback = "無法取得供應商模型目錄（{error}），請手動輸入模型 ID。"
+select_question = "選擇模型"
+manual_choice = "手動輸入模型 ID"
+effort_question = "選擇 {model} 的思考強度"
+effort_default_hint = "供應商預設"
 
 [setup.provider]
 deepseek = "DeepSeek — API 金鑰"
-deepseek_hint = "deepseek-chat 及其他模型"
+deepseek_hint = "動態取得 DeepSeek API 模型目錄"
 openai = "OpenAI — ChatGPT 訂閱"
 openai_hint = "OAuth 裝置碼登入"
 
@@ -750,7 +796,6 @@ desc_2 = "做夢會呼叫你設定的模型，並可能消耗模型額度。"
 confirm = "允許 Nico 定期做夢整理記憶嗎？"
 inherit_confirm = "做夢時使用與對話相同的模型嗎？"
 provider_question = "做夢要使用哪個模型供應商？"
-model_prompt = "做夢使用的模型名稱"
 enabled_msg = "已啟用做夢"
 disabled_msg = "已停用做夢"
 
@@ -1422,3 +1467,18 @@ usage = "用法：/skill <名稱> [訊息]"
 not_found = "找不到技能 `{name}`。請執行 `nico skills list` 檢視可用技能。"
 disabled = "技能 `{name}` 目前已停用。請執行 `nico skills enable {name}` 啟用。"
 invalid = "技能 `{name}` 無效，無法啟用。請執行 `nico skills validate {name}` 檢視原因。"
+
+[models]
+title = "Nico 模型目錄"
+provider_meta = "{source} · {status} · 更新於 {updated}"
+refresh_failed = "重新整理失敗（{error}）；若有有效本機快取將沿用舊快取。"
+empty = "此供應商尚無已快取的模型。請設定憑證後執行 `nico models --refresh`。"
+unknown_ctx = "上下文未知"
+
+[models.active]
+awake = "Awake"
+dreaming = "Dreaming"
+compaction = "Compaction"
+
+[models.spinner]
+refreshing = "正在重新整理 {provider} 模型目錄"

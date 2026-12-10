@@ -19,6 +19,7 @@ nico — 記憶力のよい小さなエージェント
   uninstall             プログラムを削除する。データは残す（--purge）
   dream                 「夢」の整理を今すぐ 1 回実行する（--force）
   compact               コンテキスト使用状況の確認または手動圧縮
+  models                プロバイダーのモデル一覧を確認・更新する（--refresh、--json）
   task                  タスクの実行・回復状況の確認またはキャンセル
   skills                Agent Skills を管理する（list、show、validate、install、enable、disable、remove、migrate）
   workspace             ワークスペースの表示・初期化（互換用）
@@ -30,7 +31,7 @@ nico — 記憶力のよい小さなエージェント
       --lang <code>     表示言語: en、zh-CN、zh-TW、ja
       --no-color        色を使わない
       --ascii           ASCII のみで出力（Unicode のアートを使わない）
-      --json            機械可読な出力（status、doctor）
+      --json            機械可読な出力（status、doctor、models、compact、task、skills）
 
 ドキュメントと問題報告: https://github.com/kenwaytis/nico-agents
 
@@ -86,7 +87,7 @@ nico config unset <key>         保存済みのリリース配信元を削除
 変更は該当するキーだけを書き換えます。コメントと未知のキーはそのまま残ります。
 キー: language、provider、model、reasoning_effort、timeout_secs、home、
 workspace、sessions、allow_write、deepseek_base、openai_base、openai_auth_base、
-context.*、dream.*、skills.extra_dirs、update.api_url、update.download_url（全一覧は `nico config` を参照）。
+context.*、models.*、dream.*、skills.extra_dirs、update.api_url、update.download_url（全一覧は `nico config` を参照）。
 
 '''
 auth = '''
@@ -191,6 +192,18 @@ nico compact --json               JSON 形式で出力する
 元のセッション履歴は削除されません。圧縮は Compaction Record として追記されます。
 
 '''
+models = '''
+nico models — プロバイダーのモデルカタログを表示・更新する
+
+nico models                        キャッシュ済み／検出済みのモデルと現在の能力を表示する
+nico models --refresh              プロバイダーから最新のモデルカタログを取得して更新する
+nico models --provider deepseek    対象プロバイダーを絞り込む（deepseek または openai）
+nico models --all                  非表示モデルも含めて表示する
+nico models --json                 JSON 形式で出力する
+
+モデルメタデータは <state>/models/<provider>.json にキャッシュされます（認証情報は保存しません）。
+
+'''
 task = '''
 nico task — 長時間タスクの確認・キャンセル
 
@@ -253,6 +266,8 @@ config_unknown = "不明な config サブコマンド `{cmd}` です。使い方
 lines_number = "--lines には数値が必要です"
 dream_extra = "余分な引数 `{arg}` です。使い方: nico dream [--force]"
 compact_extra = "余分な引数 `{arg}` です。使い方: nico compact [session] [--status] [--json]"
+models_provider = "未対応のプロバイダー `{provider}` です（deepseek または openai を指定してください）"
+models_extra = "余分な引数 `{arg}` です。使い方: nico models [--provider deepseek|openai] [--refresh] [--all] [--json]"
 task_extra = "余分な引数 `{arg}` です。使い方: nico task [status|cancel] [session] [--json]"
 task_unknown = "不明な task 操作 `{action}` です。使い方: nico task [status|cancel] [session] [--json]"
 workspace_unknown = "不明な workspace サブコマンド `{cmd}` です。使い方: nico workspace [init|status]"
@@ -321,7 +336,9 @@ env_int = "{name} は整数である必要があります"
 field_int = "設定項目 `{field}` は整数である必要があります"
 env_float = "{name} は数値である必要があります"
 field_float = "設定項目 `{field}` は数値である必要があります"
-window_tokens = "context.window_tokens は `auto` または整数（4096..2000000）である必要があります"
+field_table = "設定項目 `{field}` は TOML テーブルである必要があります"
+field_array = "設定項目 `{field}` は文字列の配列である必要があります"
+window_tokens = "context.window_tokens は `auto` または整数（4096..10000000）である必要があります"
 compaction_provider = "context.compaction.provider は deepseek または openai である必要があります"
 compaction_ratios = "context.compaction.target_ratio は context.compaction.threshold より小さくする必要があります"
 dream_schedule = "無効な dream.schedule `{value}` です（HH:MM 形式、00:00..23:59）"
@@ -506,6 +523,7 @@ file = "設定ファイル"
 provider = "プロバイダー"
 permissions = "権限モデル"
 context_window = "コンテキスト長"
+window_override = "ウィンドウ上書き"
 legacy_config = "旧バージョンの設定項目"
 state_dir = "状態ディレクトリ"
 workspace = "ワークスペース"
@@ -521,6 +539,11 @@ skills_invalid = "無効なスキル"
 skills_legacy = "旧形式スキル"
 skills_sources = "スキル参照元"
 credential = "認証情報"
+model_catalog = "モデルカタログ"
+model_availability = "モデル利用可否"
+reasoning_effort = "推論強度"
+dream_model_window = "Dream モデル長"
+compaction_model_window = "圧縮モデル長"
 live_request = "疎通テスト"
 wechat_cred = "WeChat 認証情報"
 owner_binding = "オーナー連携"
@@ -578,6 +601,18 @@ dir_missing = "{path} が存在しません"
 dir_not_dir = "{path} はディレクトリではありません"
 dir_writable = "{path}（書き込み可能）"
 perms_open = "{path} の権限が {mode} です（グループ/他者が読み取り可能）"
+window_override_matches = "context.window_tokens が {window} に手動固定されています（プロバイダーカタログと一致）"
+window_override_conflict = "context.window_tokens の上書き値（{override}）がプロバイダーカタログ（{provider}）と異なります"
+window_override_suspicious = "context.window_tokens が非常に小さい値（{window} tokens）に手動固定されています"
+window_override_manual = "主モデルの context.window_tokens が {window} に手動固定されています"
+catalog_fresh = "{provider}: {count} 件のモデル（更新: {updated}）"
+catalog_stale = "{provider}: キャッシュ期限切れ（{count} 件、更新: {updated}）"
+catalog_scope_mismatch = "{provider}: キャッシュのエンドポイントまたはアカウント範囲が一致しません"
+catalog_corrupted = "{provider}: キャッシュファイルが破損しています（{reason}）"
+catalog_missing = "{provider}: ローカルモデルカタログのキャッシュがまだありません"
+model_unavailable = "{provider}/{model} はプロバイダーカタログ上で利用不可とされています"
+effort_unsupported = "reasoning_effort `{effort}` は {model} の対応レベルに含まれません（対応: {supported}）"
+role_model_fallback = "{provider}/{model} は保守的フォールバック長（{window} tokens）を使用しています"
 
 [doctor.advice]
 root = "OS レベルの権限分離が必要な場合は専用の非 root アカウントを使用してください"
@@ -600,8 +635,12 @@ perms_open = "chmod でディレクトリを 700、ファイルを 600 に変更
 skills_conflicts = "`nico skills validate` で確認し、`nico skills disable <名前> --source <参照元>` で片方を無効化してください"
 skills_validate = "`nico skills validate` で無効なスキルの詳細を確認してください"
 skills_migrate = "`nico skills migrate` でプレビューし、`nico skills migrate --apply` で安全に移行してください"
-context_window_fallback = "より大きなコンテキスト長を持つモデルでは `nico config set context.window_tokens <N>` を設定してください"
-legacy_config = "任意: 廃止されたキーは `nico config unset <key>` で削除できます（v0.6.0 では効果がありません）"
+context_window_fallback = "`nico models --refresh` でプロバイダー能力を取得するか、`[models.<provider>.\"<model>\"]` でモデル別の上書きを設定してください"
+window_override_auto = "`nico config set context.window_tokens auto`（または `nico config unset context.window_tokens`）で動的検出に戻せます"
+models_refresh = "`nico models --refresh` でローカルのモデルカタログキャッシュを更新してください"
+models_list = "`nico models` で現在利用可能なモデルを確認してください"
+effort_set = "`nico config set reasoning_effort <level>` で更新してください"
+legacy_config = "任意: 廃止されたキーは `nico config unset <key>` で削除できます（v0.6+ では効果がありません）"
 task_blocked = "再開またはキャンセルの前に `nico task status`（WeChat は `nico quarantine list` も）で確認してください"
 
 [doctor.detail.legacy_docs]
@@ -697,10 +736,17 @@ fail_reenter = "認証情報を入力し直す"
 fail_keep = "未検証のまま設定を保存する"
 fail_stop = "ここで終了する（設定は保存されます）"
 stopped = "検証前にセットアップを中断しました。認証情報が整ったら `nico setup` を再実行してください"
+fetching_catalog = "プロバイダーから利用可能なモデル一覧を取得中"
+catalog_cached_fallback = "最新のモデル一覧を取得できませんでした（{error}）。キャッシュ済みモデルを表示します。"
+catalog_manual_fallback = "プロバイダーのモデル一覧を取得できませんでした（{error}）。モデル ID を手動で入力してください。"
+select_question = "モデルを選択してください"
+manual_choice = "モデル ID を手動で入力する"
+effort_question = "{model} の推論強度を選択してください"
+effort_default_hint = "プロバイダー既定"
 
 [setup.provider]
 deepseek = "DeepSeek — API キー"
-deepseek_hint = "deepseek-chat など"
+deepseek_hint = "DeepSeek API のモデルカタログを自動取得"
 openai = "OpenAI — ChatGPT サブスクリプション"
 openai_hint = "OAuth デバイス認証"
 
@@ -751,7 +797,6 @@ desc_2 = "「夢」の整理には設定したモデルが使用され、クォ�
 confirm = "Nico の自動記憶整理（「夢」）を有効にしますか？"
 inherit_confirm = "会話と同じモデルを「夢」でも使いますか？"
 provider_question = "「夢」に使うプロバイダーを選択してください"
-model_prompt = "「夢」に使うモデル名"
 enabled_msg = "「夢」を有効にしました"
 disabled_msg = "「夢」を無効にしました"
 
@@ -1423,3 +1468,18 @@ usage = "使い方: /skill <名前> [メッセージ]"
 not_found = "スキル `{name}` が見つかりません。`nico skills list` で一覧を確認してください。"
 disabled = "スキル `{name}` は無効です。`nico skills enable {name}` で有効化してください。"
 invalid = "スキル `{name}` は検証エラーのため起動できません。`nico skills validate {name}` で確認してください。"
+
+[models]
+title = "Nico モデル一覧"
+provider_meta = "{source} · {status} · 更新: {updated}"
+refresh_failed = "更新に失敗しました（{error}）。有効なローカルキャッシュがあれば引き続き表示します。"
+empty = "このプロバイダーのキャッシュ済みモデルはありません。認証情報設定後に `nico models --refresh` を実行してください。"
+unknown_ctx = "コンテキスト不明"
+
+[models.active]
+awake = "Awake"
+dreaming = "Dreaming"
+compaction = "Compaction"
+
+[models.spinner]
+refreshing = "{provider} のモデルカタログを更新中"

@@ -26,6 +26,7 @@ pub struct Request {
 pub struct Response {
     pub status: u16,
     pub content_type: String,
+    pub headers: Vec<(String, String)>,
     /// Written as separate HTTP chunks, which lets tests fragment SSE events.
     pub chunks: Vec<Vec<u8>>,
     pub delay_before: Duration,
@@ -44,6 +45,7 @@ impl Response {
         Self {
             status,
             content_type: content_type.to_owned(),
+            headers: Vec::new(),
             chunks: vec![body],
             delay_before: Duration::ZERO,
             delay_between: Duration::ZERO,
@@ -53,10 +55,15 @@ impl Response {
         Self {
             status: 200,
             content_type: "text/event-stream".into(),
+            headers: Vec::new(),
             chunks: events.iter().map(|e| e.as_bytes().to_vec()).collect(),
             delay_before: Duration::ZERO,
             delay_between: Duration::ZERO,
         }
+    }
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
     }
     pub fn delayed(mut self, delay: Duration) -> Self {
         self.delay_before = delay;
@@ -76,7 +83,25 @@ pub struct MockServer {
 }
 
 impl MockServer {
+    /// Starts a mock HTTP server for inference/runtime tests.
+    ///
+    /// Automatic background `GET /models` and `GET /codex/models` probes return
+    /// 404 without disturbing chat-scripted handlers or request counters; tests
+    /// that exercise dynamic model discovery use `MockServer::start_raw`.
     pub async fn start(handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> Self {
+        Self::start_with_mode(handler, false).await
+    }
+
+    /// Starts a mock HTTP server that dispatches and records every request,
+    /// including `GET /models` and `GET /codex/models`.
+    pub async fn start_raw(handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> Self {
+        Self::start_with_mode(handler, true).await
+    }
+
+    async fn start_with_mode(
+        handler: impl Fn(&Request) -> Response + Send + Sync + 'static,
+        forward_models: bool,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -90,7 +115,7 @@ impl MockServer {
                 let handler = handler.clone();
                 let recorded = recorded.clone();
                 tokio::spawn(async move {
-                    let _ = handle(socket, handler, recorded).await;
+                    let _ = handle(socket, handler, recorded, forward_models).await;
                 });
             }
         });
@@ -114,10 +139,19 @@ impl MockServer {
     }
 }
 
+fn is_model_discovery_request(request: &Request) -> bool {
+    if request.method != "GET" {
+        return false;
+    }
+    let path = request.path.split('?').next().unwrap_or("");
+    path == "/models" || path == "/codex/models"
+}
+
 async fn handle(
     mut socket: tokio::net::TcpStream,
     handler: Handler,
     recorded: Arc<Mutex<Vec<Request>>>,
+    forward_models: bool,
 ) -> std::io::Result<()> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -157,8 +191,12 @@ async fn handle(
                 headers,
                 body: String::from_utf8_lossy(&body).to_string(),
             };
-            recorded.lock().unwrap().push(request.clone());
-            let response = handler(&request);
+            let response = if !forward_models && is_model_discovery_request(&request) {
+                Response::json(404, &serde_json::json!({"error": "not mocked"}))
+            } else {
+                recorded.lock().unwrap().push(request.clone());
+                handler(&request)
+            };
             if !response.delay_before.is_zero() {
                 tokio::time::sleep(response.delay_before).await;
             }
@@ -172,16 +210,31 @@ async fn handle(
             }
             let reason = match response.status {
                 200 => "OK",
+                304 => "Not Modified",
                 400 => "Bad Request",
                 401 => "Unauthorized",
+                403 => "Forbidden",
+                404 => "Not Found",
                 429 => "Too Many Requests",
                 500 => "Internal Server Error",
                 502 => "Bad Gateway",
                 503 => "Service Unavailable",
                 _ => "Status",
             };
+            let mut extra_headers = String::new();
+            for (k, v) in &response.headers {
+                extra_headers.push_str(&format!("{k}: {v}\r\n"));
+            }
+            if response.status == 304 {
+                let head = format!(
+                    "HTTP/1.1 304 Not Modified\r\n{extra_headers}connection: close\r\n\r\n"
+                );
+                socket.write_all(head.as_bytes()).await?;
+                socket.flush().await?;
+                return Ok(());
+            }
             let head = format!(
-                "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 {} {}\r\ncontent-type: {}\r\n{extra_headers}transfer-encoding: chunked\r\nconnection: close\r\n\r\n",
                 response.status, reason, response.content_type
             );
             socket.write_all(head.as_bytes()).await?;

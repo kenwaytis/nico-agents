@@ -943,6 +943,7 @@ async fn dreaming_interrupted_by_user_message_preserves_progress_and_resumes_rot
                 Response {
                     status: 200,
                     content_type: "text/event-stream".into(),
+                    headers: Vec::new(),
                     chunks: vec![
                         sse_data(&json!({"choices":[{"delta":{"content":"slow"}}]})).into_bytes(),
                         "data: [DONE]\n\n".as_bytes().to_vec(),
