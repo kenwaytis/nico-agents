@@ -79,6 +79,8 @@ pub enum Command {
         all: bool,
         json: bool,
     },
+    Model(ModelCommand),
+    Effort(EffortCommand),
     Task {
         action: String,
         session: Option<String>,
@@ -93,6 +95,31 @@ pub enum Command {
         force: bool,
     },
     Skills(SkillsCommand),
+}
+
+/// `nico model`: inspect and change the model a role uses.
+#[derive(Debug)]
+pub enum ModelCommand {
+    Show {
+        role: Option<String>,
+        json: bool,
+    },
+    Set {
+        target: String,
+        effort: Option<String>,
+        role: Option<String>,
+    },
+    /// Restore inheritance from Awake (Dreaming and Compaction).
+    Inherit {
+        role: Option<String>,
+    },
+}
+
+/// `nico effort`: inspect and change a role's reasoning effort.
+#[derive(Debug)]
+pub enum EffortCommand {
+    Show { role: Option<String>, json: bool },
+    Set { level: String, role: Option<String> },
 }
 
 #[derive(Debug)]
@@ -320,7 +347,7 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
                 json,
             })
         }
-        "models" | "model" => {
+        "models" => {
             if help {
                 return Ok(Command::Help(Some("models".into())));
             }
@@ -342,6 +369,60 @@ pub fn parse(argv: Vec<String>) -> Result<Command> {
                 all,
                 json,
             })
+        }
+        "model" => {
+            if help {
+                return Ok(Command::Help(Some("model".into())));
+            }
+            let role = take_value(&mut args, &["--role", "-r"])?;
+            let effort = take_value(&mut args, &["--effort", "-e"])?;
+            let json = take_flag(&mut args, &["--json"]);
+            let action = args.first().cloned();
+            match action.as_deref() {
+                None => Ok(Command::Model(ModelCommand::Show { role, json })),
+                Some("set") => {
+                    args.remove(0);
+                    let Some(target) = args
+                        .first()
+                        .cloned()
+                        .filter(|target| !target.trim().is_empty())
+                    else {
+                        bail!("{}", t("cli.err.model_usage"));
+                    };
+                    args.remove(0);
+                    if let Some(extra) = args.first() {
+                        bail!("{}", tr("cli.err.model_extra", &[("arg", extra)]));
+                    }
+                    Ok(Command::Model(ModelCommand::Set {
+                        target,
+                        effort,
+                        role,
+                    }))
+                }
+                Some("inherit") => {
+                    args.remove(0);
+                    if let Some(extra) = args.first() {
+                        bail!("{}", tr("cli.err.model_extra", &[("arg", extra)]));
+                    }
+                    Ok(Command::Model(ModelCommand::Inherit { role }))
+                }
+                Some(other) => bail!("{}", tr("cli.err.model_unknown", &[("action", &other)])),
+            }
+        }
+        "effort" => {
+            if help {
+                return Ok(Command::Help(Some("effort".into())));
+            }
+            let role = take_value(&mut args, &["--role", "-r"])?;
+            let json = take_flag(&mut args, &["--json"]);
+            let level = args.first().cloned();
+            if args.len() > 1 {
+                bail!("{}", tr("cli.err.effort_extra", &[("arg", &args[1])]));
+            }
+            match level {
+                None => Ok(Command::Effort(EffortCommand::Show { role, json })),
+                Some(level) => Ok(Command::Effort(EffortCommand::Set { level, role })),
+            }
         }
         "task" => {
             if help {
@@ -798,6 +879,8 @@ async fn run(command: Command, ui: Ui) -> Result<i32> {
             all,
             json,
         } => models_command(&ui, provider.as_deref(), refresh, all, json).await,
+        Command::Model(sub) => model_command(&ui, sub).await,
+        Command::Effort(sub) => effort_command(&ui, sub).await,
         Command::Task {
             action,
             session,
@@ -1067,7 +1150,7 @@ async fn run_with_interrupt<T, F: std::future::Future<Output = Result<T>>>(futur
 
 async fn chat(ui: &Ui, session: &str, message: Option<String>) -> Result<i32> {
     crate::session::validate_name(session)?;
-    let settings = settings()?;
+    let mut settings = settings()?;
     crate::tools::check_execution_policy(settings.allow_write)?;
     agent::prepare(&settings)?;
     let outcome = match message {
@@ -1083,6 +1166,10 @@ async fn chat(ui: &Ui, session: &str, message: Option<String>) -> Result<i32> {
             for line in setup::chat_greeting(ui) {
                 crate::ux::line(line);
             }
+            // `/model` and `/effort` are handled here, without a model call and
+            // without touching the session document; the same commands work over
+            // WeChat through `ilink`.
+            let runtime = crate::modelctl::Runtime::new();
             loop {
                 let mut input = String::new();
                 print!("{} ", ui.accent(Accent::Pink, ui.symbol("prompt")));
@@ -1096,6 +1183,17 @@ async fn chat(ui: &Ui, session: &str, message: Option<String>) -> Result<i32> {
                 }
                 if matches!(text, "/exit" | "/quit" | "exit" | "quit") {
                     break;
+                }
+                if let Some(reply) = runtime.handle(&mut settings, text).await {
+                    println!();
+                    for line in reply.lines() {
+                        crate::ux::line(line.to_owned());
+                    }
+                    println!();
+                    continue;
+                }
+                if let Err(error) = runtime.reload(&mut settings) {
+                    crate::ux::line(format!("  {}", ui.warn(&setup::one_line(&error))));
                 }
                 if text == "/compact" {
                     match crate::compaction::compact_session_manual(
@@ -1831,6 +1929,231 @@ async fn models_command(
     Ok(if had_force_error { FAILURE } else { OK })
 }
 
+fn parse_role(role: Option<&str>) -> Result<crate::modelctl::Role> {
+    match role {
+        None => Ok(crate::modelctl::Role::Awake),
+        Some(text) => crate::modelctl::Role::parse(text)
+            .with_context(|| tr("cli.err.role", &[("role", &text)])),
+    }
+}
+
+/// Prints one role's reasoning-effort state, including any diagnosis.
+fn print_effort(ui: &Ui, settings: &agent::Settings, role: crate::modelctl::Role) {
+    for line in crate::modelctl::render_effort(ui, settings, Some(role)) {
+        crate::ux::line(line);
+    }
+    if running_service() {
+        crate::ux::line(format!("  {}", ui.dim(&t("model.note.service"))));
+    }
+}
+
+/// Prints one role's selection (or all of them), including any diagnosis.
+fn print_selection(ui: &Ui, settings: &agent::Settings, role: crate::modelctl::Role) {
+    for line in crate::modelctl::render_summary(ui, settings, Some(role)) {
+        crate::ux::line(line);
+    }
+    if running_service() {
+        crate::ux::line(format!("  {}", ui.dim(&t("model.note.service"))));
+    }
+}
+
+fn selections_json(
+    settings: &agent::Settings,
+    role: Option<crate::modelctl::Role>,
+) -> serde_json::Value {
+    let states: Vec<crate::modelctl::RoleState> = match role {
+        Some(role) => vec![crate::modelctl::state(settings, role)],
+        None => crate::modelctl::states(settings),
+    };
+    let mut roles = serde_json::Map::new();
+    for state in states {
+        roles.insert(
+            state.role.as_str().to_owned(),
+            crate::modelctl::state_json(&state),
+        );
+    }
+    serde_json::json!({ "roles": roles })
+}
+
+async fn pick_model(
+    ui: &Ui,
+    terminal: &crate::prompt::Terminal,
+    settings: &agent::Settings,
+    role: crate::modelctl::Role,
+) -> Result<i32> {
+    terminal.blank();
+    terminal.say(ui.title(&tr("model.pick_title", &[("role", &role.label())])));
+    let state = crate::modelctl::state(settings, role);
+    let picked = crate::modelctl::choose(
+        terminal,
+        settings,
+        crate::modelctl::PickerRequest {
+            role,
+            provider: None,
+            model: &state.model,
+            effort: &state.resolution.configured,
+            effort_inherited: state.effort_inherited,
+            inherit_allowed: role != crate::modelctl::Role::Awake,
+            model_fixed: false,
+        },
+    )
+    .await?;
+    match picked {
+        None => {
+            crate::modelctl::inherit(role)?;
+        }
+        Some(selection) => {
+            if !models::provider_has_credentials(settings, &selection.provider) {
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.warn(&tr(
+                        "model.warn.no_credentials",
+                        &[("provider", &selection.provider)]
+                    ))
+                ));
+            }
+            crate::modelctl::apply(&selection)?;
+            models::refresh_best_effort(settings, &selection.provider, Some(&selection.model))
+                .await;
+        }
+    }
+    terminal.blank();
+    let refreshed = crate::cli::settings()?;
+    print_selection(ui, &refreshed, role);
+    Ok(OK)
+}
+
+async fn model_command(ui: &Ui, sub: ModelCommand) -> Result<i32> {
+    let terminal = crate::prompt::Terminal::detect(ui.clone());
+    match sub {
+        ModelCommand::Show { role, json } => {
+            let base = settings()?;
+            let requested = role.clone();
+            let role = parse_role(role.as_deref())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&selections_json(
+                        &base,
+                        requested.as_deref().map(|_| role)
+                    ))?
+                );
+                return Ok(OK);
+            }
+            if terminal.is_interactive() {
+                return pick_model(ui, &terminal, &base, role).await;
+            }
+            // Without `--role`, show the whole picture: Awake, Dreaming and Compaction.
+            let show = if requested.is_some() {
+                Some(role)
+            } else {
+                None
+            };
+            for line in crate::modelctl::render_summary(ui, &base, show) {
+                crate::ux::line(line);
+            }
+            Ok(OK)
+        }
+        ModelCommand::Set {
+            target,
+            effort,
+            role,
+        } => {
+            let base = settings()?;
+            let role = parse_role(role.as_deref())?;
+            let current = crate::modelctl::choice_for(&base, role);
+            let (provider, model) = crate::modelctl::parse_target(&target, &current.provider)?;
+            let edit = match &effort {
+                None => crate::modelctl::EffortEdit::Keep,
+                Some(level) => {
+                    let level = crate::effort::validate_syntax(level)?;
+                    let caps = crate::modelctl::caps_for(&base, role, &provider, &model);
+                    crate::modelctl::check_level(&provider, &model, &caps, &level)?;
+                    crate::modelctl::EffortEdit::Set(level)
+                }
+            };
+            crate::modelctl::apply(&crate::modelctl::Selection {
+                role,
+                provider: provider.clone(),
+                model: model.clone(),
+                effort: edit,
+            })?;
+            if !models::provider_has_credentials(&base, &provider) {
+                crate::ux::line(format!(
+                    "  {}",
+                    ui.warn(&tr("model.warn.no_credentials", &[("provider", &provider)]))
+                ));
+            }
+            models::refresh_best_effort(&base, &provider, Some(&model)).await;
+            let refreshed = settings()?;
+            print_selection(ui, &refreshed, role);
+            Ok(OK)
+        }
+        ModelCommand::Inherit { role } => {
+            let role = parse_role(role.as_deref())?;
+            crate::modelctl::inherit(role)?;
+            let refreshed = settings()?;
+            print_selection(ui, &refreshed, role);
+            Ok(OK)
+        }
+    }
+}
+
+async fn effort_command(ui: &Ui, sub: EffortCommand) -> Result<i32> {
+    let terminal = crate::prompt::Terminal::detect(ui.clone());
+    match sub {
+        EffortCommand::Show { role, json } => {
+            let base = settings()?;
+            let requested = role.clone();
+            let role = parse_role(role.as_deref())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&selections_json(
+                        &base,
+                        requested.as_deref().map(|_| role)
+                    ))?
+                );
+                return Ok(OK);
+            }
+            if terminal.is_interactive() {
+                let state = crate::modelctl::state(&base, role);
+                terminal.blank();
+                terminal.say(ui.title(&tr("effort.pick_title", &[("role", &role.label())])));
+                let edit = crate::modelctl::ask_effort(
+                    &terminal,
+                    ui,
+                    &state.provider,
+                    &state.model,
+                    &state.caps,
+                    &state.resolution.configured,
+                )?;
+                if let crate::modelctl::EffortEdit::Set(level) = edit {
+                    crate::modelctl::apply_effort(role, &level)?;
+                }
+                let refreshed = settings()?;
+                terminal.blank();
+                print_effort(ui, &refreshed, role);
+                return Ok(OK);
+            }
+            for line in crate::modelctl::render_effort(ui, &base, Some(role)) {
+                crate::ux::line(line);
+            }
+            Ok(OK)
+        }
+        EffortCommand::Set { level, role } => {
+            let base = settings()?;
+            let role = parse_role(role.as_deref())?;
+            let state = crate::modelctl::state(&base, role);
+            crate::modelctl::check_level(&state.provider, &state.model, &state.caps, &level)?;
+            crate::modelctl::apply_effort(role, &level)?;
+            let refreshed = settings()?;
+            print_effort(ui, &refreshed, role);
+            Ok(OK)
+        }
+    }
+}
+
 fn task_command(ui: &Ui, action: &str, session_opt: Option<&str>, json_out: bool) -> Result<i32> {
     let settings = settings()?;
     match action {
@@ -2509,6 +2832,8 @@ pub fn help_text(topic: Option<&str>) -> String {
         "dream",
         "compact",
         "models",
+        "model",
+        "effort",
         "task",
         "quarantine",
         "skills",
@@ -2709,6 +3034,8 @@ mod tests {
             Some("dream"),
             Some("compact"),
             Some("models"),
+            Some("model"),
+            Some("effort"),
             Some("task"),
             Some("quarantine"),
             Some("skills"),

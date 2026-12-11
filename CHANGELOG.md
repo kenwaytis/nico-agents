@@ -4,6 +4,113 @@ Notable changes to Nico Agents, in the spirit of Keep a Changelog. Nico is a
 personal agent rather than a library, so the version line records phases: a minor
 version may change behaviour, and such changes are listed explicitly.
 
+## [0.6.2] — 2026-12-11 · Model Selection & Reasoning Control
+
+Turns model choice and reasoning effort into a **Runtime Control Plane**: the model
+and thinking strength an operator picks are written atomically, resolved against
+the provider's own catalog for each role, sent correctly on the wire, and
+switchable while Nico is running — from the CLI, a terminal chat or WeChat —
+without a model call, a restart, or a new session. Zero new dependencies, zero
+databases, no new providers.
+
+### Added
+
+- **`nico model` and `nico effort` (`src/modelctl.rs`, `src/cli.rs`)**:
+  - `nico model` / `nico model --role dream|compaction` choose interactively
+    (provider with credential status, the live catalog with display name, context
+    size, vision and native effort levels, the current selection, manual model ID,
+    automatic catalog refresh, and restoring inheritance for Dreaming/Compaction).
+    `--json` prints the resolved state of every role.
+  - `nico model set <provider>/<model> [--effort <level>] [--role ...]` writes
+    provider, model and effort as **one validated atomic change**;
+    `nico model inherit --role dream|compaction` removes the overrides.
+  - `nico effort [<level>|auto] [--role ...] [--json]` inspects or changes the
+    reasoning effort, with an interactive picker when a terminal is present.
+  - `nico models` keeps its full behavior (catalog query and refresh); the old
+    `model` alias now belongs to the selection command.
+- **Runtime slash commands (`src/modelctl.rs`, `src/ilink.rs`, `src/cli.rs`)**:
+  `/model`, `/model <number>`, `/model <provider>/<model>`, `/effort`,
+  `/effort <level>` and `/effort auto` are parsed by the runtime itself in both
+  WeChat and interactive terminal chat. They never call a model, never write a
+  session document (so they cannot pollute conversation history or Dreaming
+  experience), still work when the current model is unavailable or out of quota,
+  and only the authorized WeChat owner can use them. Numbered choices are bound to
+  the list snapshot the operator actually saw. Changes persist in `config.toml`.
+- **Unified effort resolution (`src/effort.rs`)** separating the configured value
+  (default `auto`), what the provider advertises (levels / not adjustable /
+  unknown), the resulting status, and the value actually sent. Levels are never
+  hard-coded: any level a catalog lists is accepted, including ones released after
+  this binary. `auto` omits the protocol field so the provider applies its own
+  policy; an inherited effort that does not apply to the target model is never
+  forwarded (with a diagnosis and fix instead).
+- **Provider reasoning requests**:
+  - DeepSeek Chat Completions: `none` maps to `thinking: {type: "disabled"}`;
+    explicit levels send `thinking: {type: "enabled"}` plus `reasoning_effort`
+    (documented `low`/`high`/`max`, and any future level the catalog lists);
+    `auto` sends neither, preserving the provider default. Reasoning history is
+    passed back when thinking with tools requires it and dropped when thinking is
+    switched off; an unfinished tool call is closed with an explicit placeholder
+    for that request only.
+  - OpenAI ChatGPT/Codex: `reasoning.effort` is sent only for a level the Codex
+    model catalog lists for that model; `auto` omits it. OAuth, streaming,
+    encrypted reasoning, tool calls and retries are unchanged.
+  - Awake, Dreaming, Compaction, `setup` credential verification and
+    `nico doctor --network` all go through the same request path.
+- **Display and diagnostics**: `nico status` shows the configured effort, the
+  effective value when known, and independent Dreaming/Compaction models and
+  efforts; `nico config` shows role efforts and names environment overrides;
+  offline `nico doctor` reports every role's effort compatibility with the exact
+  repair command; the `setup` summary includes the chosen effort.
+- **Model consistency across recovery**: `<state>/tasks/<session>.json` records
+  the effort a task started with, and a resumed task keeps its original provider,
+  model and effort even if the configuration changed in between, so recovered tool
+  results are never attributed to a provider that did not produce them.
+- **Safe runtime reload**: the WeChat receiver, terminal chat and the Dreaming
+  scheduler re-read the selection fields of `config.toml` at turn/pass
+  boundaries. A running turn keeps the configuration it started with; no new
+  process, IPC or daemon was introduced.
+- **Background catalog refresher follows the live configuration**: every cycle
+  (including startup) now re-reads the configuration, resolves the providers
+  actually used by Awake, Dreaming and Compaction with their inheritance rules,
+  and refreshes each provider once. A provider switched at runtime therefore
+  participates in later scheduled refreshes without a restart; environment
+  overrides still win. The existing interval, TTL, failure cooldown and fallback
+  behavior are unchanged.
+- **Live provider smoke tests** (`tests/live_provider_smoke.rs`, ignored by
+  default): real DeepSeek/OpenAI catalog and inference checks against isolated
+  temporary workspaces, documented for release verification.
+
+### Changed
+
+- `reasoning_effort` now defaults to `auto` instead of the global `medium`. An
+  existing explicit value in `config.toml` is preserved and diagnosed if the
+  selected model does not support it; `auto` is written explicitly by the model
+  commands.
+- Legacy DeepSeek IDs (`deepseek-chat`, `deepseek-reasoner`, `deepseek-v3*`) are
+  known not to take a per-request effort; a configured level is no longer sent to
+  them.
+- `nico model` no longer aliases `nico models` (use `nico models` for the catalog).
+- README (all four languages), QUICKSTART and ARCHITECTURE document the new
+  commands, version and design decision D23.
+
+### Fixed
+
+- DeepSeek requests ignored the configured reasoning effort in v0.6.1; they now
+  carry the documented thinking-mode fields.
+- OpenAI requests no longer send a fixed `reasoning.effort` to models that do not
+  list it.
+- Cross-provider session history no longer risks an API rejection after a model
+  switch (provider reasoning state stays isolated; missing tool results are closed
+  for the request only, without rewriting stored history).
+- Configuration changes are serialized by a small `config.toml.lock` guard around
+  each read-edit-validate-write cycle, so the CLI, the setup wizard and a running
+  receiver answering `/model` can no longer silently drop each other's update (or
+  collide on the atomic-replacement temp file). The guard is never read as
+  configuration and is released when the process exits.
+- OpenAI Codex errors now report the provider error `type` when no `code` is
+  present (for example `usage_limit_reached`), so a quota limit is distinguishable
+  from an authentication or protocol failure without exposing the response body.
+
 ## [0.6.1] — 2026-12-10 · Dynamic Model Discovery
 
 Establishes **the provider as the source of truth for model capabilities**, replacing

@@ -20,6 +20,8 @@ nico — 記憶力のよい小さなエージェント
   dream                 「夢」の整理を今すぐ 1 回実行する（--force）
   compact               コンテキスト使用状況の確認または手動圧縮
   models                プロバイダーのモデル一覧を確認・更新する（--refresh、--json）
+  model                 用途ごとのモデルを確認・変更する
+  effort                思考の強さを確認・変更する
   task                  タスクの実行・回復状況の確認またはキャンセル
   skills                Agent Skills を管理する（list、show、validate、install、enable、disable、remove、migrate）
   workspace             ワークスペースの表示・初期化（互換用）
@@ -31,7 +33,7 @@ nico — 記憶力のよい小さなエージェント
       --lang <code>     表示言語: en、zh-CN、zh-TW、ja
       --no-color        色を使わない
       --ascii           ASCII のみで出力（Unicode のアートを使わない）
-      --json            機械可読な出力（status、doctor、models、compact、task、skills）
+      --json            機械可読な出力（status、doctor、models、model、effort、compact、task、skills）
 
 ドキュメントと問題報告: https://github.com/kenwaytis/nico-agents
 
@@ -236,6 +238,34 @@ nico skills migrate [name] [--apply]             skills/ 内の旧形式スキ�
 導入スキルは <workspace>/imported-skills/（Nico からは読み取り専用）に保存され、既定で無効です。
 
 '''
+model = '''
+nico model — 用途ごとにモデルを選ぶ
+
+nico model                          対話的に選ぶ（既定は Awake）
+nico model --role dream             Dreaming 用に選ぶ（compaction も同様）
+nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]
+nico model inherit --role dream     Awake のモデル継承に戻す
+nico model --json                   機械可読な選択状態
+
+モデル ID と思考の強さは 1 回の設定変更としてまとめて書き込まれます。切り替えても
+会話、記憶、Skills、ワークスペースは保持され、`auto` はモデル自身の既定方針を使い
+ます。候補はプロバイダーのモデル一覧に従います。
+
+'''
+effort = '''
+nico effort — モデルの思考の強さを選ぶ
+
+nico effort                     対話的に Awake 用に選ぶ
+nico effort <level>             Awake の思考の強さを設定（low、high、max など）
+nico effort auto                モデル自身の既定方針を使う
+nico effort --role dream        Dreaming の思考の強さを確認・設定する
+nico effort --json              機械可読な選択状態
+
+利用できる候補はプロバイダーが現在のモデルに対して公開しているものです。未対応の値は
+送信せずに明確に報告し、能力が不明な場合は手動設定を許します。
+
+'''
+
 no_topic = "`{topic}` のヘルプはありません"
 
 [common]
@@ -254,6 +284,11 @@ cannot_create = "{path} を作成できません"
 cannot_write = "{path} に書き込めません"
 
 [cli.err]
+model_usage = "使い方: nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]"
+model_extra = "余分な引数です: {arg}"
+model_unknown = "不明な model 操作 `{action}` です（set、inherit、または省略）"
+role = "不明な用途 `{role}` です（awake、dream、compaction）"
+effort_extra = "余分な引数です: {arg}"
 update_unknown = "不明な更新オプション: {arg}"
 update_conflict = "--mirror と --download-url は同時に指定できません"
 config_set_batch = "まとめて保存できるのはリリース配信元の設定だけです"
@@ -285,6 +320,7 @@ unknown_command = '''
 '''
 
 [config]
+env_override = "{vars} が上記のファイル設定を上書きしています"
 unset = "{saved} {path} から {key} を削除しました"
 title = "Nico 設定"
 not_created = "（未作成）"
@@ -309,6 +345,9 @@ edited_invalid = "編集後の設定は使用できません"
 valid = "設定は有効です"
 
 [config.row]
+compaction_effort = "圧縮の思考の強さ"
+dream_effort = "Dream の思考の強さ"
+env_override = "環境変数"
 release_download = "リリースの配信元"
 release_api = "リリース API"
 file = "設定ファイル"
@@ -328,6 +367,7 @@ dream_model = "夢用モデル"
 skills_extra_dirs = "外部スキルディレクトリ"
 
 [config.err]
+lock = "設定ファイル {path} をロックできません: {error}"
 read = "設定ファイルを読み込めません: {path}"
 update_table = "`update` の設定は TOML テーブルである必要があります"
 endpoint_parse = "エンドポイント URL が無効です"
@@ -410,9 +450,13 @@ missing_hint = "未設定 — {hint}"
 wechat_bound = "連携済み · オーナー登録済み"
 
 [status]
+env_override = "環境変数 {vars}"
 title = "Nico ステータス"
 
 [status.row]
+effort = "思考の強さ"
+dream_model = "Dream モデル"
+compaction_model = "圧縮モデル"
 service = "サービス"
 uptime = "稼働時間"
 pid = "PID"
@@ -513,6 +557,8 @@ service = "サービス"
 runtime = "ランタイム"
 
 [doctor.check]
+role_reasoning_effort = "用途ごとの思考の強さ"
+env_override = "環境変数による上書き"
 platform = "プラットフォーム"
 libc = "libc"
 account = "実行アカウント"
@@ -611,7 +657,6 @@ catalog_scope_mismatch = "{provider}: キャッシュのエンドポイントま
 catalog_corrupted = "{provider}: キャッシュファイルが破損しています（{reason}）"
 catalog_missing = "{provider}: ローカルモデルカタログのキャッシュがまだありません"
 model_unavailable = "{provider}/{model} はプロバイダーカタログ上で利用不可とされています"
-effort_unsupported = "reasoning_effort `{effort}` は {model} の対応レベルに含まれません（対応: {supported}）"
 role_model_fallback = "{provider}/{model} は保守的フォールバック長（{window} tokens）を使用しています"
 
 [doctor.advice]
@@ -639,7 +684,6 @@ context_window_fallback = "`nico models --refresh` でプロバイダー能力�
 window_override_auto = "`nico config set context.window_tokens auto`（または `nico config unset context.window_tokens`）で動的検出に戻せます"
 models_refresh = "`nico models --refresh` でローカルのモデルカタログキャッシュを更新してください"
 models_list = "`nico models` で現在利用可能なモデルを確認してください"
-effort_set = "`nico config set reasoning_effort <level>` で更新してください"
 legacy_config = "任意: 廃止されたキーは `nico config unset <key>` で削除できます（v0.6+ では効果がありません）"
 task_blocked = "再開またはキャンセルの前に `nico task status`（WeChat は `nico quarantine list` も）で確認してください"
 
@@ -742,7 +786,6 @@ catalog_manual_fallback = "プロバイダーのモデル一覧を取得でき�
 select_question = "モデルを選択してください"
 manual_choice = "モデル ID を手動で入力する"
 effort_question = "{model} の推論強度を選択してください"
-effort_default_hint = "プロバイダー既定"
 
 [setup.provider]
 deepseek = "DeepSeek — API キー"
@@ -834,6 +877,7 @@ configure_only = "未起動（設定のみ完了）"
 foreground = "フォアグラウンド（`nico serve`）"
 
 [setup.summary]
+dream_custom_effort = "{provider} · {model} · 思考の強さ {effort}"
 title = "Nico のセットアップが完了しました"
 cred_verified = "検証済み"
 cred_unverified = "保存済み・未検証"
@@ -851,6 +895,7 @@ next = "次のコマンド: `nico status`、`nico chat`、`nico logs`、`nico do
 farewell = "それでは、また後ほど。"
 
 [setup.summary.row]
+effort = "思考の強さ"
 language = "表示言語"
 workspace = "ワークスペース"
 provider = "プロバイダー"
@@ -1483,3 +1528,106 @@ compaction = "Compaction"
 
 [models.spinner]
 refreshing = "{provider} のモデルカタログを更新中"
+
+[model]
+title = "Nico モデル"
+inherits_awake = "{provider}/{model}（Awake を継承）"
+window = "{window} トークン（{source}）"
+usage_hint = "`nico model` を対話的に実行するか、`nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]` を使います。"
+pick_title = "{role} のモデルを選択"
+inherit_question = "この用途が使うモデルは？"
+inherit_choice = "{role} のモデルを継承する"
+explicit_choice = "別のモデルを選ぶ"
+
+[model.role]
+awake = "Awake"
+dreaming = "Dreaming"
+compaction = "Compaction"
+
+[model.effort]
+auto_model = "auto → {level}（モデル既定）"
+auto_provider = "auto（プロバイダー既定）"
+inherited = "{level}（Awake から継承）"
+unverified = "{level}（能力不明のため設定どおり送信）"
+not_sent = "{level}（このモデルでは未対応のため送信しません）"
+fixed = "{level}（このモデルは思考の強さを調整できないため送信しません）"
+inherited_dropped = "{level}（継承値。このモデルでは未対応のため送信しません）"
+choice_auto = "auto — モデル自身の既定"
+choice_auto_default = "auto — モデル自身の既定（{level}）"
+choice_default = "{level}（モデル既定）"
+choice_manual = "思考の強さを手入力する"
+prompt = "思考の強さ"
+
+[model.err]
+provider = "未対応のプロバイダー `{provider}` です（deepseek または openai を使用してください）"
+model = "モデル ID が必要です"
+model_invalid = "モデル ID `{model}` が不正です"
+target = "モデルが必要です: <provider>/<model>"
+target_number = "`{value}` は数値です。完全な <provider>/<model> ID を指定してください"
+effort_unsupported = "{provider}/{model} は `{level}` に対応していません（対応: {levels}、または auto）"
+effort_fixed = "{provider}/{model} は思考の強さを調整できないため、`{level}` は送信されません"
+inherit_awake = "Awake には継承元のモデルがありません。明示的に設定するか `auto` を使ってください"
+
+[model.diag]
+unsupported = "{role}: 思考の強さ `{level}` は {provider}/{model} では提供されないため送信されません（対応: {levels}）"
+fixed = "{role}: {provider}/{model} は思考の強さを調整できないため、`{level}` は送信されません"
+inherited_dropped = "{role}: Awake から継承した思考の強さ `{level}` は {provider}/{model} には適用されず、送信されません"
+unverified = "{role}: {provider}/{model} の能力情報が不明なため、`{level}` は設定どおり送信されます"
+
+[model.fix]
+unsupported = "`nico effort auto --role {role}` を実行するか、対応する値を選んでください。"
+fixed = "`nico effort auto --role {role}` を実行してください。"
+inherited_dropped = "`nico effort <level> --role {role}` でこの用途専用の値を指定するか、継承のままにしてください。"
+
+[model.hint]
+context = "{window} ctx"
+image = "画像"
+effort = "effort: {levels}"
+effort_fixed = "思考の強さは調整不可"
+hidden = "非表示"
+unavailable = "利用不可"
+
+[model.provider]
+credentials = "認証情報あり"
+no_credentials = "認証情報なし — `nico auth {provider}` を実行"
+
+[model.note]
+env = "{role}: 環境変数 {vars} が設定ファイルを上書きしています（{provider}/{model}）"
+service = "実行中のサービスは次のターンでこの変更を反映します。"
+
+[model.warn]
+no_credentials = "{provider} の認証情報がありません。このモデルを使う前に `nico auth {provider}` を実行してください。"
+
+[model.runtime]
+list_title = "利用可能なモデル"
+current = "現在: {provider}/{model} · 思考の強さ {effort}"
+current_marker = "  ← 現在"
+no_models = "モデル一覧のキャッシュがありません。認証情報を設定して `nico models --refresh` を実行してください。"
+model_usage = "/model <番号>、/model <provider>/<model>、または /effort <レベル> に返信してください。"
+bad_number = "番号 `{value}` は不正です。"
+out_of_range = "`{value}` は範囲外です。現在の一覧は {count} 件です。/model で最新の一覧を取得してください。"
+no_credentials = "{provider} の認証情報がありません。サーバーで `nico auth {provider}` を実行してください。"
+model_applied = "Awake のモデルを {provider}/{model} に変更しました · 思考の強さ {effort}"
+effort_current = "Awake: {provider}/{model} · 思考の強さ {effort}"
+effort_levels = "対応レベル: {levels}、または auto。"
+effort_fixed = "このモデルは思考の強さを調整できません。"
+effort_unknown = "このモデルの思考の強さの能力は不明です。設定どおりに送信します。"
+effort_usage = "/effort <レベル> または /effort auto に返信してください。"
+effort_applied = "Awake（{provider}/{model}）の思考の強さを {effort} に設定しました"
+applies_next = "次のメッセージから反映されます。"
+failed = "モデルを変更できませんでした: {error}"
+config_unreadable = "設定を読み込めませんでした: {error}"
+
+[effort]
+title = "Nico 思考の強さ"
+fixed = "このモデルは思考の強さを調整できません。"
+unknown = "能力不明のため、設定どおりに送信します。"
+levels = "レベル: {levels}"
+usage_hint = "`nico effort <level>`、`nico effort auto`、または `nico effort --role dream` を使います。"
+pick_title = "{role} の思考の強さを選択"
+
+[effort.err]
+syntax = "思考の強さ `{value}` が不正です（英数字、`-`、`_` のみ使用できます）"
+
+[effort.note]
+not_sent = "思考の強さ `{effort}` は {provider}/{model} に送信されず、モデル自身の既定方針が適用されます。"

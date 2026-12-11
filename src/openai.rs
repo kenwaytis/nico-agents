@@ -450,7 +450,14 @@ impl Client {
         let mut access = self.ensure_access(None).await?;
         loop {
             let input = convert(prompt.messages, model, allow_images, vision_support)?;
-            let body = json!({"model":model,"instructions":prompt.system,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":{"effort":effort,"summary":"auto"}});
+            let mut reasoning = json!({"summary":"auto"});
+            // `auto` (or empty) omits `reasoning.effort`: the model applies its own default.
+            if let Some(level) = Some(effort.trim())
+                .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case(crate::effort::AUTO))
+            {
+                reasoning["effort"] = json!(level);
+            }
+            let body = json!({"model":model,"instructions":prompt.system,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":true,"stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":reasoning});
             let mut response = match self.request(&access, &body).await {
                 Ok(r) => r,
                 Err(error) => {
@@ -515,12 +522,10 @@ impl Client {
                     continue;
                 }
                 let error: Value = serde_json::from_str(&raw_err).unwrap_or(Value::Null);
-                let code = error["error"]["code"]
-                    .as_str()
-                    .filter(|s| {
-                        s.len() < 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    })
-                    .unwrap_or("unknown");
+                // `code` is preferred; `type` carries the same kind of short enum for
+                // errors such as `usage_limit_reached`, which lets an operator tell a
+                // quota limit apart from a protocol failure without exposing the body.
+                let code = provider_error_code(&error);
                 bail!("Codex HTTP status {status}, code {code}");
             }
             let mut msg = read_stream(response, show, model).await?;
@@ -532,6 +537,19 @@ impl Client {
     }
 }
 
+/// Short, safe identifier for a provider error: `code`, else `type`.
+///
+/// The raw body is never surfaced (it may echo request content); only a short
+/// alphanumeric enum is kept so an operator can tell a quota limit
+/// (`usage_limit_reached`) from an authentication or protocol failure.
+fn provider_error_code(error: &Value) -> &str {
+    error["error"]["code"]
+        .as_str()
+        .or_else(|| error["error"]["type"].as_str())
+        .filter(|s| s.len() < 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .unwrap_or("unknown")
+}
+
 fn convert(
     messages: &[Value],
     model: &str,
@@ -539,7 +557,8 @@ fn convert(
     vision_support: crate::model::ImageSupport,
 ) -> Result<Vec<Value>> {
     let mut input = Vec::new();
-    for msg in messages {
+    let closed = crate::model::close_interrupted_tool_calls(messages);
+    for msg in closed.iter() {
         match msg["role"].as_str().unwrap_or("") {
             "user" => input.push(json!({"role":"user", "content":msg["content"]})),
             "assistant" => {
@@ -714,6 +733,27 @@ async fn read_stream(response: reqwest::Response, show: bool, model: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_error_code_prefers_code_then_type() {
+        assert_eq!(
+            provider_error_code(
+                &json!({"error": {"code": "context_length_exceeded", "type": "invalid_request_error"}})
+            ),
+            "context_length_exceeded"
+        );
+        assert_eq!(
+            provider_error_code(
+                &json!({"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached"}})
+            ),
+            "usage_limit_reached"
+        );
+        assert_eq!(
+            provider_error_code(&json!({"error": {"code": "not safe!"}})),
+            "unknown"
+        );
+        assert_eq!(provider_error_code(&json!({})), "unknown");
+    }
+
     #[test]
     fn provider_state_does_not_cross_models() {
         let history = vec![

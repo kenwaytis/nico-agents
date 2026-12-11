@@ -87,6 +87,8 @@ struct Plan {
     owner_changed: bool,
     dream_enabled: bool,
     dream_model: Option<(String, String)>,
+    /// The effort chosen for a distinct Dreaming model (`None` = inherit Awake).
+    dream_effort: Option<String>,
     service: ServicePlan,
     service_running: bool,
     /// A service was already active when setup started.
@@ -251,6 +253,7 @@ fn initial_plan(config: &crate::config::Config, options: &Options) -> Result<Pla
             .provider
             .clone()
             .zip(config.dream.model.clone()),
+        dream_effort: config.dream.effort.clone(),
         service: ServicePlan::Foreground,
         service_running: false,
         service_was_active: false,
@@ -260,12 +263,9 @@ fn initial_plan(config: &crate::config::Config, options: &Options) -> Result<Pla
 }
 
 pub fn default_model(provider: &str) -> String {
-    match provider {
-        "deepseek" => "deepseek-chat".to_owned(),
-        // The ChatGPT subscription model list is account specific; setup asks
-        // instead of guessing, and this default only keeps the prompt useful.
-        _ => String::new(),
-    }
+    // The ChatGPT subscription model list is account specific; setup asks
+    // instead of guessing, and this default only keeps the prompt useful.
+    models::default_model(provider)
 }
 
 /// A non-interactive run reports what exists and what is missing, then stops.
@@ -462,22 +462,45 @@ impl Setup {
         }
 
         // Fetch live provider models (falling back cleanly to valid cache or manual input).
-        let picked = self
-            .choose_model_dynamic(
-                &self.plan.provider.clone(),
-                &self.plan.model.clone(),
-                &self.plan.effort.clone(),
-                options.model.is_some(),
-            )
-            .await?;
-        self.plan.model = picked.0;
+        let settings = self.settings();
+        let provider = self.plan.provider.clone();
+        let current_model = self.plan.model.clone();
+        let current_effort = self.plan.effort.clone();
+        let picked = crate::modelctl::choose(
+            &self.terminal,
+            &settings,
+            crate::modelctl::PickerRequest {
+                role: crate::modelctl::Role::Awake,
+                provider: Some(&provider),
+                model: &current_model,
+                effort: &current_effort,
+                effort_inherited: false,
+                inherit_allowed: false,
+                model_fixed: options.model.is_some(),
+            },
+        )
+        .await?;
+        let Some(selection) = picked else {
+            bail!("{}", t("model.err.target"));
+        };
+        self.plan.model = selection.model.clone();
         let mut writes = vec![
             ("provider".to_owned(), self.plan.provider.clone()),
             ("model".to_owned(), self.plan.model.clone()),
         ];
-        if let Some(effort) = picked.1 {
-            self.plan.effort = effort.clone();
-            writes.push(("reasoning_effort".to_owned(), effort));
+        match &selection.effort {
+            crate::modelctl::EffortEdit::Set(effort) => {
+                self.plan.effort = effort.clone();
+                writes.push(("reasoning_effort".to_owned(), effort.clone()));
+            }
+            crate::modelctl::EffortEdit::Inherit => {
+                self.plan.effort = crate::effort::AUTO.to_owned();
+                writes.push((
+                    "reasoning_effort".to_owned(),
+                    crate::effort::AUTO.to_owned(),
+                ));
+            }
+            crate::modelctl::EffortEdit::Keep => {}
         }
 
         self.write(&writes)?;
@@ -619,137 +642,6 @@ impl Setup {
         self.terminal
             .say(format!("  {}", self.ui.ok(&t("setup.openai.authorized"))));
         Ok(())
-    }
-
-    async fn choose_model_dynamic(
-        &self,
-        provider: &str,
-        current_model: &str,
-        current_effort: &str,
-        model_fixed: bool,
-    ) -> Result<(String, Option<String>)> {
-        let settings = self.settings();
-        let spinner = Spinner::start(&self.ui, &t("setup.model.fetching_catalog"));
-        let catalog = models::discover_for_picker(&settings, provider).await;
-        spinner.stop();
-
-        if let Some(err) = &catalog.refresh_error {
-            if !catalog.models.is_empty() {
-                self.terminal.say(format!(
-                    "  {}",
-                    self.ui.warn(&tr(
-                        "setup.model.catalog_cached_fallback",
-                        &[("error", err)]
-                    ))
-                ));
-            } else {
-                self.terminal.say(format!(
-                    "  {}",
-                    self.ui.warn(&tr(
-                        "setup.model.catalog_manual_fallback",
-                        &[("error", err)]
-                    ))
-                ));
-            }
-        }
-
-        let selected_model = if model_fixed && !current_model.trim().is_empty() {
-            current_model.to_owned()
-        } else {
-            let candidates = picker_candidates(&catalog.models, current_model);
-            if candidates.is_empty() {
-                let default = if current_model.trim().is_empty() {
-                    let fallback = default_model(provider);
-                    (!fallback.is_empty()).then_some(fallback)
-                } else {
-                    Some(current_model.to_owned())
-                };
-                let prompt = if provider == "openai" {
-                    t("setup.model.name_openai")
-                } else {
-                    t("setup.model.name_default")
-                };
-                self.terminal.text(&prompt, default.as_deref())?
-            } else {
-                let manual_label = t("setup.model.manual_choice");
-                let mut choices: Vec<Choice<'_>> = candidates
-                    .iter()
-                    .map(|(id, hint)| {
-                        if hint.is_empty() {
-                            Choice::new(id.as_str())
-                        } else {
-                            Choice::new(id.as_str()).hint(hint.as_str())
-                        }
-                    })
-                    .collect();
-                choices.push(Choice::new(&manual_label));
-                let default_idx = candidates
-                    .iter()
-                    .position(|(id, _)| id.eq_ignore_ascii_case(current_model.trim()))
-                    .unwrap_or(0);
-                let picked_idx = self.terminal.select(
-                    &t("setup.model.select_question"),
-                    &choices,
-                    default_idx,
-                )?;
-                if picked_idx == candidates.len() {
-                    let default = (!current_model.trim().is_empty()).then_some(current_model);
-                    let prompt = if provider == "openai" {
-                        t("setup.model.name_openai")
-                    } else {
-                        t("setup.model.name_default")
-                    };
-                    self.terminal.text(&prompt, default)?
-                } else {
-                    candidates[picked_idx].0.clone()
-                }
-            }
-        };
-
-        // Offer reasoning effort selection when the chosen model advertises supported levels.
-        let selected_effort = if let Some(entry) = catalog
-            .models
-            .iter()
-            .find(|m| m.id.eq_ignore_ascii_case(&selected_model))
-            && let Some(efforts) = &entry.reasoning_efforts
-            && !efforts.is_empty()
-        {
-            let default_effort_lbl = t("setup.model.effort_default_hint");
-            let choices: Vec<Choice<'_>> = efforts
-                .iter()
-                .map(|level| {
-                    if entry
-                        .default_reasoning_effort
-                        .as_deref()
-                        .is_some_and(|d| d.eq_ignore_ascii_case(level))
-                    {
-                        Choice::new(level.as_str()).hint(&default_effort_lbl)
-                    } else {
-                        Choice::new(level.as_str())
-                    }
-                })
-                .collect();
-            let default_idx = efforts
-                .iter()
-                .position(|l| l.eq_ignore_ascii_case(current_effort))
-                .or_else(|| {
-                    entry
-                        .default_reasoning_effort
-                        .as_deref()
-                        .and_then(|def| efforts.iter().position(|l| l.eq_ignore_ascii_case(def)))
-                })
-                .unwrap_or(0);
-            let idx = self.terminal.select(
-                &tr("setup.model.effort_question", &[("model", &selected_model)]),
-                &choices,
-                default_idx,
-            )?;
-            Some(efforts[idx].clone())
-        } else {
-            None
-        };
-
-        Ok((selected_model, selected_effort))
     }
 
     // --- step 3 -----------------------------------------------------------
@@ -908,18 +800,32 @@ impl Setup {
                     .effort
                     .clone()
                     .unwrap_or_else(|| self.plan.effort.clone());
-                let (model, effort) = self
-                    .choose_model_dynamic(
-                        &provider,
-                        &current_dream_model,
-                        &current_dream_effort,
-                        false,
-                    )
-                    .await?;
-                self.plan.dream_model = Some((provider.clone(), model.clone()));
+                let settings = self.settings();
+                let picked = crate::modelctl::choose(
+                    &self.terminal,
+                    &settings,
+                    crate::modelctl::PickerRequest {
+                        role: crate::modelctl::Role::Dreaming,
+                        provider: Some(&provider),
+                        model: &current_dream_model,
+                        effort: &current_dream_effort,
+                        effort_inherited: self.config.dream.effort.is_none(),
+                        inherit_allowed: false,
+                        model_fixed: false,
+                    },
+                )
+                .await?;
+                let Some(selection) = picked else {
+                    bail!("{}", t("model.err.target"));
+                };
+                self.plan.dream_model = Some((provider.clone(), selection.model.clone()));
+                self.plan.dream_effort = match &selection.effort {
+                    crate::modelctl::EffortEdit::Set(effort) => Some(effort.clone()),
+                    _ => None,
+                };
                 values.push(("dream.provider".to_owned(), provider));
-                values.push(("dream.model".to_owned(), model));
-                if let Some(effort) = effort {
+                values.push(("dream.model".to_owned(), selection.model));
+                if let Some(effort) = self.plan.dream_effort.clone() {
                     values.push(("dream.reasoning_effort".to_owned(), effort));
                 }
             } else {
@@ -1107,6 +1013,7 @@ impl Setup {
             t("setup.summary.row.workspace"),
             t("setup.summary.row.provider"),
             t("setup.summary.row.model"),
+            t("setup.summary.row.effort"),
             t("setup.summary.row.credentials"),
             t("setup.summary.row.wechat"),
             t("setup.summary.row.dreaming"),
@@ -1153,6 +1060,12 @@ impl Setup {
             self.ui
                 .row(&t("setup.summary.row.model"), &self.plan.model, column),
         );
+        let effort_line =
+            crate::modelctl::state(&self.settings(), crate::modelctl::Role::Awake).effort_text();
+        self.terminal.say(
+            self.ui
+                .row(&t("setup.summary.row.effort"), &effort_line, column),
+        );
         self.terminal.say(self.ui.row(
             &t("setup.summary.row.credentials"),
             &if self.plan.authenticated {
@@ -1174,13 +1087,23 @@ impl Setup {
         let dreaming = if !self.plan.dream_enabled {
             t("status.dream.disabled")
         } else if let Some((provider, model)) = &self.plan.dream_model {
-            tr(
-                "setup.summary.dream_custom",
-                &[
-                    ("provider", &status::provider_name_localized(provider)),
-                    ("model", model),
-                ],
-            )
+            match &self.plan.dream_effort {
+                Some(effort) => tr(
+                    "setup.summary.dream_custom_effort",
+                    &[
+                        ("provider", &status::provider_name_localized(provider)),
+                        ("model", model),
+                        ("effort", effort),
+                    ],
+                ),
+                None => tr(
+                    "setup.summary.dream_custom",
+                    &[
+                        ("provider", &status::provider_name_localized(provider)),
+                        ("model", model),
+                    ],
+                ),
+            }
         } else {
             t("setup.summary.dream_same")
         };
@@ -1291,34 +1214,32 @@ fn writable_check(workspace: &Path) -> Result<()> {
 }
 
 /// One real, minimal model request. This is the only proof setup accepts.
+///
+/// It goes through the same request path as a real turn (credentials, effort
+/// resolution against the model's capabilities, provider request body), with no
+/// tools attached so the probe stays tiny.
 pub async fn verify_model(settings: &Settings) -> Result<Duration> {
     let choice = settings.awake_model();
     let system = "You are a connectivity check. Reply with the single word OK.";
     let messages = vec![json!({"role": "user", "content": "ping"})];
+    let no_tools = json!([]);
     let started = Instant::now();
-    if choice.provider == "deepseek" {
-        let key = auth::deepseek()?;
-        model::complete(
-            &settings.deepseek_base,
-            &key,
+    // Warm the capability cache first so the effort is checked against what the
+    // provider advertises for this very model.
+    let _ =
+        models::resolve_capabilities_async(settings, &choice.provider, &choice.model, true).await;
+    agent::call_model_direct(
+        settings,
+        &choice,
+        model::Prompt {
             system,
-            &messages,
-            false,
-            &choice.model,
-            settings.timeout,
-        )
-        .await?;
-    } else {
-        let dir = auth::prepare()?;
-        openai::Client::new(
-            &settings.openai_base,
-            &settings.openai_auth_base,
-            dir,
-            settings.timeout,
-        )?
-        .complete(&choice.model, &choice.effort, system, &messages, false)
-        .await?;
-    }
+            messages: &messages,
+            tools: &no_tools,
+        },
+        false,
+        None,
+    )
+    .await?;
     Ok(started.elapsed())
 }
 
@@ -1379,42 +1300,12 @@ pub fn dream_summary_in(lang: Lang, settings: &Settings) -> String {
 }
 
 /// Builds selectable `(model_id, capability_hint)` entries from a discovered
-/// provider catalog, keeping available models plus any currently configured hidden model.
+/// provider catalog. Shared with `nico model` and the runtime `/model` list.
 pub fn picker_candidates(
     catalog: &[models::CatalogModelEntry],
     current_model: &str,
 ) -> Vec<(String, String)> {
-    let current = current_model.trim();
-    catalog
-        .iter()
-        .filter(|entry| {
-            entry.availability == models::ModelAvailability::Available
-                || entry.availability == models::ModelAvailability::Unknown
-                || (entry.availability == models::ModelAvailability::Hidden
-                    && !current.is_empty()
-                    && entry.id.eq_ignore_ascii_case(current))
-        })
-        .map(|entry| {
-            let mut parts = Vec::new();
-            if let Some(name) = &entry.display_name
-                && !name.eq_ignore_ascii_case(&entry.id)
-            {
-                parts.push(name.clone());
-            }
-            if let Some(cw) = entry.context_window_tokens {
-                parts.push(format!("{} ctx", models::format_tokens_compact(cw)));
-            }
-            if entry.image_support() == model::ImageSupport::Supported {
-                parts.push("image".to_owned());
-            }
-            if let Some(efforts) = &entry.reasoning_efforts
-                && !efforts.is_empty()
-            {
-                parts.push(format!("effort: {}", efforts.join("/")));
-            }
-            (entry.id.clone(), parts.join(" · "))
-        })
-        .collect()
+    crate::modelctl::picker_candidates(catalog, current_model)
 }
 
 /// Checks that a directory is usable as a workspace before anything writes.

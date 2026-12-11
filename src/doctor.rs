@@ -709,29 +709,43 @@ pub async fn run(ui: &Ui, network: bool) -> Result<Report> {
                     )
                     .advice_loc(t_both("doctor.advice.models_list"));
             }
-            if config.provider == "openai"
-                && let Some(efforts) = &awake_caps.reasoning_efforts
-                && !efforts.is_empty()
-                && !efforts
-                    .iter()
-                    .any(|e| e.eq_ignore_ascii_case(&config.effort))
-            {
-                let supported = efforts.join(", ");
+            // Every role's configured effort is compared with what its own model
+            // advertises. A level that will not be sent is a warning with the exact
+            // command that fixes it; missing metadata stays a manual override.
+            for state in crate::modelctl::states(&settings) {
+                let local = crate::modelctl::diagnose(&state);
+                let english = crate::modelctl::diagnose_in(Lang::En, &state);
+                let (Some(local), Some(english)) = (local, english) else {
+                    continue;
+                };
+                if !local.warning {
+                    continue;
+                }
+                let advice = (
+                    english.fix.clone().unwrap_or_default(),
+                    local.fix.clone().unwrap_or_default(),
+                );
+                let check = if state.role == crate::modelctl::Role::Awake {
+                    key("doctor.check.reasoning_effort")
+                } else {
+                    key("doctor.check.role_reasoning_effort")
+                };
                 report
                     .push_loc(
                         "model",
-                        key("doctor.check.reasoning_effort"),
+                        check,
                         Level::Warn,
-                        tr_both(
-                            "doctor.detail.effort_unsupported",
-                            &[
-                                ("effort", &config.effort),
-                                ("model", &config.model),
-                                ("supported", &supported),
-                            ],
-                        ),
+                        (english.message, local.message),
                     )
-                    .advice_loc(t_both("doctor.advice.effort_set"));
+                    .advice_loc(advice);
+            }
+            for var in crate::modelctl::environment_overrides() {
+                report.push_loc(
+                    "model",
+                    key("doctor.check.env_override"),
+                    Level::Info,
+                    (var.clone(), var),
+                );
             }
 
             // Check distinct Dreaming / Compaction models so misconfigured secondary models surface too.

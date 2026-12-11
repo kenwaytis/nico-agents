@@ -292,6 +292,11 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Normalizes an optional per-role effort; unset stays unset (inherit).
+fn optional_effort(value: Option<String>) -> Option<String> {
+    value.map(|raw| crate::effort::normalize(&raw))
+}
+
 fn bounded_u64(name: &str, value: u64, min: u64, max: u64) -> Result<u64> {
     if !(min..=max).contains(&value) {
         bail!(
@@ -459,9 +464,14 @@ impl Config {
                 }
             })
             .with_context(|| t("config.err.openai_model"))?;
-        let effort = top
-            .text("NICO_REASONING_EFFORT", "reasoning_effort")
-            .unwrap_or_else(|| "medium".into());
+        // `auto` (the default) lets each model apply its own reasoning policy; the set of
+        // valid levels is provider- and model-specific and is never enumerated here.
+        // Loading stays lenient so an older file never blocks startup; `nico config set` and
+        // the model commands validate syntax on write, and `nico doctor` reports odd values.
+        let effort = crate::effort::normalize(
+            &top.text("NICO_REASONING_EFFORT", "reasoning_effort")
+                .unwrap_or_default(),
+        );
         let timeout = match top.integer("NICO_TIMEOUT_SECS", "timeout_secs")? {
             Some(value) => bounded_u64("timeout_secs", u64::try_from(value)?, 5, 600)?,
             None => 120,
@@ -514,10 +524,10 @@ impl Config {
             target_ratio,
             provider: comp_provider,
             model: comp_sec.text("NICO_CONTEXT_COMPACTION_MODEL", "model"),
-            effort: comp_sec.text(
+            effort: optional_effort(comp_sec.text(
                 "NICO_CONTEXT_COMPACTION_REASONING_EFFORT",
                 "reasoning_effort",
-            ),
+            )),
         };
         let context = ContextConfig {
             window_tokens: parse_window_tokens(&context_sec)?,
@@ -637,7 +647,7 @@ impl Config {
             experience_page_bytes,
             provider: provider_override,
             model: dream.text("NICO_DREAM_MODEL", "model"),
-            effort: dream.text("NICO_DREAM_REASONING_EFFORT", "reasoning_effort"),
+            effort: optional_effort(dream.text("NICO_DREAM_REASONING_EFFORT", "reasoning_effort")),
         };
         Ok(Self {
             language,
@@ -941,6 +951,32 @@ model = "deepseek-chat"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn reasoning_effort_defaults_to_auto_and_old_values_still_load() {
+        let path = std::path::Path::new("config.toml");
+        // An older file that never mentioned effort keeps working and now defers to
+        // the model's own policy instead of the old global `medium` default.
+        let legacy =
+            Config::parse_text(path, "provider = \"deepseek\"\nmodel = \"deepseek-chat\"\n")
+                .unwrap();
+        assert_eq!(legacy.effort, "auto");
+        assert!(legacy.dream.effort.is_none());
+        assert!(legacy.context.compaction.effort.is_none());
+
+        // An explicit old value is preserved (normalized), never silently rewritten.
+        let explicit = Config::parse_text(
+            path,
+            "reasoning_effort = \" MEDIUM \"\n[dream]\nreasoning_effort = \"XHigh\"\n",
+        )
+        .unwrap();
+        assert_eq!(explicit.effort, "medium");
+        assert_eq!(explicit.dream.effort.as_deref(), Some("xhigh"));
+
+        // A level invented after this release is not rejected at load time.
+        let future = Config::parse_text(path, "reasoning_effort = \"ultra-2\"\n").unwrap();
+        assert_eq!(future.effort, "ultra-2");
     }
 
     #[test]

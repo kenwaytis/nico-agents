@@ -524,6 +524,8 @@ mod tests {
             "dream",
             "compact",
             "models",
+            "model",
+            "effort",
             "task",
             "quarantine",
             "skills",

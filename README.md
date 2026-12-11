@@ -77,7 +77,7 @@ curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
 
 # install one specific release
-curl -fsSL .../install.sh | bash -s -- --version v0.6.1
+curl -fsSL .../install.sh | bash -s -- --version v0.6.2
 
 # install somewhere else
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -118,7 +118,7 @@ is written to the configuration as soon as it has been verified.
     3. 繁體中文
     4. 日本語
 
-  Welcome to Nico  v0.6.1
+  Welcome to Nico  v0.6.2
   A little agent with a long memory.
 
   Let's get to know each other.
@@ -205,6 +205,8 @@ Rules the wizard follows, so you can trust what it prints:
 | `nico uninstall` | Remove the program and keep your data (`--purge` to delete it) |
 | `nico dream` | Run one Dreaming pass now (`--force`) |
 | `nico compact` | Compact active session context (`[session]`, `--status`, `--json`) |
+| `nico model` | Choose the model for Awake/Dreaming/Compaction (`set`, `inherit`, `--role`, `--json`) |
+| `nico effort` | Inspect or change the reasoning effort (`<level>`, `auto`, `--role`, `--json`) |
 | `nico task` | Inspect or cancel a running/blocked session task (`status`, `cancel`) |
 | `nico skills` | Manage Agent Skills (`list`, `show`, `validate`, `install`, `enable`, `disable`, `remove`, `migrate`) |
 | `nico workspace` | Show or initialize the workspace (compatibility) |
@@ -212,6 +214,59 @@ Rules the wizard follows, so you can trust what it prints:
 
 Every command supports `--help`; `--lang <code>`, `--no-color`, and `--ascii` are global.
 Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
+
+## Model selection and reasoning effort
+
+Awake, Dreaming and Compaction each resolve their own model and reasoning effort.
+The provider's catalog decides which models exist and which effort levels each one
+accepts; Nico never invents a level.
+
+```sh
+nico model                               # choose the Awake model and effort
+nico model --role dream                  # the same for Dreaming (also: compaction)
+nico model set deepseek/deepseek-flash --effort high
+nico model set openai/gpt-6.2-sol --effort max --role compaction
+nico model inherit --role dream          # follow the Awake model again
+nico effort                              # inspect or choose the Awake effort
+nico effort max                          # an explicit level
+nico effort auto                         # the model's own default
+nico model --json                        # machine-readable state of every role
+```
+
+`provider`, `model` and `effort` are written as **one atomic configuration
+change**, so a reader never sees a new model with the previous provider. A model
+or level the catalog does not list is reported with the supported values instead
+of being written or sent; a model whose capability metadata is unknown keeps
+accepting manual configuration. `auto` omits the protocol field and applies the
+provider's own default (the effective value is shown when it is known).
+
+The same controls are available while Nico is running, in terminal chat and from
+the authorized WeChat owner:
+
+```text
+/model                     current model + a numbered list of available models
+/model 2                   switch to the model shown as 2 (bound to that list)
+/model openai/gpt-6.2-sol  switch across providers
+/effort                    current value + the levels this model accepts
+/effort high               an explicit level (DeepSeek also accepts `none` = thinking off)
+/effort auto               the model's own default
+```
+
+Runtime commands are parsed by the runtime, not the model: they cost no inference,
+still work when the current model is unavailable or out of quota, and never enter
+the conversation history or Dreaming experience. They change the Awake model by
+default, apply from the next message, and persist across restarts. A turn that is
+already running keeps the model it started with, and a resumed task keeps the
+model it crashed with — recovered tool results are never attributed to a provider
+that did not produce them.
+
+`nico status` and `nico config` show the configured effort and, when it can be
+determined offline, the value the model will actually use. `nico doctor` reports
+a configured level the selected model does not offer, together with the command
+that fixes it. Environment variables (`NICO_PROVIDER`, `NICO_MODEL`,
+`NICO_REASONING_EFFORT`, and the `NICO_DREAM_*` / `NICO_CONTEXT_COMPACTION_*`
+equivalents) still win over the file and are labelled as such instead of being
+shown as the file value.
 
 ## Features
 
@@ -240,6 +295,14 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
   continuously acquires, refines, consolidates, specializes, and recoverably
   archives (`skills/.archived/`) skills from real experience. See
   [SKILLS.md](SKILLS.md).
+- **Model Selection & Reasoning Control (v0.6.2).** Pick the model and thinking
+  strength for Awake, Dreaming and Compaction with `nico model` / `nico effort`,
+  or switch while Nico is running with `/model` and `/effort` in terminal chat and
+  WeChat — without a model call, a restart or a new session. The provider catalog
+  decides which models and effort levels exist, `auto` leaves the model's own
+  policy in place, and an effort inherited from another model is never forwarded
+  to one that does not support it. See
+  [Model selection and reasoning effort](#model-selection-and-reasoning-effort).
 - **Dynamic Provider Model Discovery (v0.6.1).** *The provider is the source of
   truth for model capabilities.* Nico dynamically fetches model catalogs from
   DeepSeek (`GET /models`) and OpenAI ChatGPT/Codex subscriptions
@@ -280,13 +343,15 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` setup needed.
 ## Configuration
 
 `~/.config/nico-agents/config.toml` (or `$XDG_CONFIG_HOME`/`NICO_CONFIG`).
-Environment variables override the file.
+Environment variables override the file. Concurrent edits (CLI, setup, or a
+running receiver answering `/model`) are serialized by a small `config.toml.lock`
+guard next to the file; it is never read as configuration.
 
 ```toml
 language = "en"                # "en", "zh-CN", "zh-TW", or "ja"
 provider = "deepseek"          # or "openai"
 model = "deepseek-chat"
-reasoning_effort = "medium"    # OpenAI only
+reasoning_effort = "auto"      # auto = the model's own default; or a level it lists
 timeout_secs = 120
 
 home = "/home/you/.local/state/nico"                        # runtime state
@@ -334,6 +399,7 @@ idle_secs = 300
 experience_page_bytes = 65536  # pagination chunk size (not a total run cap)
 # provider = "openai"          # optional override; unset fields inherit
 # model = "..."
+# reasoning_effort = "high"     # optional; unset inherits Awake
 ```
 
 `nico config set <key> <value>` validates the value through the same code path
@@ -436,6 +502,7 @@ delete documents as it sees fit. There is no predefined taxonomy; `memory/`,
 
   Provider        OpenAI Subscription
   Model           gpt-…
+  Effort          auto → low (model default)
   Context         12400 / 272000 tokens (5%, metadata)
   Compaction      enabled · trigger 75% / target 30% · 0 compactions
   Credentials     Authenticated · access valid 41m
@@ -578,7 +645,7 @@ startup rather than silently enabling `bash`, requiring explicit confirmation
 If GitHub downloads time out (for example on a mainland China VPS), use a proxy
 that you trust. `ghfast.top` is an example, not a built-in default. The commands
 below also migrate v0.4.1/v0.4.2: their updater cannot reliably use a download
-mirror, so rerun the **v0.6.1 installer** once as the original deployment user
+mirror, so rerun the **v0.6.2 installer** once as the original deployment user
 (root for a root system service). Existing installations are upgraded in place
 using their normal `HOME`/XDG/`NICO_CONFIG`; omit `--no-setup` for guided setup on
 a new machine, or run `nico setup` later. If the proxy cannot serve the installer
@@ -591,9 +658,9 @@ script, transfer `install.sh` from a trusted connection and use the same flags.
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.1/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.2/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.6.1 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.2 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -644,7 +711,7 @@ source. Release signatures are not part of this version.
 
 The order matters, because every other entry point depends on it:
 
-1. `Cargo.toml` carries the version (`0.6.1`); `nico --version` reports it.
+1. `Cargo.toml` carries the version (`0.6.2`); `nico --version` reports it.
 2. Push a tag `v<version>`; CI (`.github/workflows/ci.yml`) must be green first.
 3. The release workflow verifies the tag against `Cargo.toml`, builds the four
    targets, runs each binary, packages `nico-agents-<target>.tar.gz`, writes
@@ -781,6 +848,31 @@ write, throttled to at most one per 20 seconds. What grew is the product surface
 not the resident machinery — a Linux RSS measurement on your host is the
 remaining acceptance step (`python scripts/soak.py`).
 
+### v0.6.2 change against v0.6.1
+
+Same host and toolchain, both versions rebuilt from scratch. One-shot CLI values
+are medians of 7–15 runs; `serve` values are the range and median of interleaved
+runs. The slight RSS increase is page residency from the larger locale catalogs,
+not a new resident component; the full method and caveats:
+[reports/v0.6.2/performance.md](reports/v0.6.2/performance.md).
+
+| Metric | v0.6.1 | v0.6.2 | Change |
+| --- | --- | --- | --- |
+| Release binary (`x86_64`, dynamic) | 12,373,400 B | 12,199,664 B | −173,736 B (−1.40 %) |
+| Release archive (tar.gz, same member name) | 4,637,308 B | 4,539,610 B | −97,698 B (−2.11 %) |
+| Idle RSS (`nico serve`, mocked channel) | 8.97–9.46 MiB (median 9.18) | 9.38–9.76 MiB (median 9.39) | +~0.2 MiB (+2.3 %) |
+| RSS while answering a message | 9.22–9.72 MiB (median 9.37) | 9.53–9.92 MiB (median 9.54) | +~0.17 MiB |
+| RSS of one Dreaming run | 9.30–9.50 MiB (median 9.32) | 9.40–9.76 MiB (median 9.68) | +~0.35 MiB |
+| Idle CPU (4.2 s window) | 0.000 s | 0.000 s | unchanged |
+| CLI start (`nico`, median of 15) | 3.5–7.7 ms | 7.5–7.6 ms | unchanged (bimodal page cache) |
+| Peak RSS, `nico status` | 8,268 KiB | 8,268 KiB | unchanged |
+| Peak RSS, offline `nico doctor` | 8,272 KiB | 8,096 KiB | slightly lower |
+
+Model selection adds no resident component: the numbered snapshot behind
+`/model` exists only inside a running receiver after a command is used, and the
+Dreaming scheduler re-reads the selection fields of `config.toml` once per
+scheduled pass. No threads, timers, processes, daemons or caches were added.
+
 ## Development
 
 ```sh
@@ -790,6 +882,8 @@ python3 scripts/sync-installer-i18n.py --check
 cargo test --all-targets
 cargo build --release
 sh scripts/test-install.sh      # installer + i18n behaviour against a local release
+cargo test --test live_provider_smoke -- --ignored --test-threads=1
+                                 # real provider smoke tests (needs credentials; spends a little quota)
 NICO_ACCEPTANCE=1 sh scripts/acceptance-systemd.sh <artifact-dir>
                                  # real systemd, root/user/migration (disposable VM)
 python scripts/brand/gen_art.py # regenerate the character art
@@ -804,17 +898,21 @@ character art is `assets/brand/` (generated, original, no external assets).
 
 ## Verification status
 
-See [reports/v0.3.0/acceptance.md](reports/v0.3.0/acceptance.md) and
-[reports/v0.4.2/i18n-acceptance.md](reports/v0.4.2/i18n-acceptance.md) for the
-exact list of what was executed, what was simulated, and what still needs a real
-credential or a real Linux host. In short:
+See [reports/v0.3.0/acceptance.md](reports/v0.3.0/acceptance.md),
+[reports/v0.4.2/i18n-acceptance.md](reports/v0.4.2/i18n-acceptance.md) and
+[reports/v0.6.2/acceptance.md](reports/v0.6.2/acceptance.md) for the exact list of
+what was executed, what was simulated, and what still needs a real credential or a
+real Linux host. In short:
 
 - Executed here: full test suite, installer scenarios, configuration editing,
   status/doctor output, update against a mocked release (including checksum
-  failure and rollback), uninstall boundaries, static musl build.
-- Needs your hardware: real OpenAI/DeepSeek requests with your account, a real
-  WeChat QR login and message, systemd start/stop/linger on a Linux host, and
-  ARM64 execution.
+  failure and rollback), uninstall boundaries, static musl build, and the v0.6.2
+  request bodies (DeepSeek `thinking`/`reasoning_effort`, OpenAI `reasoning.effort`,
+  `auto`/`none`/unknown levels, recovery pinning, runtime commands) against a
+  scripted HTTP server plus the real DeepSeek `GET /models` catalog.
+- Needs your hardware: real OpenAI/DeepSeek inference requests with your account
+  (including a live reasoning-effort change), a real WeChat QR login and message,
+  systemd start/stop/linger on a Linux host, and ARM64 execution.
 
 ## Design notes
 

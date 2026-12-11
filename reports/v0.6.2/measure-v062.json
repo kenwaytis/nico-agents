@@ -1,0 +1,21 @@
+{
+  "label": "v0.6.2",
+  "binary": "/data/project/nico-agents/target/release/nico-agents",
+  "binary_bytes": 12199664,
+  "platform": "linux",
+  "idle_rss_kb": 9440,
+  "peak_rss_kb": 9672,
+  "message_rss_kb": 9672,
+  "dream_rss_kb": 9568,
+  "idle_cpu_seconds": 0.0,
+  "window_seconds": 4.2,
+  "cli_startup_ms_median": 7.5,
+  "cli_startup_ms_p90": 7.6,
+  "messages_answered": 1,
+  "awake_model_calls": 2,
+  "dream_model_calls": 1,
+  "serve_log": [
+    "Nico WeChat receiver started (Ctrl-C or SIGTERM stops it).",
+    "Unrecognized model `deepseek/test-model`; using conservative 32768-token fallback context window. Run `nico models --refresh` or configure `[models.deepseek.\"test-model\"]` if this model supports a larger window."
+  ]
+}

@@ -33,6 +33,8 @@ pub enum Kind {
     Language,
     /// `"auto"` or a positive integer token count.
     WindowTokens,
+    /// A reasoning effort: `auto` or a provider-defined level (syntax checked only).
+    Effort,
 }
 
 /// One configurable setting, as offered by `nico config set` and the wizard.
@@ -76,8 +78,8 @@ pub const SETTINGS: &[Setting] = &[
         name: "reasoning_effort",
         section: None,
         key: "reasoning_effort",
-        kind: Kind::Text,
-        help: "reasoning effort level (provider/model dependent)",
+        kind: Kind::Effort,
+        help: "reasoning effort: auto (model default) or a level the model supports",
     },
     Setting {
         name: "timeout_secs",
@@ -223,7 +225,7 @@ pub const SETTINGS: &[Setting] = &[
         name: "context.compaction.reasoning_effort",
         section: Some("context.compaction"),
         key: "reasoning_effort",
-        kind: Kind::Text,
+        kind: Kind::Effort,
         help: "reasoning effort override for context compaction",
     },
     Setting {
@@ -279,7 +281,7 @@ pub const SETTINGS: &[Setting] = &[
         name: "dream.reasoning_effort",
         section: Some("dream"),
         key: "reasoning_effort",
-        kind: Kind::Text,
+        kind: Kind::Effort,
         help: "reasoning effort override for Dreaming",
     },
 ];
@@ -340,6 +342,7 @@ pub fn toml_literal(setting: &Setting, value: &str) -> Result<String> {
         }
         Kind::Path => Ok(toml_string(value)),
         Kind::Text => Ok(toml_string(value)),
+        Kind::Effort => Ok(toml_string(&crate::effort::validate_syntax(value)?)),
         Kind::Language => match crate::i18n::Lang::parse(value) {
             Some(lang) => Ok(toml_string(lang.code())),
             None => bail!(
@@ -465,8 +468,13 @@ pub fn set_in_text(text: &str, section: Option<&str>, key: &str, literal: &str) 
 /// Returns the path written. Unknown keys are rejected so a typo cannot look
 /// like a successful change.
 pub fn set(setting_name: &str, value: &str) -> Result<PathBuf> {
+    let _lock = ConfigLock::acquire()?;
+    set_unlocked(setting_name, value)
+}
+
+fn set_unlocked(setting_name: &str, value: &str) -> Result<PathBuf> {
     if let Some(source) = Source::from_key(setting_name) {
-        return edit_release_sources(&[(source, Some(value))]);
+        return edit_release_sources_unlocked(&[(source, Some(value))]);
     }
     if setting_name == "skills.extra_dirs" {
         return edit_skills_extra_dirs(Some(value));
@@ -503,15 +511,94 @@ pub fn write_config(path: &Path, text: &str) -> Result<()> {
     paths::write_atomic(path, text.as_bytes(), false)
 }
 
+/// Serializes configuration read-modify-write cycles across processes and threads.
+///
+/// A change is read, edited, validated, then written. The CLI, the setup wizard and
+/// a running receiver answering `/model` can otherwise read the same revision and
+/// the later writer would silently drop the other change. The guard is a small
+/// `.lock` file next to the configuration, created `0600` and released when
+/// dropped (or by the OS if the process exits); it is never read as configuration.
+struct ConfigLock(std::fs::File);
+
+impl ConfigLock {
+    fn acquire() -> Result<Self> {
+        use fs2::FileExt as _;
+        let config = paths::config_file()?;
+        let name = config
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "config.toml".to_owned());
+        let path = config.with_file_name(format!("{name}.lock"));
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .with_context(|| tr("common.err.cannot_create", &[("path", &dir.display())]))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options.open(&path).with_context(|| {
+            tr(
+                "config.err.lock",
+                &[("path", &path.display()), ("error", &"cannot open")],
+            )
+        })?;
+        if let Err(error) = file.lock_exclusive() {
+            bail!(
+                "{}",
+                tr(
+                    "config.err.lock",
+                    &[("path", &path.display()), ("error", &error)]
+                )
+            );
+        }
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 /// Sets several values in one validated write; used by the setup wizard.
 pub fn apply(values: &[(String, String)]) -> Result<PathBuf> {
+    let edits: Vec<(&str, Option<String>)> = values
+        .iter()
+        .map(|(name, value)| (name.as_str(), Some(value.clone())))
+        .collect();
+    apply_edits(&edits)
+}
+
+/// Applies a batch of set (`Some`) and remove (`None`) edits in one validated write.
+///
+/// `nico model set` changes provider, model and effort as a single change: the new
+/// text is parsed and range-checked exactly as the runtime would before it is
+/// written once, so a selection can never be left half-applied. `None` removes a
+/// key, which is how "inherit" is expressed for Dreaming and Compaction.
+pub fn apply_edits(edits: &[(&str, Option<String>)]) -> Result<PathBuf> {
+    let _lock = ConfigLock::acquire()?;
+    apply_edits_unlocked(edits)
+}
+
+fn apply_edits_unlocked(edits: &[(&str, Option<String>)]) -> Result<PathBuf> {
     let path = paths::config_file()?;
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-    for (name, value) in values {
+    for (name, value) in edits {
         let setting =
             find(name).with_context(|| tr("config.err.unknown_plan", &[("name", &name)]))?;
-        let literal = toml_literal(setting, value)?;
-        text = set_in_text(&text, setting.section, setting.key, &literal)?;
+        text = match value {
+            Some(value) => {
+                let literal = toml_literal(setting, value)?;
+                set_in_text(&text, setting.section, setting.key, &literal)?
+            }
+            None => remove_from_text(&text, setting.section, setting.key),
+        };
     }
     Config::parse_text(&path, &text).with_context(|| t("config.err.plan_rejected"))?;
     write_config(&path, &text)?;
@@ -547,8 +634,13 @@ pub fn configured(name: &str) -> Option<String> {
 
 /// Removes a key so the runtime falls back to its default ("inherit").
 pub fn unset(name: &str) -> Result<PathBuf> {
+    let _lock = ConfigLock::acquire()?;
+    unset_unlocked(name)
+}
+
+fn unset_unlocked(name: &str) -> Result<PathBuf> {
     if let Some(source) = Source::from_key(name) {
-        return edit_release_sources(&[(source, None)]);
+        return edit_release_sources_unlocked(&[(source, None)]);
     }
     if name == "skills.extra_dirs" {
         return edit_skills_extra_dirs(None);
@@ -583,6 +675,11 @@ pub fn unset(name: &str) -> Result<PathBuf> {
 /// inline tables are valid TOML, and should be removable as well as readable.
 /// Validate only the edited endpoints, not unrelated model settings or overrides.
 pub(crate) fn edit_release_sources(edits: &[(Source, Option<&str>)]) -> Result<PathBuf> {
+    let _lock = ConfigLock::acquire()?;
+    edit_release_sources_unlocked(edits)
+}
+
+fn edit_release_sources_unlocked(edits: &[(Source, Option<&str>)]) -> Result<PathBuf> {
     let path = paths::config_file()?;
     let original = config::read_text(&path)?;
     let mut doc = original
@@ -718,9 +815,11 @@ pub fn show(ui: &Ui) -> Result<()> {
         t("config.row.context"),
         t("config.row.compaction"),
         t("config.row.compaction_model"),
+        t("config.row.compaction_effort"),
         t("web.label"),
         t("config.row.dreaming"),
         t("config.row.dream_model"),
+        t("config.row.dream_effort"),
         t("config.row.release_api"),
         t("config.row.release_download"),
     ]
@@ -772,7 +871,13 @@ pub fn show(ui: &Ui) -> Result<()> {
         &t("config.row.provider"),
         &format!("{} ({})", config.provider, config.model),
     ));
-    ui_line(row(&t("config.row.effort"), &config.effort));
+    let settings = crate::agent::Settings::from_config(&config);
+    // The effort row shows what the model will actually do, not only the stored value:
+    // `auto` reports the provider's default and an unsupported level says it is not sent.
+    ui_line(row(
+        &t("config.row.effort"),
+        &crate::modelctl::state(&settings, crate::modelctl::Role::Awake).effort_text(),
+    ));
     ui_line(row(
         &t("config.row.timeout"),
         &tr("config.seconds", &[("n", &config.timeout)]),
@@ -786,7 +891,6 @@ pub fn show(ui: &Ui) -> Result<()> {
         },
     ));
     ui_line("");
-    let settings = crate::agent::Settings::from_config(&config);
     let caps = crate::models::resolve_capabilities_offline(
         &settings,
         &config.provider,
@@ -849,6 +953,10 @@ pub fn show(ui: &Ui) -> Result<()> {
             &t("config.row.compaction_model"),
             &format!("{comp_prov} ({comp_model})"),
         ));
+        ui_line(row(
+            &t("config.row.compaction_effort"),
+            &crate::modelctl::state(&settings, crate::modelctl::Role::Compaction).effort_text(),
+        ));
     }
     ui_line(row(
         &t("config.row.dreaming"),
@@ -881,6 +989,26 @@ pub fn show(ui: &Ui) -> Result<()> {
         .or_else(|| config.dream.provider.as_ref().map(|_| config.model.clone()));
     if let Some(model) = dream_model {
         ui_line(row(&t("config.row.dream_model"), &model));
+        // The effort is shown next to every independent model, even when it is
+        // inherited: "inherits Awake" is a fact the operator needs, not a blank.
+        ui_line(row(
+            &t("config.row.dream_effort"),
+            &crate::modelctl::state(&settings, crate::modelctl::Role::Dreaming).effort_text(),
+        ));
+    }
+    // A file value overridden by the environment is not what runs; say so instead
+    // of letting the rows above imply otherwise.
+    let mut overridden: Vec<&str> = crate::modelctl::Role::ALL
+        .into_iter()
+        .flat_map(|role| crate::modelctl::state(&settings, role).env_overrides())
+        .collect();
+    overridden.sort_unstable();
+    overridden.dedup();
+    if !overridden.is_empty() {
+        ui_line(row(
+            &t("config.row.env_override"),
+            &tr("config.env_override", &[("vars", &overridden.join(", "))]),
+        ));
     }
     if !config.skills.extra_dirs.is_empty() {
         let joined = config

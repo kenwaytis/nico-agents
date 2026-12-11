@@ -20,6 +20,8 @@ nico — 一隻記性很好的小助手
   dream                 立即執行一次「做夢」整理（--force）
   compact               檢視上下文佔用或手動壓縮活動工作階段
   models                檢視或重新整理動態發現的供應商模型目錄（--refresh、--json）
+  model                 檢視或修改 Awake、Dreaming 或 Compaction 使用的模型
+  effort                檢視或修改思考強度
   task                  檢視任務執行/恢復狀態或主動取消任務
   skills                管理 Agent Skills（list、show、validate、install、enable、disable、remove、migrate）
   workspace             檢視或初始化工作區（相容舊指令）
@@ -31,7 +33,7 @@ nico — 一隻記性很好的小助手
       --lang <code>     介面語言：en、zh-CN、zh-TW、ja
       --no-color        不使用顏色
       --ascii           純 ASCII 輸出（不使用 Unicode 圖樣）
-      --json            機器可讀輸出（status、doctor、models、compact、task、skills）
+      --json            機器可讀輸出（status、doctor、models、model、effort、compact、task、skills）
 
 文件與回報問題：https://github.com/kenwaytis/nico-agents
 
@@ -235,6 +237,33 @@ nico skills migrate [name] [--apply]             預覽或安全遷移 skills/ �
 匯入技能位於 <workspace>/imported-skills/（對 Nico 唯讀），安裝後預設停用。
 
 '''
+model = '''
+nico model — 為某個用途選擇模型
+
+nico model                          互動式選擇（預設 Awake）
+nico model --role dream             為 Dreaming 選擇（compaction 同理）
+nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]
+nico model inherit --role dream     恢復繼承 Awake 的模型
+nico model --json                   機器可讀的選擇狀態
+
+模型 ID 與思考強度會作為一次設定變更原子寫入。切換模型會保留原有會話、記憶、Skills
+與工作區；`auto` 表示沿用模型自身的預設策略，可用檔位來自供應商的模型目錄。
+
+'''
+effort = '''
+nico effort — 選擇模型的思考強度
+
+nico effort                     互動式為 Awake 選擇
+nico effort <level>             設定 Awake 的思考強度（如 low、high、max）
+nico effort auto                沿用模型自身的預設策略
+nico effort --role dream        檢視或設定 Dreaming 的思考強度
+nico effort --json              機器可讀的選擇狀態
+
+可用檔位以供應商針對目前模型公布的為準。不受支援的檔位會被明確回報而不會直接送出；
+能力未知時仍允許手動設定。
+
+'''
+
 no_topic = "沒有關於 `{topic}` 的說明"
 
 [common]
@@ -253,6 +282,11 @@ cannot_create = "無法建立 {path}"
 cannot_write = "無法寫入 {path}"
 
 [cli.err]
+model_usage = "用法：nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]"
+model_extra = "多餘的參數：{arg}"
+model_unknown = "未知的 model 操作 `{action}`（可用 set、inherit，或省略）"
+role = "未知用途 `{role}`（可用 awake、dream 或 compaction）"
+effort_extra = "多餘的參數：{arg}"
 update_unknown = "未知的更新選項：{arg}"
 update_conflict = "--mirror 與 --download-url 只能擇一使用"
 config_set_batch = "只有發布來源設定可以一次儲存多項"
@@ -284,6 +318,7 @@ unknown_command = '''
 '''
 
 [config]
+env_override = "{vars} 覆蓋了上方的檔案設定"
 unset = "{saved} 已從 {path} 移除 {key}"
 title = "Nico 設定"
 not_created = "（尚未建立）"
@@ -308,6 +343,9 @@ edited_invalid = "編輯後的設定無法使用"
 valid = "設定有效"
 
 [config.row]
+compaction_effort = "壓縮思考強度"
+dream_effort = "Dream 思考強度"
+env_override = "環境變數"
 release_download = "發布下載來源"
 release_api = "發布查詢 API"
 file = "設定檔"
@@ -327,6 +365,7 @@ dream_model = "做夢模型"
 skills_extra_dirs = "外部技能目錄"
 
 [config.err]
+lock = "無法鎖定設定檔 {path}：{error}"
 read = "無法讀取設定檔：{path}"
 update_table = "`update` 設定必須為 TOML 表格"
 endpoint_parse = "端點 URL 無效"
@@ -409,9 +448,13 @@ missing_hint = "缺少 — {hint}"
 wechat_bound = "已綁定 · 已記錄主人"
 
 [status]
+env_override = "環境變數 {vars}"
 title = "Nico 狀態"
 
 [status.row]
+effort = "思考強度"
+dream_model = "Dream 模型"
+compaction_model = "壓縮模型"
 service = "服務"
 uptime = "執行時間"
 pid = "PID"
@@ -512,6 +555,8 @@ service = "背景服務"
 runtime = "執行狀態"
 
 [doctor.check]
+role_reasoning_effort = "各用途思考強度"
+env_override = "環境變數覆蓋"
 platform = "執行平台"
 libc = "C 執行庫"
 account = "執行帳戶"
@@ -610,7 +655,6 @@ catalog_scope_mismatch = "{provider}：本機快取屬於不同的端點或帳�
 catalog_corrupted = "{provider}：快取檔案已損毀（{reason}）"
 catalog_missing = "{provider}：尚未建立本機模型目錄快取"
 model_unavailable = "{provider}/{model} 在供應商目錄中被標記為不可用"
-effort_unsupported = "reasoning_effort `{effort}` 不在 {model} 宣告的支援清單中（支援：{supported}）"
 role_model_fallback = "{provider}/{model} 正在使用保守回退視窗（{window} tokens）"
 
 [doctor.advice]
@@ -638,7 +682,6 @@ context_window_fallback = "執行 `nico models --refresh` 動態發現供應商�
 window_override_auto = "執行 `nico config set context.window_tokens auto`（或 `nico config unset context.window_tokens`）恢復動態模型發現"
 models_refresh = "執行 `nico models --refresh` 重新整理本機模型目錄快取"
 models_list = "執行 `nico models` 檢視目前可用模型"
-effort_set = "請執行 `nico config set reasoning_effort <level>` 更新思考強度"
 legacy_config = "可選：執行 `nico config unset <key>` 清理已廢棄的設定項（在 v0.6+ 中不會再生效）"
 task_blocked = "請先執行 `nico task status`（微信訊息請搭配 `nico quarantine list`）檢查後再決定恢復或取消"
 
@@ -741,7 +784,6 @@ catalog_manual_fallback = "無法取得供應商模型目錄（{error}），請�
 select_question = "選擇模型"
 manual_choice = "手動輸入模型 ID"
 effort_question = "選擇 {model} 的思考強度"
-effort_default_hint = "供應商預設"
 
 [setup.provider]
 deepseek = "DeepSeek — API 金鑰"
@@ -833,6 +875,7 @@ configure_only = "尚未啟動（僅完成設定）"
 foreground = "前景執行（`nico serve`）"
 
 [setup.summary]
+dream_custom_effort = "{provider} · {model} · 思考強度 {effort}"
 title = "Nico 設定完成"
 cred_verified = "已驗證"
 cred_unverified = "已儲存，未驗證"
@@ -850,6 +893,7 @@ next = "常用指令：`nico status`、`nico chat`、`nico logs`、`nico doctor`
 farewell = "我們待會見。"
 
 [setup.summary.row]
+effort = "思考強度"
 language = "介面語言"
 workspace = "工作區"
 provider = "供應商"
@@ -1482,3 +1526,106 @@ compaction = "Compaction"
 
 [models.spinner]
 refreshing = "正在重新整理 {provider} 模型目錄"
+
+[model]
+title = "Nico 模型"
+inherits_awake = "{provider}/{model}（繼承 Awake）"
+window = "{window} tokens（{source}）"
+usage_hint = "可互動執行 `nico model`，或使用 `nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]`。"
+pick_title = "選擇 {role} 使用的模型"
+inherit_question = "這個用途應使用哪個模型？"
+inherit_choice = "繼承 {role} 的模型"
+explicit_choice = "選擇其他模型"
+
+[model.role]
+awake = "Awake"
+dreaming = "Dreaming"
+compaction = "Compaction"
+
+[model.effort]
+auto_model = "auto → {level}（模型預設）"
+auto_provider = "auto（供應商預設）"
+inherited = "{level}（繼承自 Awake）"
+unverified = "{level}（能力未知，依設定送出）"
+not_sent = "{level}（該模型不支援，不送出）"
+fixed = "{level}（模型無法調整思考強度，不送出）"
+inherited_dropped = "{level}（繼承值，該模型不支援，不送出）"
+choice_auto = "auto — 沿用模型自身預設"
+choice_auto_default = "auto — 沿用模型自身預設（{level}）"
+choice_default = "{level}（模型預設）"
+choice_manual = "手動輸入思考強度"
+prompt = "思考強度"
+
+[model.err]
+provider = "不支援的供應商 `{provider}`（請使用 deepseek 或 openai）"
+model = "需要模型 ID"
+model_invalid = "模型 ID `{model}` 無效"
+target = "需要模型：<provider>/<model>"
+target_number = "`{value}` 是數字；請使用完整的 <provider>/<model> ID"
+effort_unsupported = "{provider}/{model} 不支援 `{level}`（支援：{levels}，或 auto）"
+effort_fixed = "{provider}/{model} 不支援調整思考強度，`{level}` 不會被送出"
+inherit_awake = "Awake 沒有可繼承的上層模型；請明確設定或使用 `auto`"
+
+[model.diag]
+unsupported = "{role}：{provider}/{model} 未提供思考強度 `{level}`，不會送出（支援：{levels}）"
+fixed = "{role}：{provider}/{model} 不支援調整思考強度，`{level}` 不會被送出"
+inherited_dropped = "{role}：從 Awake 繼承的思考強度 `{level}` 不適用於 {provider}/{model}，不會送出"
+unverified = "{role}：{provider}/{model} 的能力中繼資料未知，`{level}` 將依設定送出"
+
+[model.fix]
+unsupported = "執行 `nico effort auto --role {role}`，或選擇受支援的檔位。"
+fixed = "執行 `nico effort auto --role {role}`。"
+inherited_dropped = "用 `nico effort <level> --role {role}` 為該用途單獨指定檔位，或保持繼承。"
+
+[model.hint]
+context = "{window} ctx"
+image = "影像"
+effort = "effort: {levels}"
+effort_fixed = "不可調思考強度"
+hidden = "隱藏"
+unavailable = "不可用"
+
+[model.provider]
+credentials = "已有憑證"
+no_credentials = "無憑證 — 執行 `nico auth {provider}`"
+
+[model.note]
+env = "{role}：環境變數 {vars} 覆蓋了設定檔（{provider}/{model}）"
+service = "執行中的服務將在下一輪對話套用該變更。"
+
+[model.warn]
+no_credentials = "沒有 {provider} 的憑證；使用該模型前請執行 `nico auth {provider}`。"
+
+[model.runtime]
+list_title = "可用模型"
+current = "目前：{provider}/{model} · 思考強度 {effort}"
+current_marker = "  ← 目前"
+no_models = "本機沒有模型目錄快取。設定憑證後執行 `nico models --refresh`。"
+model_usage = "回覆 /model <編號>、/model <provider>/<model>，或 /effort <檔位>。"
+bad_number = "編號 `{value}` 無效。"
+out_of_range = "`{value}` 超出範圍；目前清單共有 {count} 個模型。傳送 /model 取得最新清單。"
+no_credentials = "{provider} 沒有憑證；請在伺服器上執行 `nico auth {provider}`。"
+model_applied = "Awake 模型已切換為 {provider}/{model} · 思考強度 {effort}"
+effort_current = "Awake：{provider}/{model} · 思考強度 {effort}"
+effort_levels = "支援的檔位：{levels}，或 auto。"
+effort_fixed = "該模型不支援調整思考強度。"
+effort_unknown = "該模型的思考強度能力未知；將依設定送出檔位。"
+effort_usage = "回覆 /effort <檔位> 或 /effort auto。"
+effort_applied = "Awake（{provider}/{model}）思考強度已設為 {effort}"
+applies_next = "將從你的下一則訊息開始生效。"
+failed = "無法切換模型：{error}"
+config_unreadable = "無法讀取設定：{error}"
+
+[effort]
+title = "Nico 思考強度"
+fixed = "該模型不支援調整思考強度。"
+unknown = "能力未知；將依設定送出檔位。"
+levels = "檔位：{levels}"
+usage_hint = "使用 `nico effort <level>`、`nico effort auto`，或 `nico effort --role dream`。"
+pick_title = "選擇 {role} 的思考強度"
+
+[effort.err]
+syntax = "思考強度 `{value}` 無效（只能包含字母、數字、`-` 和 `_`）"
+
+[effort.note]
+not_sent = "思考強度 `{effort}` 不會送給 {provider}/{model}；將使用模型自身的預設策略。"

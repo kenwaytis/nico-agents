@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang ja --no-setup
 
 # バージョンを指定してインストール
-curl -fsSL .../install.sh | bash -s -- --version v0.6.1
+curl -fsSL .../install.sh | bash -s -- --version v0.6.2
 
 # 指定ディレクトリへインストール
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -91,9 +91,9 @@ GitHub Release のダウンロードがタイムアウトする場合は、信�
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.1/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.2/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.6.1 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.2 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -141,12 +141,47 @@ unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
 | `nico update` | 最新安定リリースへ更新（`--check`、`--version`、`--yes`） |
 | `nico uninstall` | プログラムを削除（データは保持、`--purge` で全削除） |
 | `nico dream` | 「夢」の記憶整理を今すぐ 1 回実行（`--force`） |
+| `nico model` | Awake／Dreaming／Compaction のモデルを選択（`set`、`inherit`、`--role`、`--json`） |
+| `nico effort` | 思考の強さを確認・変更（`<レベル>`、`auto`、`--role`、`--json`） |
 | `nico skills` | Agent Skills の管理（`list`、`show`、`validate`、`install`、`enable`、`disable`、`remove`、`migrate`） |
 | `nico workspace` | ワークスペースの表示と初期化 |
 | `nico quarantine` | 送信結果が不確かな隔離メッセージを確認 |
 
 すべてのコマンドが `--help` に対応しており、`--lang <code>`、`--no-color`、`--ascii` を共通オプションとして利用できます。`status` と `doctor` は `--json` による機械可読出力にも対応しています。
 終了コード：`0` 成功、`1` 実行時エラー、`2` 使い方エラー、`3` セットアップ必要。
+
+## モデル選択と思考の強さ
+
+Awake・Dreaming・Compaction はそれぞれ独立してモデルと思考の強さを解決します。どのモデルが存在し、どのレベルを受け付けるかはプロバイダーのモデル一覧が唯一の根拠で、Nico がレベルを勝手に作ることはありません。
+
+```sh
+nico model                               # Awake のモデルと思考の強さを選ぶ
+nico model --role dream                  # Dreaming 用に選ぶ（compaction も同様）
+nico model set deepseek/deepseek-flash --effort high
+nico model set openai/gpt-6.2-sol --effort max --role compaction
+nico model inherit --role dream          # Awake のモデル継承に戻す
+nico effort                              # Awake の思考の強さを確認・選択する
+nico effort max                          # 明示的なレベル
+nico effort auto                         # モデル自身の既定方針
+nico model --json                        # 全用途の機械可読な状態
+```
+
+`provider`、`model`、`effort` は**1 回の原子的な設定変更**として書き込まれるため、読み手が新しいモデルと古いプロバイダーの組み合わせを見ることはありません。一覧にないモデルやレベルは、対応する値とともに報告され、書き込みや送信は行われません。能力情報が不明なモデルでは手動設定を続けられます。`auto` はプロトコルのフィールドを送らず、プロバイダー自身の既定方針を使います（判明している場合は実際の値も表示します）。
+
+Nico の実行中にも、ターミナル対話と認可された WeChat オーナーの両方から切り替えられます。
+
+```text
+/model                     現在のモデル + 番号付きのモデル一覧
+/model 2                   一覧の 2 番へ切り替え（その一覧のスナップショットに固定）
+/model openai/gpt-6.2-sol  プロバイダーをまたいで切り替え
+/effort                    現在の値 + このモデルが受け付けるレベル
+/effort high               明示的なレベル（DeepSeek は `none` = 思考オフも可）
+/effort auto               モデル自身の既定方針
+```
+
+実行時コマンドは Runtime が直接解析し、モデルを呼びません。推論枠を消費せず、現在のモデルが利用できない場合や枠が尽きた場合でも動作し、会話履歴や Dreaming の経験にも入りません。既定では Awake のみを変更し、次のメッセージから反映され、再起動後も保持されます。実行中のターンは開始時のモデルを維持し、クラッシュから回復したタスクも元のモデルを引き継ぐため、復元されたツール結果が別のプロバイダーに帰属することはありません。
+
+`nico status` と `nico config` は設定された思考の強さと、オフラインで判明する場合の実際の値を表示します。`nico doctor` は選択中のモデルが提供しないレベルを、修正コマンドとともに報告します。環境変数（`NICO_PROVIDER`、`NICO_MODEL`、`NICO_REASONING_EFFORT`、および `NICO_DREAM_*` / `NICO_CONTEXT_COMPACTION_*`）は引き続きファイル設定より優先され、ファイルの値として誤って表示されることはありません。
 
 ## 言語の優先順位と境界
 
@@ -163,13 +198,13 @@ unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
 
 ## 設定例
 
-`~/.config/nico-agents/config.toml`（または `$XDG_CONFIG_HOME` / `NICO_CONFIG`）に保存されます。環境変数による上書きが優先されます。
+`~/.config/nico-agents/config.toml`（または `$XDG_CONFIG_HOME` / `NICO_CONFIG`）に保存されます。環境変数による上書きが優先されます。CLI・セットアップ・実行中のレシーバー（`/model`）が同時に編集する場合は、隣接する `config.toml.lock` で直列化されます。このファイルが設定として読まれることはありません。
 
 ```toml
 language = "ja"                # "en"、"zh-CN"、"zh-TW"、"ja"
 provider = "deepseek"          # または "openai"
 model = "deepseek-chat"
-reasoning_effort = "medium"    # OpenAI モデル専用
+reasoning_effort = "auto"      # auto はモデル自身の既定。対応レベルも指定できます
 timeout_secs = 120
 
 home = "/home/you/.local/state/nico"                        # 実行時状態ディレクトリ
@@ -196,6 +231,7 @@ threshold = 0.75               # 利用可能ウィンドウの 75% 付近で自
 target_ratio = 0.30            # 圧縮後の目標占有率 30%
 # provider = "deepseek"        # 任意：圧縮専用プロバイダー／モデル
 # model = "deepseek-chat"
+# reasoning_effort = "low"     # 任意：圧縮の思考の強さ。未設定なら継承
 
 [dream]
 enabled = true
@@ -203,6 +239,7 @@ schedule = "04:00"             # 毎日の日次ローテーション＆Dreaming
 timezone = "local"             # "local"、IANA タイムゾーン（例 "Asia/Tokyo"）、または "+09:00"
 idle_secs = 300
 experience_page_bytes = 65536  # ページ単位の読み込みサイズ（総量上限ではありません）
+# reasoning_effort = "high"     # 任意：Dreaming の思考の強さ。未設定なら Awake を継承
 ```
 
 `nico config set <key> <value>` は該当行のみを更新し、ファイル内のコメントや未知のキーをそのまま保持します。
@@ -218,6 +255,7 @@ experience_page_bytes = 65536  # ページ単位の読み込みサイズ（総�
 
 ## 主な特徴とセキュリティ
 
+- **モデル選択と思考の強さの制御（v0.6.2）**：`nico model` と `nico effort` で Awake・Dreaming・Compaction ごとにモデルと思考の強さを選べます。ターミナルや WeChat では `/model` と `/effort` による実行中の切り替えも可能で、モデル呼び出しを消費せず、再起動も新しいセッションも不要です。利用できるレベルはプロバイダーのモデル一覧に従い、`auto` はモデル自身の既定方針を使います。他のモデルから継承した思考の強さが、対応していないモデルへそのまま送られることはありません。詳しくは [モデル選択と思考の強さ](#モデル選択と思考の強さ) を参照してください。
 - **動的モデル検出とローカルカタログキャッシュ（v0.6.1）**：**The provider is the source of truth for model capabilities** に基づき、DeepSeek `GET /models` と OpenAI ChatGPT/Codex サブスクリプション `GET /codex/models` からモデル能力を動的取得し、`<state>/models/<provider>.json` へ原子的・認証情報非含有でキャッシュします（既定 24 時間 TTL、失敗バックオフ、破損回復、エンドポイント／アカウントスコープ分離）。Awake・Dreaming・Compaction がそれぞれのモデル能力を独立解決し、`nico models`（`--refresh`、`--provider`、`--json`）と対話セットアップでの動的選択を提供します。v0.6.0 で `context.window_tokens` を手動固定した場合は `nico config set context.window_tokens auto` で自動検出へ戻せます。
 - **継続実行ランタイムと自動 Context Compaction（v0.6.0）**：**Bound the context, not the agent** の原則に基づき、モデル／ツール呼び出し回数や固定コンテキスト上限を撤廃。Awake と Dreaming が共通の自動コンテキスト圧縮（追記型 Compaction Record で生履歴を完全保持、独立圧縮モデル・`nico compact`・`/compact` 対応）、副作用を保護する増分クラッシュ回復、クロスプロセスキャンセル（`nico task cancel`）、および現地時刻ベースの日次 Session Rotation（既定 `04:00`）を備えます。
 - **Everything is Doc**：すべての記憶・設定・履歴をオープンな Markdown と JSONL で管理し、Nico を停止した状態でも直接閲覧・編集・バックアップできます。
@@ -235,6 +273,8 @@ python3 scripts/sync-installer-i18n.py --check
 cargo test --all-targets
 cargo build --release
 sh scripts/test-install.sh
+cargo test --test live_provider_smoke -- --ignored --test-threads=1
+                                 # 実プロバイダーのスモークテスト（認証情報が必要、少量の枠を消費）
 ```
 
 アーキテクチャ上の設計判断や変更履歴の詳細は [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md)、および英語版 [README.md](README.md) をご覧ください。

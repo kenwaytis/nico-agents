@@ -193,6 +193,8 @@ pub struct TaskRecord {
     pub needs_confirmation: bool,
     pub provider: String,
     pub model: String,
+    /// Wire effort the task started with (`auto` = omitted); empty in records written before v0.6.2.
+    pub effort: String,
 }
 
 impl TaskRecord {
@@ -218,6 +220,7 @@ impl TaskRecord {
             needs_confirmation: false,
             provider: provider.to_owned(),
             model: model.to_owned(),
+            effort: String::new(),
         }
     }
 
@@ -243,6 +246,7 @@ impl TaskRecord {
             "needs_confirmation": self.needs_confirmation,
             "provider": self.provider,
             "model": self.model,
+            "effort": self.effort,
         })
     }
 
@@ -271,6 +275,7 @@ impl TaskRecord {
             needs_confirmation: v["needs_confirmation"].as_bool().unwrap_or(false),
             provider: v["provider"].as_str().unwrap_or("").to_owned(),
             model: v["model"].as_str().unwrap_or("").to_owned(),
+            effort: v["effort"].as_str().unwrap_or("").to_owned(),
         })
     }
 }
@@ -662,6 +667,26 @@ mod tests {
             }
             other => panic!("expected BlockedNeedsConfirmation, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn records_without_an_effort_field_still_load() {
+        // A task written before v0.6.2 has no `effort`; it must resume as `auto`
+        // rather than failing or inventing a level.
+        let legacy = json!({
+            "version": 1,
+            "session_id": "s",
+            "task_id": "t",
+            "mode": "awake",
+            "prompt": "p",
+            "phase": "calling_model",
+            "provider": "deepseek",
+            "model": "deepseek-flash",
+        });
+        let record = TaskRecord::from_json(&legacy).unwrap();
+        assert_eq!(record.effort, "");
+        assert_eq!(record.provider, "deepseek");
+        assert_eq!(record.model, "deepseek-flash");
     }
 
     #[test]

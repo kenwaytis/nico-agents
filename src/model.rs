@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::{self, Write},
     time::Duration,
@@ -235,14 +236,139 @@ fn append_note(base: &str, note: &str) -> String {
     }
 }
 
+/// Placeholder result for a tool call whose outcome was never recorded.
+const INTERRUPTED_TOOL_RESULT: &str = "[Tool result unavailable: the task was interrupted before this call finished, so it was not recorded.]";
+
+/// Closes tool calls that have no recorded result.
+///
+/// A crash, a cancelled task or a recovery that refused to re-run a side-effectful tool
+/// leaves an assistant `tool_calls` turn without all of its tool results. Providers reject
+/// such a history, which would otherwise make every later request fail — including the
+/// first one after the operator switched model to get unstuck. The stored session is never
+/// touched: a synthetic result is added to this one request only, attributed to the same
+/// provider and model that issued the calls.
+pub(crate) fn close_interrupted_tool_calls(messages: &[Value]) -> Cow<'_, [Value]> {
+    if !has_interrupted_tool_calls(messages) {
+        return Cow::Borrowed(messages);
+    }
+    let mut out = Vec::with_capacity(messages.len());
+    let mut index = 0usize;
+    while index < messages.len() {
+        let message = &messages[index];
+        out.push(message.clone());
+        index += 1;
+        let Some(calls) = message["tool_calls"].as_array().filter(|c| !c.is_empty()) else {
+            continue;
+        };
+        if message["role"] != "assistant" {
+            continue;
+        }
+        let mut answered: Vec<&str> = Vec::new();
+        while index < messages.len() && messages[index]["role"] == "tool" {
+            if let Some(id) = messages[index]["tool_call_id"].as_str() {
+                answered.push(id);
+            }
+            out.push(messages[index].clone());
+            index += 1;
+        }
+        for call in calls {
+            let Some(id) = call["id"].as_str() else {
+                continue;
+            };
+            if !answered.contains(&id) {
+                out.push(json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": INTERRUPTED_TOOL_RESULT,
+                    "_provider": message["_provider"],
+                    "_model": message["_model"],
+                    "_synthetic": true,
+                }));
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// True when any assistant tool call is missing its recorded result.
+fn has_interrupted_tool_calls(messages: &[Value]) -> bool {
+    let mut index = 0usize;
+    while index < messages.len() {
+        let message = &messages[index];
+        index += 1;
+        if message["role"] != "assistant" {
+            continue;
+        }
+        let Some(calls) = message["tool_calls"].as_array().filter(|c| !c.is_empty()) else {
+            continue;
+        };
+        let start = index;
+        while index < messages.len() && messages[index]["role"] == "tool" {
+            index += 1;
+        }
+        let answered = &messages[start..index];
+        if calls.iter().any(|call| {
+            call["id"]
+                .as_str()
+                .is_some_and(|id| !answered.iter().any(|m| m["tool_call_id"] == id))
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// How one DeepSeek request configures thinking mode (Chat Completions protocol).
+///
+/// `reasoning_effort` accepts `none`/`low`/`high`/`max`, and the `thinking`
+/// object takes precedence when present. Nico sends the `thinking` toggle only
+/// when an effort was explicitly requested, so `auto` (and legacy configs)
+/// produce exactly the request v0.6.1 produced: the provider's own default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thinking<'a> {
+    /// No thinking fields: the model's default policy applies.
+    Default,
+    /// `thinking: {type: disabled}` (effort `none`).
+    Disabled,
+    /// `thinking: {type: enabled}` plus `reasoning_effort: <level>`.
+    Enabled(&'a str),
+}
+
+impl<'a> Thinking<'a> {
+    /// Maps a resolved wire effort (`None` = auto) onto the protocol fields.
+    pub fn from_effort(effort: Option<&'a str>) -> Self {
+        match effort.map(str::trim).filter(|e| !e.is_empty()) {
+            None => Self::Default,
+            Some(level) if level.eq_ignore_ascii_case("auto") => Self::Default,
+            Some(level) if level.eq_ignore_ascii_case("none") => Self::Disabled,
+            Some(level) => Self::Enabled(level),
+        }
+    }
+
+    fn apply(self, body: &mut Value) {
+        match self {
+            Self::Default => {}
+            Self::Disabled => body["thinking"] = json!({"type": "disabled"}),
+            Self::Enabled(level) => {
+                body["thinking"] = json!({"type": "enabled"});
+                body["reasoning_effort"] = json!(level);
+            }
+        }
+    }
+}
+
 fn input(
     system: &str,
     messages: &[Value],
     model: &str,
     allow_images: bool,
     vision_support: ImageSupport,
+    thinking: Thinking<'_>,
+    has_tools: bool,
 ) -> Vec<Value> {
     let vision = allow_images && vision_support != ImageSupport::Unsupported;
+    let closed = close_interrupted_tool_calls(messages);
+    let messages: &[Value] = closed.as_ref();
     let mut out = vec![json!({"role":"system","content":system})];
     let mut index = 0usize;
     while index < messages.len() {
@@ -312,6 +438,31 @@ fn input(
                 map.remove("tool_calls");
             }
         }
+        if role == "assistant"
+            && let Some(map) = item.as_object_mut()
+        {
+            match thinking {
+                // Reasoning produced under another mode is not replayed into a
+                // non-thinking request.
+                Thinking::Disabled => {
+                    map.remove("reasoning_content");
+                }
+                // Thinking was switched on explicitly and tools are present: the
+                // API wants `reasoning_content` on every historical assistant turn.
+                // Turns produced without thinking (or by another provider) have
+                // none to give, so they carry an empty one rather than being rewritten.
+                Thinking::Enabled(_)
+                    if has_tools
+                        && map
+                            .get("reasoning_content")
+                            .and_then(Value::as_str)
+                            .is_none() =>
+                {
+                    map.insert("reasoning_content".to_owned(), json!(""));
+                }
+                _ => {}
+            }
+        }
         if let Some(map) = item.as_object_mut() {
             map.retain(|k, _| !k.starts_with('_'));
         }
@@ -351,6 +502,7 @@ pub async fn complete(
         model,
         timeout,
         None,
+        None,
     )
     .await
 }
@@ -361,6 +513,7 @@ pub(crate) struct Prompt<'a> {
     pub tools: &'a Value,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn complete_with_tools(
     base: &str,
     key: &str,
@@ -369,7 +522,9 @@ pub(crate) async fn complete_with_tools(
     model: &str,
     timeout: u64,
     resolved_image_support: Option<ImageSupport>,
+    effort: Option<&str>,
 ) -> Result<Value> {
+    let thinking = Thinking::from_effort(effort);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout))
         .build()?;
@@ -383,9 +538,18 @@ pub(crate) async fn complete_with_tools(
     loop {
         let mut body = json!({
             "model": model,
-            "messages": input(prompt.system, prompt.messages, model, allow_images, vision_support),
+            "messages": input(
+                prompt.system,
+                prompt.messages,
+                model,
+                allow_images,
+                vision_support,
+                thinking,
+                has_tools,
+            ),
             "stream": true
         });
+        thinking.apply(&mut body);
         if has_tools {
             body["tools"] = prompt.tools.clone();
         }
@@ -517,6 +681,104 @@ mod tests {
         assert!(a.finish().is_err());
     }
     #[test]
+    fn thinking_mode_maps_onto_protocol_fields() {
+        assert_eq!(Thinking::from_effort(None), Thinking::Default);
+        assert_eq!(Thinking::from_effort(Some("")), Thinking::Default);
+        assert_eq!(Thinking::from_effort(Some("AUTO")), Thinking::Default);
+        assert_eq!(Thinking::from_effort(Some("none")), Thinking::Disabled);
+        assert_eq!(
+            Thinking::from_effort(Some("ultra-2")),
+            Thinking::Enabled("ultra-2")
+        );
+        let mut body = json!({"model": "m"});
+        Thinking::from_effort(Some("high")).apply(&mut body);
+        assert_eq!(body["thinking"], json!({"type": "enabled"}));
+        assert_eq!(body["reasoning_effort"], "high");
+        let mut off = json!({});
+        Thinking::from_effort(Some("none")).apply(&mut off);
+        assert_eq!(off["thinking"], json!({"type": "disabled"}));
+        assert!(off.get("reasoning_effort").is_none());
+        let mut auto = json!({});
+        Thinking::from_effort(None).apply(&mut auto);
+        assert!(auto.as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn assistant_reasoning_history_follows_the_requested_mode() {
+        let messages = vec![
+            json!({"role": "assistant", "content": "a", "reasoning_content": "why"}),
+            json!({"role": "assistant", "content": "b"}),
+        ];
+        // Thinking off: reasoning from a previous thinking turn is not replayed.
+        let disabled = input(
+            "sys",
+            &messages,
+            "m",
+            true,
+            ImageSupport::Unsupported,
+            Thinking::Disabled,
+            true,
+        );
+        assert!(disabled[1].get("reasoning_content").is_none());
+        // Thinking on with tools: every assistant turn must carry the field, so a
+        // turn produced without thinking gets an empty one instead of a 400.
+        let enabled = input(
+            "sys",
+            &messages,
+            "m",
+            true,
+            ImageSupport::Unsupported,
+            Thinking::Enabled("high"),
+            true,
+        );
+        assert_eq!(enabled[1]["reasoning_content"], "why");
+        assert_eq!(enabled[2]["reasoning_content"], "");
+        // Without tools the provider ignores reasoning content; nothing is invented.
+        let no_tools = input(
+            "sys",
+            &messages,
+            "m",
+            true,
+            ImageSupport::Unsupported,
+            Thinking::Enabled("high"),
+            false,
+        );
+        assert!(no_tools[2].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn interrupted_tool_calls_get_a_synthetic_result_only_for_that_request() {
+        let messages = vec![
+            json!({"role": "user", "content": "go"}),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}},
+                    {"id": "call_2", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+                ],
+                "_provider": "deepseek",
+                "_model": "deepseek-flash",
+            }),
+            json!({"role": "tool", "tool_call_id": "call_1", "content": "ok"}),
+        ];
+        let closed = close_interrupted_tool_calls(&messages);
+        assert_eq!(closed.len(), 4);
+        assert_eq!(closed[3]["role"], "tool");
+        assert_eq!(closed[3]["tool_call_id"], "call_2");
+        assert_eq!(closed[3]["_provider"], "deepseek");
+        assert_eq!(closed[3]["_synthetic"], true);
+        assert!(
+            closed[3]["content"]
+                .as_str()
+                .unwrap()
+                .contains("unavailable")
+        );
+        // The stored history is untouched: only this request sees the placeholder.
+        assert_eq!(messages.len(), 3);
+    }
+
+    #[test]
     fn vision_capability_and_multimodal_tool_degradation() {
         assert_eq!(
             image_support("deepseek", "deepseek-chat"),
@@ -559,6 +821,8 @@ mod tests {
             "deepseek-chat",
             true,
             image_support("deepseek", "deepseek-chat"),
+            Thinking::Default,
+            true,
         );
         assert_eq!(degraded.len(), 2);
         assert!(degraded[1]["content"].as_str().unwrap().contains("omitted"));
@@ -571,6 +835,8 @@ mod tests {
             "deepseek-future-v5",
             true,
             image_support("deepseek", "deepseek-future-v5"),
+            Thinking::Default,
+            true,
         );
         assert_eq!(vision.len(), 3);
         assert_eq!(vision[2]["role"], "user");
@@ -582,6 +848,8 @@ mod tests {
             "deepseek-future-v5",
             false,
             image_support("deepseek", "deepseek-future-v5"),
+            Thinking::Default,
+            true,
         );
         assert_eq!(fallback.len(), 2);
         assert!(

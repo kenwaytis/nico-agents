@@ -20,6 +20,8 @@ Commands:
   dream                 Run one Dreaming pass now (--force)
   compact               Inspect context usage or compact the active session
   models                Inspect or refresh discovered provider models (--refresh, --json)
+  model                 Inspect or change the model for Awake, Dreaming or Compaction
+  effort                Inspect or change the reasoning effort
   task                  Inspect running/recovery task status or cancel a task
   skills                Manage Agent Skills (list, show, validate, install, enable, disable, remove, migrate)
   workspace             Show or initialize the workspace (compatibility)
@@ -31,7 +33,7 @@ Global options:
       --lang <code>     Interface language: en, zh-CN, zh-TW, ja
       --no-color        Never colour the output
       --ascii           Plain ASCII output (no Unicode art)
-      --json            Machine-readable output (status, doctor, models, compact, task, skills)
+      --json            Machine-readable output (status, doctor, models, model, effort, compact, task, skills)
 
 Docs and issues: https://github.com/kenwaytis/nico-agents
 
@@ -238,6 +240,35 @@ Managed skills live in <workspace>/skills/ and are enabled by default.
 Imported skills live in <workspace>/imported-skills/ (read-only to Nico) and start disabled.
 
 '''
+model = '''
+nico model — choose the model for one role
+
+nico model                          choose interactively (Awake by default)
+nico model --role dream             choose for Dreaming (also: compaction)
+nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]
+nico model inherit --role dream     follow the Awake model again
+nico model --json                   machine-readable selection state
+
+The model ID and the effort are written as one configuration change. Switching keeps
+the session, memory, skills and workspace; `auto` leaves the model's own default in
+place. Effort levels come from the provider's model catalog.
+
+'''
+effort = '''
+nico effort — choose how hard the model thinks
+
+nico effort                     choose interactively for Awake
+nico effort <level>             set the Awake effort (for example low, high, max)
+nico effort auto                let the model's own default apply
+nico effort --role dream        inspect or set the Dreaming effort
+nico effort --json              machine-readable selection state
+
+The supported levels are whatever the provider advertises for the selected model. A
+level that is not offered is reported instead of being sent; unknown metadata keeps
+manual configuration possible.
+
+'''
+
 no_topic = "no help for `{topic}`"
 
 [common]
@@ -256,6 +287,11 @@ cannot_create = "cannot create {path}"
 cannot_write = "cannot write {path}"
 
 [cli.err]
+model_usage = "usage: nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]"
+model_extra = "unexpected argument: {arg}"
+model_unknown = "unknown model action `{action}` (use set, inherit, or no action)"
+role = "unknown role `{role}` (use awake, dream or compaction)"
+effort_extra = "unexpected argument: {arg}"
 update_unknown = "unknown update option: {arg}"
 update_conflict = "use either --mirror or --download-url, not both"
 config_set_batch = "only release source settings can be saved together"
@@ -287,6 +323,7 @@ Run `nico --help` to see the commands.
 '''
 
 [config]
+env_override = "{vars} override the file above"
 unset = "{saved} {key} removed from {path}"
 title = "Nico config"
 not_created = " (not created yet)"
@@ -311,6 +348,9 @@ edited_invalid = "the edited configuration is not usable"
 valid = "configuration is valid"
 
 [config.row]
+compaction_effort = "Compaction effort"
+dream_effort = "Dream effort"
+env_override = "Environment"
 release_download = "Release download"
 release_api = "Release API"
 file = "File"
@@ -331,6 +371,7 @@ skills_extra_dirs = "Extra skill dirs"
 
 [config.err]
 read = "cannot read the configuration file: {path}"
+lock = "cannot lock the configuration file {path}: {error}"
 update_table = "the `update` configuration must be a TOML table"
 endpoint_parse = "invalid endpoint URL"
 endpoint_url = "endpoint must be an absolute http(s) URL"
@@ -412,9 +453,13 @@ missing_hint = "missing — {hint}"
 wechat_bound = "Bound · owner recorded"
 
 [status]
+env_override = "env {vars}"
 title = "Nico status"
 
 [status.row]
+effort = "Effort"
+dream_model = "Dream model"
+compaction_model = "Compaction model"
 service = "Service"
 uptime = "Uptime"
 pid = "PID"
@@ -515,6 +560,8 @@ service = "service"
 runtime = "runtime"
 
 [doctor.check]
+role_reasoning_effort = "Role reasoning effort"
+env_override = "Environment override"
 platform = "Platform"
 libc = "libc"
 account = "Account"
@@ -613,7 +660,6 @@ catalog_scope_mismatch = "{provider}: cached catalog belongs to a different endp
 catalog_corrupted = "{provider}: cache file is corrupted ({reason})"
 catalog_missing = "{provider}: no local model catalog cache yet"
 model_unavailable = "{provider}/{model} is marked unavailable in the provider catalog"
-effort_unsupported = "reasoning_effort `{effort}` is not advertised for {model} (supported: {supported})"
 role_model_fallback = "{provider}/{model} is using conservative fallback ({window} tokens)"
 
 [doctor.advice]
@@ -641,7 +687,6 @@ context_window_fallback = "Run `nico models --refresh` to discover provider capa
 window_override_auto = "Run `nico config set context.window_tokens auto` (or `nico config unset context.window_tokens`) to use dynamic model discovery"
 models_refresh = "Run `nico models --refresh` to update the local model catalog cache"
 models_list = "Run `nico models` to inspect currently available models"
-effort_set = "Update it with `nico config set reasoning_effort <level>`"
 legacy_config = "Optional: remove obsolete keys with `nico config unset <key>` (they have no effect in v0.6+)"
 task_blocked = "Inspect with `nico task status` (and `nico quarantine list` for WeChat) before resuming or cancelling"
 
@@ -744,7 +789,6 @@ catalog_manual_fallback = "Could not fetch provider model catalog ({error}); ent
 select_question = "Choose a model"
 manual_choice = "Enter model ID manually"
 effort_question = "Choose reasoning effort for {model}"
-effort_default_hint = "provider default"
 
 [setup.provider]
 deepseek = "DeepSeek — API key"
@@ -836,6 +880,7 @@ configure_only = "Not started (configured only)"
 foreground = "Foreground (`nico serve`)"
 
 [setup.summary]
+dream_custom_effort = "{provider} · {model} · effort {effort}"
 title = "Nico setup complete"
 cred_verified = "Verified"
 cred_unverified = "Stored, unverified"
@@ -853,6 +898,7 @@ next = "Next: `nico status`, `nico chat`, `nico logs`, `nico doctor`."
 farewell = "See you on the other side."
 
 [setup.summary.row]
+effort = "Effort"
 language = "Language"
 workspace = "Workspace"
 provider = "Provider"
@@ -1486,3 +1532,106 @@ compaction = "Compaction"
 
 [models.spinner]
 refreshing = "refreshing {provider} model catalog"
+
+[model]
+title = "Nico model"
+inherits_awake = "{provider}/{model} (inherits Awake)"
+window = "{window} tokens ({source})"
+usage_hint = "Run `nico model` interactively, or `nico model set <provider>/<model> [--effort <level>] [--role awake|dream|compaction]`."
+pick_title = "Choose the {role} model"
+inherit_question = "Which model should this role use?"
+inherit_choice = "Inherit the {role} model"
+explicit_choice = "Choose a different model"
+
+[model.role]
+awake = "Awake"
+dreaming = "Dreaming"
+compaction = "Compaction"
+
+[model.effort]
+auto_model = "auto → {level} (model default)"
+auto_provider = "auto (provider default)"
+inherited = "{level} (inherited from Awake)"
+unverified = "{level} (capability unknown; sent as-is)"
+not_sent = "{level} (not supported by this model; not sent)"
+fixed = "{level} (model has no adjustable effort; not sent)"
+inherited_dropped = "{level} (inherited; not supported by this model; not sent)"
+choice_auto = "auto — the model's own default"
+choice_auto_default = "auto — the model's own default ({level})"
+choice_default = "{level} (model default)"
+choice_manual = "Enter an effort level manually"
+prompt = "Effort level"
+
+[model.err]
+provider = "unsupported provider `{provider}` (use deepseek or openai)"
+model = "a model ID is required"
+model_invalid = "invalid model ID `{model}`"
+target = "a model is required: <provider>/<model>"
+target_number = "`{value}` is a number; use a full <provider>/<model> ID"
+effort_unsupported = "{provider}/{model} does not support `{level}` (supported: {levels}, or auto)"
+effort_fixed = "{provider}/{model} has no adjustable reasoning effort; `{level}` would not be sent"
+inherit_awake = "Awake has no parent model to inherit from; set it explicitly or use `auto`"
+
+[model.diag]
+unsupported = "{role}: reasoning effort `{level}` is not offered by {provider}/{model}; it will not be sent (supported: {levels})"
+fixed = "{role}: {provider}/{model} has no adjustable reasoning effort, so `{level}` will not be sent"
+inherited_dropped = "{role}: the effort inherited from Awake (`{level}`) does not apply to {provider}/{model}; it will not be sent"
+unverified = "{role}: {provider}/{model} capability metadata is unknown; `{level}` is sent as configured"
+
+[model.fix]
+unsupported = "Use `nico effort auto --role {role}` or pick a supported level."
+fixed = "Use `nico effort auto --role {role}`."
+inherited_dropped = "Choose an effort for this role with `nico effort <level> --role {role}`, or leave it inherited."
+
+[model.hint]
+context = "{window} ctx"
+image = "image"
+effort = "effort: {levels}"
+effort_fixed = "no effort control"
+hidden = "hidden"
+unavailable = "unavailable"
+
+[model.provider]
+credentials = "credentials present"
+no_credentials = "no credentials — run `nico auth {provider}`"
+
+[model.note]
+env = "{role}: {vars} overrides the file ({provider}/{model})"
+service = "A running service applies this at its next turn."
+
+[model.warn]
+no_credentials = "No credentials for {provider}; run `nico auth {provider}` before using this model."
+
+[model.runtime]
+list_title = "Available models"
+current = "Current: {provider}/{model} · effort {effort}"
+current_marker = "  ← current"
+no_models = "No model list is cached. Run `nico models --refresh` after configuring credentials."
+model_usage = "Reply /model <number>, /model <provider>/<model>, or /effort <level>."
+bad_number = "Invalid number `{value}`."
+out_of_range = "`{value}` is out of range; the current list has {count} models. Send /model for a fresh list."
+no_credentials = "No credentials for {provider}; run `nico auth {provider}` on the server."
+model_applied = "Awake model is now {provider}/{model} · effort {effort}"
+effort_current = "Awake: {provider}/{model} · effort {effort}"
+effort_levels = "Supported levels: {levels}, or auto."
+effort_fixed = "This model has no adjustable reasoning effort."
+effort_unknown = "This model's effort capabilities are unknown; a level is sent as configured."
+effort_usage = "Reply /effort <level> or /effort auto."
+effort_applied = "Awake ({provider}/{model}) effort is now {effort}"
+applies_next = "Applies from your next message."
+failed = "Could not change the model: {error}"
+config_unreadable = "Could not read the configuration: {error}"
+
+[effort]
+title = "Nico effort"
+fixed = "The model has no adjustable effort."
+unknown = "Capability unknown; a level is sent as configured."
+levels = "levels: {levels}"
+usage_hint = "Use `nico effort <level>`, `nico effort auto`, or `nico effort --role dream`."
+pick_title = "Choose the {role} reasoning effort"
+
+[effort.err]
+syntax = "invalid effort level `{value}` (letters, digits, `-` and `_` only)"
+
+[effort.note]
+not_sent = "Reasoning effort `{effort}` is not sent to {provider}/{model}; the model's own default applies."

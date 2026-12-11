@@ -19,7 +19,7 @@ Install in a chosen language, without the setup step, or a specific release:
 ```sh
 curl -fsSL .../install.sh | bash -s -- --lang zh-CN
 curl -fsSL .../install.sh | bash -s -- --no-setup
-curl -fsSL .../install.sh | bash -s -- --version v0.6.1
+curl -fsSL .../install.sh | bash -s -- --version v0.6.2
 ```
 
 Switch or inspect the interface language at any time (priority: `--lang` > `NICO_LANG` > `config.toml` > `en`):
@@ -43,9 +43,9 @@ original HOME/XDG/`NICO_CONFIG` (root for a root-managed service).
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.1/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.2/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.6.1 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.2 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -64,6 +64,8 @@ see [Release sources on restricted networks](README.md#release-sources-on-restri
 ```sh
 nico status          # is it running, context usage, compaction, next rotation
 nico models          # inspect or refresh dynamically discovered provider models
+nico model           # choose the model and reasoning effort for Awake
+nico effort          # inspect or choose the reasoning effort
 nico compact         # manually compact active session context (or --status)
 nico task status     # inspect running/blocked tasks (`nico task cancel` to stop)
 nico logs --follow   # the service log
@@ -73,6 +75,29 @@ nico config          # every effective setting and the paths behind it
 nico update          # move to the latest release
 nico uninstall       # remove the program, keep the memories
 ```
+
+## Switching model and reasoning effort
+
+`nico model` chooses the model for Awake, Dreaming or Compaction from the live
+provider catalog, together with the reasoning levels that model actually
+supports; `nico effort` changes only the strength. You can also switch while
+Nico is running, from terminal chat or WeChat (only the authorized owner):
+
+```text
+/model                     current model + a numbered list (bound to that list)
+/model 2                   switch to the model shown as 2
+/model openai/gpt-6.2-sol  switch across providers
+/effort high               an explicit level
+/effort auto               the model's own default
+```
+
+Runtime commands cost no inference and never enter the conversation history or
+Dreaming experience. A running task keeps the model it started with, and all
+changes persist across restarts. `auto` (the default) leaves the model's own
+policy in place; a level the provider does not list for that model is reported
+instead of being sent. `nico status`, `nico config` and `nico doctor` show the
+configured and effective values. See
+[Model selection and reasoning effort](README.md#model-selection-and-reasoning-effort).
 
 ## Agent Skills & Procedural Learning
 

@@ -5,6 +5,7 @@ use crate::{
     context::{
         ContextWindowSource, TokenUsage, UsageAnchor, estimate_request_tokens, is_context_overflow,
     },
+    effort::EffortStatus,
     i18n::{t, tr},
     model, models, openai,
     runtime::{Activity, RunCancelled, is_cancelled, lock_workspace, now_ms},
@@ -37,11 +38,35 @@ impl Mode {
 }
 
 /// Provider, model and reasoning effort for one run.
+///
+/// `effort` is the *configured* value (`auto` by default). What a request
+/// actually carries is decided by [`ModelChoice::effort_resolution`] against the
+/// model's capabilities, so a level that suits one model is never forwarded
+/// blindly to another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelChoice {
     pub provider: String,
     pub model: String,
     pub effort: String,
+    /// `Some((provider, model))` when `effort` was inherited from another role's
+    /// model (Dreaming/Compaction inheriting from Awake) rather than configured here.
+    pub inherited_from: Option<(String, String)>,
+}
+
+impl ModelChoice {
+    /// Compares the configured effort with what `caps` says this model supports.
+    pub fn effort_resolution(
+        &self,
+        caps: &crate::context::ModelCapabilities,
+    ) -> crate::effort::EffortResolution {
+        crate::effort::resolve(
+            &self.effort,
+            self.inherited_from
+                .as_ref()
+                .map(|(provider, model)| (provider.as_str(), model.as_str())),
+            caps,
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -101,7 +126,37 @@ impl Settings {
             provider: self.provider.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            inherited_from: None,
         }
+    }
+
+    /// A copy whose Awake model is pinned to `choice` (used to resume a task with the
+    /// model it started with, whatever the configuration says now).
+    pub(crate) fn with_awake(&self, provider: &str, model: &str, effort: &str) -> Settings {
+        let mut pinned = self.clone();
+        pinned.provider = provider.to_owned();
+        pinned.model = model.to_owned();
+        pinned.effort = effort.to_owned();
+        pinned
+    }
+
+    /// Re-reads the model-selection fields from a freshly loaded configuration.
+    ///
+    /// The control plane (`nico model`, `/model`) edits `config.toml`; a running
+    /// service applies it at safe boundaries (the start of a turn or Dreaming
+    /// pass) by overlaying only these fields, so paths, endpoints and credentials
+    /// never change underneath a live process.
+    pub fn refresh_model_selection(&mut self, config: &Config) {
+        self.provider = config.provider.clone();
+        self.model = config.model.clone();
+        self.effort = config.effort.clone();
+        self.dream.provider = config.dream.provider.clone();
+        self.dream.model = config.dream.model.clone();
+        self.dream.effort = config.dream.effort.clone();
+        self.context.compaction.provider = config.context.compaction.provider.clone();
+        self.context.compaction.model = config.context.compaction.model.clone();
+        self.context.compaction.effort = config.context.compaction.effort.clone();
+        self.models = config.models.clone();
     }
 
     /// Dreaming inherits any field it does not configure itself.
@@ -122,6 +177,11 @@ impl Settings {
                 .effort
                 .clone()
                 .unwrap_or_else(|| self.effort.clone()),
+            inherited_from: self
+                .dream
+                .effort
+                .is_none()
+                .then(|| (self.provider.clone(), self.model.clone())),
         }
     }
 
@@ -132,6 +192,11 @@ impl Settings {
             Mode::Awake => self.awake_model(),
             Mode::Dreaming => self.dream_model(),
         };
+        let inherited_from = self.context.compaction.effort.is_none().then(|| {
+            base.inherited_from
+                .clone()
+                .unwrap_or_else(|| (base.provider.clone(), base.model.clone()))
+        });
         ModelChoice {
             provider: self
                 .context
@@ -146,6 +211,7 @@ impl Settings {
                 .effort
                 .clone()
                 .unwrap_or(base.effort),
+            inherited_from,
         }
     }
 }
@@ -407,6 +473,18 @@ pub(crate) async fn call_model_direct(
     } else {
         None
     };
+    // Compaction, setup and doctor requests resolve the effort against this model's
+    // own capabilities (offline: the catalog cache is already warm or absent), so a
+    // value inherited from another model is never sent to this one.
+    let is_primary = choice.provider == settings.provider && choice.model == settings.model;
+    let caps = models::resolve_capabilities_offline(
+        settings,
+        &choice.provider,
+        &choice.model,
+        is_primary,
+        now_ms(),
+    );
+    let effort = choice.effort_resolution(&caps);
     call_model(
         settings,
         choice,
@@ -415,6 +493,7 @@ pub(crate) async fn call_model_direct(
         stream,
         cancel,
         None,
+        effort.wire.as_deref(),
     )
     .await
 }
@@ -433,6 +512,19 @@ async fn run_loop_internal(
     prepare(settings)?;
     task::clear_cancel_flag(&settings.home, session_id);
 
+    // A task is bound to the model it started with. Resuming after a crash must not
+    // attribute old tool results to a provider that never produced the tool calls, so a
+    // recovered Awake task keeps its original provider, model and effort even if the
+    // configuration changed in between. (New turns always use the current configuration.)
+    let pinned_settings;
+    let settings = match task_pin(settings, mode, session_id, new_prompt.is_none()) {
+        Some(pinned) => {
+            pinned_settings = pinned;
+            &pinned_settings
+        }
+        None => settings,
+    };
+
     let choice = match mode {
         Mode::Awake => settings.awake_model(),
         Mode::Dreaming => settings.dream_model(),
@@ -449,6 +541,20 @@ async fn run_loop_internal(
         && let Some(diag) = &capabilities.diagnostic
     {
         eprintln!("{diag}");
+    }
+    let effort = choice.effort_resolution(&capabilities);
+    if effort.status.is_incompatible() || effort.status == EffortStatus::InheritedDropped {
+        eprintln!(
+            "{}",
+            tr(
+                "effort.note.not_sent",
+                &[
+                    ("effort", &effort.configured),
+                    ("provider", &choice.provider),
+                    ("model", &choice.model),
+                ]
+            )
+        );
     }
 
     let key = if choice.provider == "deepseek" {
@@ -548,6 +654,7 @@ async fn run_loop_internal(
             &choice.provider,
             &choice.model,
         );
+        task_record.effort = effort.wire_label().to_owned();
         if track_task {
             let _ = task::save(&settings.home, &task_record);
         }
@@ -768,6 +875,7 @@ async fn run_loop_internal(
             stream,
             options.cancel.as_ref(),
             Some(capabilities.image_support),
+            effort.wire.as_deref(),
         )
         .await;
 
@@ -1346,6 +1454,29 @@ fn sanitize_message_for_history(message: &Value) -> Value {
     copy
 }
 
+/// Settings pinned to an interrupted Awake task's own model, when it differs from the
+/// current configuration. `None` for new turns, Dreaming, or an unchanged model.
+fn task_pin(settings: &Settings, mode: Mode, session_id: &str, resuming: bool) -> Option<Settings> {
+    if !resuming || mode != Mode::Awake {
+        return None;
+    }
+    let record = task::load(&settings.home, session_id).ok().flatten()?;
+    if record.mode != "awake" || record.provider.is_empty() || record.model.is_empty() {
+        return None;
+    }
+    let effort = if record.effort.is_empty() {
+        crate::effort::AUTO
+    } else {
+        &record.effort
+    };
+    let same_model = record.provider == settings.provider && record.model == settings.model;
+    // A task also keeps the effort it started with when only that was changed.
+    if same_model && effort == settings.effort {
+        return None;
+    }
+    Some(settings.with_awake(&record.provider, &record.model, effort))
+}
+
 /// Calls the configured provider, aborting promptly on in-process activity or
 /// cross-process `nico task cancel` flag.
 #[allow(clippy::too_many_arguments)]
@@ -1358,6 +1489,7 @@ async fn call_model_with_cancel_watch(
     stream: bool,
     cancel: Option<&(Activity, u64)>,
     resolved_image_support: Option<model::ImageSupport>,
+    effort: Option<&str>,
 ) -> Result<Value> {
     let home = settings.home.clone();
     let sid = session_id.to_owned();
@@ -1371,12 +1503,13 @@ async fn call_model_with_cancel_watch(
         }
     };
     tokio::select! {
-        res = call_model(settings, choice, key, prompt, stream, cancel, resolved_image_support) => res,
+        res = call_model(settings, choice, key, prompt, stream, cancel, resolved_image_support, effort) => res,
         _ = cancel_file_waiter => Err(RunCancelled.into()),
     }
 }
 
 /// Calls the configured provider, optionally aborting when the user becomes active.
+#[allow(clippy::too_many_arguments)]
 async fn call_model(
     settings: &Settings,
     choice: &ModelChoice,
@@ -1385,6 +1518,7 @@ async fn call_model(
     stream: bool,
     cancel: Option<&(Activity, u64)>,
     resolved_image_support: Option<model::ImageSupport>,
+    effort: Option<&str>,
 ) -> Result<Value> {
     let request = async {
         let mut response = if let Some(key) = key {
@@ -1396,6 +1530,7 @@ async fn call_model(
                 &choice.model,
                 settings.timeout,
                 resolved_image_support,
+                effort,
             )
             .await?
         } else {
@@ -1411,7 +1546,7 @@ async fn call_model(
             )?
             .complete_with_tools(
                 &choice.model,
-                &choice.effort,
+                effort.unwrap_or(crate::effort::AUTO),
                 prompt,
                 stream,
                 resolved_image_support,
@@ -1420,6 +1555,7 @@ async fn call_model(
         };
         response["_provider"] = json!(choice.provider);
         response["_model"] = json!(choice.model);
+        response["_effort"] = json!(effort.unwrap_or(crate::effort::AUTO));
         response["_at"] = json!(now_ms());
         Ok(response)
     };

@@ -70,7 +70,7 @@ curl -fsSL .../install.sh | bash -s -- --no-setup
 curl -fsSL .../install.sh | bash -s -- --lang zh-TW --no-setup
 
 # 安裝指定版本
-curl -fsSL .../install.sh | bash -s -- --version v0.6.1
+curl -fsSL .../install.sh | bash -s -- --version v0.6.2
 
 # 安裝至自訂目錄
 curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
@@ -91,9 +91,9 @@ curl -fsSL .../install.sh | bash -s -- --dir /opt/nico/bin
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fL --connect-timeout 8 --max-time 60 --retry 2 \
-    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.1/install.sh" \
+    "$mirror/https://raw.githubusercontent.com/kenwaytis/nico-agents/v0.6.2/install.sh" \
     -o "$installer"
-  bash "$installer" --version v0.6.1 --mirror "$mirror" --save-release-source --no-setup
+  bash "$installer" --version v0.6.2 --mirror "$mirror" --save-release-source --no-setup
   nico --version
   nico config get update.download_url
   nico update --check
@@ -141,12 +141,47 @@ unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
 | `nico update` | 更新至最新穩定版本（`--check`、`--version`、`--yes`） |
 | `nico uninstall` | 解除安裝程式並保留資料（`--purge` 一併清除資料） |
 | `nico dream` | 立即執行一次做夢記憶整理（`--force`） |
+| `nico model` | 為 Awake/Dreaming/Compaction 選擇模型（`set`、`inherit`、`--role`、`--json`） |
+| `nico effort` | 檢視或修改思考強度（`<檔位>`、`auto`、`--role`、`--json`） |
 | `nico skills` | 管理 Agent Skills（`list`、`show`、`validate`、`install`、`enable`、`disable`、`remove`、`migrate`） |
 | `nico workspace` | 檢視或初始化工作區 |
 | `nico quarantine` | 檢視結果未確認的隔離訊息 |
 
 所有指令均支援 `--help`；`--lang <code>`、`--no-color` 與 `--ascii` 為全域選項；`status` 與 `doctor` 提供 `--json` 機器可讀輸出。
 結束碼：`0` 成功、`1` 執行期錯誤、`2` 用法錯誤、`3` 尚需初始化設定。
+
+## 模型選擇與思考強度
+
+Awake、Dreaming 與 Compaction 各自解析自己的模型與思考強度。有哪些模型、每個模型接受哪些檔位，完全以供應商模型目錄為準，Nico 不會憑空發明檔位。
+
+```sh
+nico model                               # 為 Awake 選擇模型與思考強度
+nico model --role dream                  # 為 Dreaming 選擇（compaction 同理）
+nico model set deepseek/deepseek-flash --effort high
+nico model set openai/gpt-6.2-sol --effort max --role compaction
+nico model inherit --role dream          # 恢復繼承 Awake 的模型
+nico effort                              # 檢視或選擇 Awake 的思考強度
+nico effort max                          # 明確檔位
+nico effort auto                         # 沿用模型自身預設
+nico model --json                        # 機器可讀的全部用途狀態
+```
+
+`provider`、`model` 與 `effort` 會作為**一次原子設定變更**寫入，讀取方絕不會看到新模型配舊供應商的中間狀態。目錄未列出的模型或檔位會連同支援清單一起回報，而不是被寫入或送出；能力中繼資料未知的模型仍允許手動設定。`auto` 不送出協定欄位，由供應商套用自身預設策略（已知時會在狀態中顯示實際生效值）。
+
+Nico 執行期間同樣可以切換，終端機對話與已授權的微信 owner 均可使用：
+
+```text
+/model                     目前模型 + 帶編號的可用模型清單
+/model 2                   切換到清單中的 2 號（綁定該次清單快照）
+/model openai/gpt-6.2-sol  跨供應商切換
+/effort                    目前值 + 該模型支援的檔位
+/effort high               明確檔位（DeepSeek 另支援 `none` = 關閉思考）
+/effort auto               沿用模型自身預設
+```
+
+執行時指令由 Runtime 直接解析，不經過模型：不消耗推理額度，在目前模型不可用或額度耗盡時仍然有效，也絕不會進入對話歷史或 Dreaming 經驗。預設只修改 Awake，下一則訊息生效，重新啟動後仍然有效。執行中的任務保持啟動時的模型；崩潰恢復的任務沿用原模型，恢復的工具結果絕不會被歸到未產生它的供應商名下。
+
+`nico status` 與 `nico config` 顯示設定的思考強度，並在可離線確定時顯示實際生效值；`nico doctor` 會回報所選模型不支援的檔位並給出修復指令。環境變數（`NICO_PROVIDER`、`NICO_MODEL`、`NICO_REASONING_EFFORT` 以及 `NICO_DREAM_*` / `NICO_CONTEXT_COMPACTION_*`）仍然優先於檔案設定，並會被明確標註，而不會被誤報為檔案設定。
 
 ## 語言優先順序與邊界
 
@@ -163,13 +198,13 @@ unset NICO_RELEASE_API NICO_RELEASE_DOWNLOAD
 
 ## 設定檔範例
 
-預設位於 `~/.config/nico-agents/config.toml`（或 `$XDG_CONFIG_HOME` / `NICO_CONFIG`），環境變數優先於設定檔。
+預設位於 `~/.config/nico-agents/config.toml`（或 `$XDG_CONFIG_HOME` / `NICO_CONFIG`），環境變數優先於設定檔。CLI、安裝精靈與執行中的接收器（`/model`）同時修改時，會透過相鄰的 `config.toml.lock` 依序處理，該檔案絕不會被當作設定讀取。
 
 ```toml
 language = "zh-TW"             # "en"、"zh-CN"、"zh-TW" 或 "ja"
 provider = "deepseek"          # 或 "openai"
 model = "deepseek-chat"
-reasoning_effort = "medium"    # 僅限 OpenAI 模型
+reasoning_effort = "auto"      # auto 表示沿用模型自身預設；也可填該模型支援的檔位
 timeout_secs = 120
 
 home = "/home/you/.local/state/nico"                        # 執行期狀態目錄
@@ -196,6 +231,7 @@ threshold = 0.75               # 上下文接近可用視窗 75% 時自動壓縮
 target_ratio = 0.30            # 壓縮後目標占用約 30%
 # provider = "deepseek"        # 選填：獨立壓縮模型
 # model = "deepseek-chat"
+# reasoning_effort = "low"     # 可選：壓縮思考強度；未設定時繼承
 
 [dream]
 enabled = true
@@ -203,6 +239,7 @@ schedule = "04:00"             # 每日日切與 Dreaming 本機時間（HH:MM�
 timezone = "local"             # "local"、IANA 時區（如 "Asia/Taipei"）或 "+08:00"
 idle_secs = 300
 experience_page_bytes = 65536  # 分頁讀取大小（不再限制單次總量）
+# reasoning_effort = "high"     # 可選：Dreaming 思考強度；未設定時繼承 Awake
 ```
 
 `nico config set <key> <value>` 僅就地更新目標欄位，完整保留註解與未知欄位。
@@ -218,6 +255,7 @@ experience_page_bytes = 65536  # 分頁讀取大小（不再限制單次總量�
 
 ## 設計特性與安全性
 
+- **模型選擇與思考強度控制（v0.6.2）**：以 `nico model` / `nico effort` 分別為 Awake、Dreaming 與 Compaction 選擇模型與思考強度，也可在終端機或微信中以 `/model`、`/effort` 執行時切換——不消耗模型呼叫、無需重新啟動、不建立新會話。可用檔位以供應商模型目錄為準，`auto` 沿用模型自身預設；從其他模型繼承的思考強度絕不會直接轉送給不支援它的模型。詳見 [模型選擇與思考強度](#模型選擇與思考強度)。
 - **動態模型發現與本機目錄快取（v0.6.1）**：堅持 **The provider is the source of truth for model capabilities**，動態接入 DeepSeek `GET /models` 與 OpenAI ChatGPT/Codex 訂閱管道 `GET /codex/models`，將能力中繼資料原子快取至 `<state>/models/<provider>.json`（絕不儲存憑證，支援 24 小時自動更新、失敗退避、損毀自動重建與作用域隔離）。Awake、Dreaming 與 Compaction 各自獨立解析有效上下文視窗與能力；新增 `nico models [--refresh] [--provider ...] [--json]`，並在安裝精靈中即時顯示供應商模型目錄。若曾在 v0.6.0 手動固定 `context.window_tokens`，可執行 `nico config set context.window_tokens auto` 恢復自動識別。
 - **持續執行架構與自動上下文壓縮（v0.6.0）**：遵循 **Bound the context, not the agent**，徹底移除模型／工具呼叫次數與固定上下文截斷上限；Awake 與 Dreaming 共用模型視窗感知的自動 Context Compaction（附加寫入 Compaction Record、完整保留原始歷史、支援獨立壓縮模型與 `nico compact` / `/compact`）、增量崩潰恢復（對具外部副作用操作絕不盲目重放）、跨行程取消（`nico task cancel`）以及依日曆時間運作的每日 Session Rotation（預設每日 `04:00`）。
 - **Everything is Doc**：記憶、身份、技能與對話紀錄皆為開放的 Markdown 與 JSONL 檔案，無需執行程式即可檢視與備份。
@@ -235,6 +273,8 @@ python3 scripts/sync-installer-i18n.py --check
 cargo test --all-targets
 cargo build --release
 sh scripts/test-install.sh
+cargo test --test live_provider_smoke -- --ignored --test-threads=1
+                                 # 真實 Provider 冒煙測試（需要憑證，會消耗少量額度）
 ```
 
 完整架構決策、測試與變更歷史請參閱 [ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](AGENTS.md)、[CHANGELOG.md](CHANGELOG.md) 與英文原版 [README.md](README.md)。

@@ -197,6 +197,8 @@ pub struct Snapshot {
     pub rotation_pending: bool,
     pub rotation_pending_day: Option<String>,
     pub rotation_phase: String,
+    /// Awake, Dreaming and Compaction selections, resolved offline.
+    pub model_states: Vec<crate::modelctl::RoleState>,
     pub context_window_tokens: usize,
     pub effective_context_window_tokens: Option<usize>,
     pub max_output_tokens: Option<usize>,
@@ -417,6 +419,7 @@ pub fn collect() -> Result<Snapshot> {
         rotation_pending: daily.is_rotation_pending(),
         rotation_pending_day: daily.pending_day,
         rotation_phase: daily.rotation_phase.as_str().to_owned(),
+        model_states: crate::modelctl::states(&settings),
         context_window_tokens: caps.context_window_tokens,
         effective_context_window_tokens: caps.effective_context_window_tokens,
         max_output_tokens: caps.max_output_tokens,
@@ -449,6 +452,28 @@ pub fn provider_name_localized(provider: &str) -> String {
         "deepseek" | "DeepSeek API" => t("status.provider.deepseek"),
         other => other.to_owned(),
     }
+}
+
+fn role_state(
+    snapshot: &Snapshot,
+    role: crate::modelctl::Role,
+) -> Option<&crate::modelctl::RoleState> {
+    snapshot
+        .model_states
+        .iter()
+        .find(|state| state.role == role)
+}
+
+/// `auto → high (model default)` plus the environment override that wins over the file.
+fn role_effort_line(state: &crate::modelctl::RoleState) -> String {
+    let mut text = state.effort_text();
+    if let Some(var) = state.env_effort {
+        text.push_str(&format!(
+            " · {}",
+            tr("status.env_override", &[("vars", &var)])
+        ));
+    }
+    text
 }
 
 /// Human-readable duration: `2d 14h 36m`, `14m 8s`, `42s`.
@@ -534,6 +559,9 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         t("status.row.cgroup"),
         t("status.row.provider"),
         t("status.row.model"),
+        t("status.row.effort"),
+        t("status.row.dream_model"),
+        t("status.row.compaction_model"),
         t("status.row.context"),
         t("status.row.compaction"),
         t("status.row.session"),
@@ -603,12 +631,60 @@ pub fn render(ui: &Ui, snapshot: &Snapshot) -> Vec<String> {
         provider_name_localized(&snapshot.provider),
         Accent::Bold,
     ));
-    let model_text = if snapshot.model == "(unset)" {
+    let mut model_text = if snapshot.model == "(unset)" {
         t("common.unset")
     } else {
         snapshot.model.clone()
     };
+    let awake_state = role_state(snapshot, crate::modelctl::Role::Awake);
+    if let Some(awake) = awake_state {
+        // The file value is not what runs when the environment wins; say which one.
+        let vars: Vec<&str> = [awake.env_provider, awake.env_model]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !vars.is_empty() {
+            model_text = format!(
+                "{model_text} · {}",
+                tr("status.env_override", &[("vars", &vars.join(", "))])
+            );
+        }
+    }
     lines.push(label(ui, &t("status.row.model"), model_text, Accent::Bold));
+    if let Some(awake) = awake_state {
+        lines.push(label(
+            ui,
+            &t("status.row.effort"),
+            role_effort_line(awake),
+            Accent::Dim,
+        ));
+        for (role, key) in [
+            (
+                crate::modelctl::Role::Dreaming,
+                crate::i18n::key("status.row.dream_model"),
+            ),
+            (
+                crate::modelctl::Role::Compaction,
+                crate::i18n::key("status.row.compaction_model"),
+            ),
+        ] {
+            let Some(state) = role_state(snapshot, role) else {
+                continue;
+            };
+            let same = state.provider == awake.provider
+                && state.model == awake.model
+                && state.resolution.configured == awake.resolution.configured;
+            if same {
+                continue;
+            }
+            lines.push(label(
+                ui,
+                &t(key),
+                format!("{} · {}", state.model_text(), role_effort_line(state)),
+                Accent::Dim,
+            ));
+        }
+    }
     let ctx_window = snapshot
         .effective_context_window_tokens
         .unwrap_or(snapshot.context_window_tokens);
@@ -847,6 +923,11 @@ pub fn render_json(snapshot: &Snapshot) -> Value {
         },
         "provider": snapshot.provider,
         "model": snapshot.model,
+        "model_selection": snapshot
+            .model_states
+            .iter()
+            .map(|state| (state.role.as_str().to_owned(), crate::modelctl::state_json(state)))
+            .collect::<serde_json::Map<_, _>>(),
         "credentials": match snapshot.credentials {
             ModelCredential::Missing => "missing",
             ModelCredential::Stored => "stored",

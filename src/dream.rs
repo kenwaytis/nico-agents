@@ -597,12 +597,26 @@ fn experience_prompt(
 ///
 /// Awake always takes priority. Even when `dream.enabled = false`, daily Session
 /// Rotation still runs on schedule without advancing Dreaming checkpoints.
+/// Re-reads the model-selection fields of a live configuration.
+fn refresh_model_selection(settings: &mut Settings) {
+    match crate::config::Config::load() {
+        Ok(config) => settings.refresh_model_selection(&config),
+        Err(error) => eprintln!(
+            "{}",
+            tr(
+                "model.runtime.config_unreadable",
+                &[("error", &crate::setup::one_line(&error))]
+            )
+        ),
+    }
+}
+
 pub async fn scheduler(settings: Settings, activity: Activity, shutdown: watch::Receiver<bool>) {
     scheduler_with_clock(settings, activity, shutdown, Arc::new(SystemClock)).await;
 }
 
 pub async fn scheduler_with_clock(
-    settings: Settings,
+    mut settings: Settings,
     activity: Activity,
     mut shutdown: watch::Receiver<bool>,
     clock: Arc<dyn Clock>,
@@ -617,6 +631,9 @@ pub async fn scheduler_with_clock(
             }
             _ = tokio::time::sleep_until(next) => {}
         }
+        // A model chosen from the CLI or from WeChat between two passes applies to
+        // the next pass; a pass already running keeps the selection it started with.
+        refresh_model_selection(&mut settings);
         match lifecycle::tick_daily_lifecycle(&settings, &activity, clock.as_ref()).await {
             Ok(TickOutcome::UpToDate) => {
                 let now = clock.now_ms();

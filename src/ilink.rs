@@ -619,6 +619,40 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Handles one authorized inbound message.
+///
+/// Runtime commands (`/model`, `/effort`) are answered here, before any model
+/// call and without touching a session document, so they still work when the
+/// model is unavailable or out of quota. Everything else becomes a normal turn.
+/// Configuration edited from the CLI is re-read at this boundary: a turn that is
+/// already running keeps the selection it started with.
+pub async fn handle_message(
+    settings: &agent::Settings,
+    runtime: &crate::modelctl::Runtime,
+    activity: &Activity,
+    base_session: &str,
+    text: &str,
+) -> Result<String> {
+    activity.poke();
+    let _busy = activity.enter();
+    let mut settings = settings.clone();
+    if let Some(reply) = runtime.handle(&mut settings, text).await {
+        return Ok(reply);
+    }
+    if let Err(error) = runtime.reload(&mut settings) {
+        eprintln!(
+            "{}",
+            tr(
+                "model.runtime.config_unreadable",
+                &[("error", &crate::setup::one_line(&error))]
+            )
+        );
+    }
+    let active_session = crate::lifecycle::resolve_active_session(&settings, base_session)
+        .unwrap_or_else(|_| base_session.to_owned());
+    agent::run_channel_turn(&settings, &active_session, text).await
+}
+
 pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
     let mut state = load_state(&ep.secret)?;
     let mut recorder = crate::state::Recorder::start(&settings.home, "bound")?;
@@ -637,17 +671,14 @@ pub async fn serve(ep: Endpoint, settings: agent::Settings) -> Result<()> {
     // Journald gets plain lines: no art, no ANSI, no interactive spinner.
     eprintln!("{}", t("ilink.serve.started"));
     // Any inbound message cancels a running Dreaming run and takes priority.
-    // Daily Session Rotation resolves the current logical day's active session.
+    // `/model` and `/effort` are answered by the runtime itself, before the agent
+    // sees the text; the same path is exercised by the receiver tests.
+    let runtime = std::sync::Arc::new(crate::modelctl::Runtime::new());
     let turn = |base_session: String, text: String| {
         let settings = settings.clone();
         let activity = activity.clone();
-        async move {
-            activity.poke();
-            let _busy = activity.enter();
-            let active_session = crate::lifecycle::resolve_active_session(&settings, &base_session)
-                .unwrap_or(base_session);
-            agent::run_channel_turn(&settings, &active_session, &text).await
-        }
+        let runtime = runtime.clone();
+        async move { handle_message(&settings, &runtime, &activity, &base_session, &text).await }
     };
     let shutdown = async move {
         shutdown_signal().await;

@@ -1291,9 +1291,13 @@ fn view_from_fallback(
     }
 }
 
-/// Fetches a catalog for interactive model selection (`nico setup`), preferring live
-/// provider models and falling back seamlessly to a valid local cache if offline.
-pub async fn discover_for_picker(settings: &Settings, provider: &str) -> ProviderCatalogView {
+/// Fetches a catalog for an interactive selector (`nico setup`, `nico model`, `/model`).
+///
+/// `force` bypasses the cache TTL and the failure cooldown, which is right for an
+/// explicit "show me the current list" request; the runtime slash commands pass
+/// `false` so a chat command never hammers the provider. Without credentials this
+/// is a purely local read of the cached catalog, falling back cleanly when offline.
+pub async fn picker_view(settings: &Settings, provider: &str, force: bool) -> ProviderCatalogView {
     if !provider_has_credentials(settings, provider) {
         let insp = inspect_provider_offline(settings, provider, now_ms());
         return match insp.cache {
@@ -1323,7 +1327,7 @@ pub async fn discover_for_picker(settings: &Settings, provider: &str) -> Provide
         };
     }
 
-    match refresh_provider(settings, provider, true).await {
+    match refresh_provider(settings, provider, force).await {
         Ok(view) => view,
         Err(err) => {
             let insp = inspect_provider_offline(settings, provider, now_ms());
@@ -1356,6 +1360,12 @@ pub async fn discover_for_picker(settings: &Settings, provider: &str) -> Provide
     }
 }
 
+/// Fetches a catalog for the interactive setup wizard, which always asks the
+/// provider for the current list.
+pub async fn discover_for_picker(settings: &Settings, provider: &str) -> ProviderCatalogView {
+    picker_view(settings, provider, true).await
+}
+
 /// Best-effort refresh triggered when the user configures a provider/model or authenticates.
 /// Never fails the caller; returns silently if offline or credentials are missing.
 pub async fn refresh_best_effort(
@@ -1386,7 +1396,8 @@ pub async fn refresh_best_effort(
     let _ = refresh_provider(settings, provider, force_for_unknown).await;
 }
 
-/// Unique providers referenced across Awake, Dreaming, and Compaction.
+/// Unique providers referenced by explicit configuration: Awake plus any
+/// Dreaming / Compaction override. Used by read-only listings (`nico models`).
 pub fn configured_providers(settings: &Settings) -> Vec<String> {
     let mut set = BTreeSet::new();
     set.insert(settings.provider.clone());
@@ -1399,22 +1410,79 @@ pub fn configured_providers(settings: &Settings) -> Vec<String> {
     set.into_iter().collect()
 }
 
+/// Providers actually used by Awake, Dreaming and Compaction, with inheritance
+/// resolved and duplicates removed (Awake first).
+///
+/// Compaction runs in both modes, so an inherited compaction provider resolves to
+/// the Awake provider for Awake turns and to the Dreaming provider for Dreaming
+/// turns; both are included. This is what the background refresher uses, so a
+/// provider switched at runtime keeps its catalog up to date without a restart.
+pub fn effective_role_providers(settings: &Settings) -> Vec<String> {
+    let mut providers: Vec<String> = Vec::with_capacity(3);
+    let mut push = |provider: &str| {
+        let provider = provider.trim();
+        if !provider.is_empty() && !providers.iter().any(|existing| existing == provider) {
+            providers.push(provider.to_owned());
+        }
+    };
+    let awake = settings.provider.clone();
+    let dreaming = settings
+        .dream
+        .provider
+        .clone()
+        .unwrap_or_else(|| awake.clone());
+    let compaction = settings.context.compaction.provider.clone();
+    push(&awake);
+    push(&dreaming);
+    push(compaction.as_deref().unwrap_or(&awake));
+    push(compaction.as_deref().unwrap_or(&dreaming));
+    providers
+}
+
+/// Refreshes the catalogs of every provider the current roles actually use.
+///
+/// `settings` must already reflect the configuration for this cycle. Providers
+/// without credentials are skipped, duplicates are refreshed once, and
+/// `refresh_provider` keeps its existing TTL, failure cooldown and fallback
+/// behavior.
+pub async fn refresh_role_providers(settings: &Settings) {
+    for provider in effective_role_providers(settings) {
+        if provider_has_credentials(settings, &provider) {
+            let _ = refresh_provider(settings, &provider, false).await;
+        }
+    }
+}
+
+/// One background refresher cycle: re-read the model-selection fields from the
+/// current configuration (environment overrides included), then refresh the
+/// providers those roles resolve to.
+///
+/// A broken configuration never stops the refresher: the previous selection is
+/// kept and the error is reported once per cycle.
+pub async fn refresh_cycle(settings: &mut Settings) {
+    match Config::load() {
+        Ok(config) => settings.refresh_model_selection(&config),
+        Err(error) => eprintln!(
+            "{}",
+            crate::i18n::tr(
+                "model.runtime.config_unreadable",
+                &[("error", &crate::setup::one_line(&error))]
+            )
+        ),
+    }
+    refresh_role_providers(settings).await;
+}
+
 /// Lightweight background refresher spawned by `nico serve`.
 ///
 /// Refreshes missing/expired catalogs once on startup (without blocking the
-/// receive loop) and periodically checks every hour for 24h TTL expiry.
-pub async fn scheduler(settings: Settings, mut stop: watch::Receiver<bool>) {
-    let refresh_all = |settings: Settings| async move {
-        for provider in configured_providers(&settings) {
-            if provider_has_credentials(&settings, &provider) {
-                let _ = refresh_provider(&settings, &provider, false).await;
-            }
-        }
-    };
-
+/// receive loop) and periodically checks every hour for 24h TTL expiry. Every
+/// cycle, including the startup one, re-reads the configuration first, so a
+/// provider switched from the CLI or WeChat participates without a restart.
+pub async fn scheduler(mut settings: Settings, mut stop: watch::Receiver<bool>) {
     // Startup refresh check (non-blocking relative to WeChat receive loop).
     tokio::select! {
-        _ = refresh_all(settings.clone()) => {}
+        _ = refresh_cycle(&mut settings) => {}
         _ = stop.changed() => return,
     }
 
@@ -1427,7 +1495,7 @@ pub async fn scheduler(settings: Settings, mut stop: watch::Receiver<bool>) {
         tokio::select! {
             _ = stop.changed() => break,
             _ = interval.tick() => {
-                refresh_all(settings.clone()).await;
+                refresh_cycle(&mut settings).await;
             }
         }
     }
@@ -1473,7 +1541,10 @@ pub fn builtin_model_entry(provider: &str, model: &str) -> Option<CatalogModelEn
                     128_000,
                     Some(64_000),
                     &["text"],
-                    None,
+                    // Legacy IDs: `deepseek-chat` is the non-thinking and
+                    // `deepseek-reasoner` the thinking mode of the same family; neither
+                    // takes a per-request effort. (A live catalog entry overrides this.)
+                    Some(&[]),
                     None,
                 ))
             } else if lower == "deepseek-chat"
@@ -1487,7 +1558,10 @@ pub fn builtin_model_entry(provider: &str, model: &str) -> Option<CatalogModelEn
                     128_000,
                     Some(8_192),
                     &["text"],
-                    None,
+                    // Legacy IDs: `deepseek-chat` is the non-thinking and
+                    // `deepseek-reasoner` the thinking mode of the same family; neither
+                    // takes a per-request effort. (A live catalog entry overrides this.)
+                    Some(&[]),
                     None,
                 ))
             } else {
@@ -1875,6 +1949,17 @@ pub fn merge_capabilities(
         },
         image_support,
         diagnostic,
+    }
+}
+
+/// Built-in default model ID for a provider when nothing is configured yet.
+///
+/// This is only a starting point for a fresh configuration; the provider
+/// catalog remains the source of truth for what actually exists.
+pub fn default_model(provider: &str) -> String {
+    match provider {
+        "deepseek" => "deepseek-chat".to_owned(),
+        _ => String::new(),
     }
 }
 

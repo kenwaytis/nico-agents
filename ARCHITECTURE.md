@@ -52,6 +52,8 @@ Modules:
 | `src/agent.rs` | Continuous agent loop for both modes: incremental persistence, in-loop compaction, overflow recovery, stuck-loop guard, cancellation, crash resume |
 | `src/context.rs` | Unified model capability structure, provider usage parsing, calibrated token estimation, effective-window compaction threshold calculation, overflow detection |
 | `src/models.rs` | Dynamic provider model discovery (DeepSeek `/models`, OpenAI Codex `/codex/models`), atomic local file cache (`<state>/models/<provider>.json`), auth/endpoint scope isolation, TTL & failure backoff, built-in offline fallback, field-level capability resolution |
+| `src/effort.rs` | Reasoning-effort resolution: configured value, provider-advertised levels, open level set, effective/wire value, inheritance safety |
+| `src/modelctl.rs` | Runtime Control Plane for model selection: role-aware state, atomic `(provider, model, effort)` writes, shared interactive picker, numbered model snapshots and `/model` `/effort` commands |
 | `src/compaction.rs` | Unified Context Compaction engine shared by Awake & Dreaming: atomic tool-pair splitting, tool-free summarization, chunked fallback, manual compaction |
 | `src/task.rs` | Incremental per-session task state (`<state>/tasks/<session>.json`), side-effect-aware crash recovery, file-based cross-process cancellation |
 | `src/lifecycle.rs` | Calendar-driven Daily Session Rotation state machine (`<state>/daily-state.json`), active session resolution, archiving, missed-day catch-up |
@@ -773,3 +775,68 @@ modalities, and reasoning options without requiring a Nico release or mis-fallin
 capacities from model-name substrings (`flash`/`pro`/`v4`), querying `/models` before every
 LLM request, blocking `nico status` or offline `nico doctor` on network I/O, or silently
 deleting user `context.window_tokens` overrides on upgrade.
+
+### D23 — Model Selection & Reasoning Control as a Runtime Control Plane (v0.6.2)
+
+**Requirement:** operators must be able to choose a model and a reasoning strength for
+Awake, Dreaming and Compaction, send each provider the fields its protocol actually
+defines, and switch while Nico is running — from the CLI, terminal chat or WeChat —
+without a model call, a restart, a new session, or a second source of truth for model
+capabilities.
+
+**Decision:** treat model selection as *control plane* state, not agent behavior:
+
+1. **One capability source (`src/effort.rs`, `src/models.rs`).** A selection is
+   `(provider, model, effort)`; the provider catalog discovered in v0.6.1 is the only
+   registry. Resolution keeps four things apart: the configured value (`auto` by
+   default), the advertised support (`Levels`, `NotAdjustable`, `Unknown`), the
+   provider-defined default level, and the wire value (`None` = omit the field and let
+   the provider decide). The level set is open: any level the catalog lists is valid,
+   including levels released after this binary. Syntax is validated locally; the set is
+   never enumerated in Nico.
+2. **Per-role resolution with inheritance safety (`src/agent.rs`, `src/modelctl.rs`).**
+   Awake, Dreaming and Compaction resolve independently; unset fields inherit exactly as
+   before. An effort inherited from another role's model is only forwarded when the
+   target model verifiably accepts it, otherwise it is dropped with a diagnosis and the
+   exact repair command. A known-incompatible explicit level is reported (and rejected by
+   one-shot commands) instead of silently rewritten; missing metadata keeps manual
+   configuration working.
+3. **Correct provider protocols (`src/model.rs`, `src/openai.rs`).**
+   DeepSeek Chat Completions: `none` → `thinking: {type:"disabled"}`; an explicit level →
+   `thinking: {type:"enabled"}` + `reasoning_effort`; `auto` → neither field (provider
+   default). Reasoning history follows the documented tool-call contract, and a crash
+   orphaned tool call is closed for that request only. OpenAI Codex:
+   `reasoning.effort` only for a level the Codex catalog lists for that model; `auto`
+   omits it. Every entry point (Awake, Dreaming, Compaction, setup verification, doctor
+   `--network`) shares the same request path.
+4. **Atomic writes and safe boundaries (`src/configure.rs`, `src/ilink.rs`).**
+   `provider`, `model` and `effort` are validated together and written once
+   (`apply_edits`), so no reader sees a half-applied selection. The whole
+   read-edit-validate-write cycle is serialized by a small `config.toml.lock` guard,
+   so the CLI, the wizard and a receiver answering `/model` cannot lose each other's
+   update. A running turn keeps the configuration it started with; the service and the
+   Dreaming scheduler re-read only the selection fields of `config.toml` at turn/pass
+   boundaries. The background catalog refresher re-reads the same fields at every cycle
+   and refreshes the providers actually used by Awake, Dreaming and Compaction
+   (inheritance resolved, duplicates removed), so a runtime provider switch keeps its
+   catalog fresh without a restart. No new daemon, IPC channel or database was added. A
+   task records the effort it started with, and recovery pins the original
+   provider/model/effort so restored tool results are never re-attributed.
+5. **Runtime commands without inference (`src/modelctl.rs`, `src/cli.rs`, `src/ilink.rs`).**
+   `/model`, `/model <number>`, `/model <provider>/<model>`, `/effort`,
+   `/effort <level>` and `/effort auto` are parsed by the runtime and answered from
+   configuration plus the local catalog cache. They never call a model, never write a
+   session document (so they cannot reach conversation history or Dreaming experience),
+   keep working when the model is unavailable or out of quota, and are restricted to the
+   authorized WeChat owner. Numbered choices are bound to the snapshot the operator saw.
+6. **Offline, localized surfaces (`src/status.rs`, `src/configure.rs`, `src/doctor.rs`,
+   `src/setup.rs`, `locales/*.toml`).** Status, config and offline doctor show the
+   configured effort, the effective value when known, independent role models, and the
+   environment variable that actually won; all new text exists in `en`, `zh-CN`,
+   `zh-TW` and `ja`.
+
+**Rejected:** a second model registry or static effort enum, an Agent Tool for switching
+models, silent rewriting of explicit user values, forwarding an effort across models
+without verification, migrating DeepSeek to another protocol, a config-watch daemon or
+IPC channel for reload, restarting the receiver for a model change, and recording slash
+commands in session history.
